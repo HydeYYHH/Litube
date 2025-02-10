@@ -1,7 +1,6 @@
 litube
 ============
 
-
 * litube is a lightweight Android WebView wrapper for YouTube, offering many additional features such as ads blocking, background play, video download and playback progress memory.
 
 ## features
@@ -15,7 +14,7 @@ litube
 
 ## Screenshots
 
-<img title="" src="https://github.com/HydeYYHH/litube/blob/main/fastlane/metadata/android/en-US/images/screenshot1.jpg" alt="" width="250"><img title="" src="https://github.com/HydeYYHH/litube/blob/main/fastlane/metadata/android/en-US/images/screenshot2.jpg" alt="" width="250"><img title="" src="https://github.com/HydeYYHH/litube/blob/main/fastlane/metadata/android/en-US/images/screenshot3.jpg" alt="" width="250">
+<img title="" src="https://github.com/HydeYYHH/litube/blob/master/fastlane/metadata/android/en-US/images/screenshot1.jpg" alt="" width="250"><img title="" src="https://github.com/HydeYYHH/litube/blob/master/fastlane/metadata/android/en-US/images/screenshot2.jpg" alt="" width="250"><img title="" src="https://github.com/HydeYYHH/litube/blob/master/fastlane/metadata/android/en-US/images/screenshot3.jpg" alt="" width="250">
 
 
 
@@ -26,3 +25,5 @@ litube
 ## Contributing
 
 If you encounter a bug, please check the GitHub repository to see if an issue has already been reported. If not, feel free to open a new one.
+
+
