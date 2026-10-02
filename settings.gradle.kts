@@ -1,5 +1,8 @@
 pluginManagement {
     repositories {
+        if (providers.gradleProperty("useCnMirrors").orNull == "true") {
+            maven { url = uri("https://maven.aliyun.com/repository/google") }
+        }
         google {
             content {
                 includeGroupByRegex("com\\.android.*")
@@ -19,6 +22,9 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        if (providers.gradleProperty("useCnMirrors").orNull == "true") {
+            maven { url = uri("https://maven.aliyun.com/repository/google") }
+        }
         google()
         mavenCentral()
         if (providers.gradleProperty("useCnMirrors").orNull == "true") {
