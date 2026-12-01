@@ -1,66 +1,87 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.watch.presentation
 
-import com.hhst.youtubelite.ui.design.reasonResources
-import com.hhst.youtubelite.ui.design.labelResource
-import androidx.compose.foundation.Image
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.data.media.ContentSource
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.core.YoutubeThumbnail
+import com.hhst.youtubelite.core.artworkDecodeDimension
+import com.hhst.youtubelite.core.artworkSources
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.dearrow.VideoArtwork
+import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
+import com.hhst.youtubelite.extension.ExtensionManager
+import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.player.engine.PlaybackApi
+import org.koin.core.context.GlobalContext
 import com.hhst.youtubelite.feedback.presentation.FeedbackReason
 import com.hhst.youtubelite.feedback.presentation.FeedbackSheet
+import com.hhst.youtubelite.home.presentation.LoadingSpinner
+import com.hhst.youtubelite.data.media.ContentSource
 import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
 import com.hhst.youtubelite.saves.domain.SavePlaylist
 import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
 import com.hhst.youtubelite.saves.presentation.SaveSheetLive
 import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
+import com.hhst.youtubelite.share.VideoShare
 import com.hhst.youtubelite.ui.design.*
-import com.hhst.youtubelite.watch.domain.*
+import com.hhst.youtubelite.ui.design.ActionProgress
+import com.hhst.youtubelite.ui.design.Artwork
+import com.hhst.youtubelite.ui.design.VotePill
 import com.hhst.youtubelite.ui.design.appDescription
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
-import com.hhst.youtubelite.dearrow.VideoArtwork
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.reasonResources
+import com.hhst.youtubelite.ui.design.rememberHapticAction
+import com.hhst.youtubelite.ui.showMessage
+import com.hhst.youtubelite.watch.domain.*
+import androidx.compose.foundation.layout.BoxWithConstraints
 
 @Composable
 fun WatchScreen(
@@ -75,7 +96,20 @@ fun WatchScreen(
     drawBackground: Boolean = true,
     /** An overlay host still needs the embedded destination measured after rotation. */
     keepPlayerSlotInFullscreen: Boolean = false,
+    showRelated: Boolean = true,
 ) {
+    val policy by KeywordFilters.state.collectAsState()
+    val video = (state.content as? WatchContent.Ready)?.page?.video
+    val displayedTitle = rememberDeArrowTitle(video?.id ?: state.provisional?.videoId,
+        video?.title ?: state.provisional?.title.orEmpty())
+    val displayBlocked = policy.rules.blocks(displayedTitle)
+    LaunchedEffect(state.videoId, displayBlocked) {
+        if (displayBlocked) onAction(WatchAction.FilteredContent)
+    }
+    if (displayBlocked) {
+        AppTheme { WatchError(onAction, filtered = true) }
+        return
+    }
     val showPlayer = !fullscreen || keepPlayerSlotInFullscreen
     val mainScroll = rememberSaveable(state.videoId, saver = LazyListState.Saver) { LazyListState() }
     val sidebarMainScroll = rememberSaveable(state.videoId, saver = LazyListState.Saver) { LazyListState() }
@@ -91,10 +125,11 @@ fun WatchScreen(
             ) {
                 val width = maxWidth.value
                 val height = maxHeight.value
-                val sidebarMode = WatchLayout.sidebar(width, height)
-                val columnWidth = WatchLayout.columnWidth(width, height)
-                val playerHeight = WatchLayout.playerHeight(width, height)
-                val pinned = WatchLayout.pinnedPlayer(width, height)
+                val sidebarMode = showRelated && WatchLayout.sidebar(width, height)
+                val columnWidth = if (showRelated) WatchLayout.columnWidth(width, height) else width
+                val playerHeight = columnWidth * 9f / 16f
+                val pinned = !WatchLayout.wideShort(width, height) &&
+                    height >= WatchLayout.TOP_BAR_HEIGHT + playerHeight + 96f
 
                 if (sidebarMode) {
                     Row(Modifier.fillMaxSize()) {
@@ -115,7 +150,7 @@ fun WatchScreen(
                                 // The player is fixed over the main column only.
                                 Box(
                                     Modifier.align(Alignment.TopStart)
-                                        .padding(top = WatchLayout.TopBarHeight.dp)
+                                        .padding(top = WatchLayout.TOP_BAR_HEIGHT.dp)
                                         .fillMaxWidth()
                                         .height(playerHeight.dp),
                                 ) {
@@ -124,7 +159,7 @@ fun WatchScreen(
                             }
                         }
                         Box(if (sidebarCovered) Modifier.clearAndSetSemantics {} else Modifier) {
-                            WatchSidebarPane(state, width, if (WatchLayout.sidebarWidth(width) >= WatchLayout.SidebarWideWidth) wideRelatedScroll else compactRelatedScroll, onAction)
+                            if (showRelated) WatchSidebarPane(state, width, if (WatchLayout.sidebarWidth(width) >= WatchLayout.SIDEBAR_WIDE_WIDTH) wideRelatedScroll else compactRelatedScroll, onAction)
                         }
                     }
                 } else {
@@ -135,7 +170,7 @@ fun WatchScreen(
                         viewportHeight = height,
                         playerHeight = playerHeight,
                         pinned = pinned,
-                        includeRelated = true,
+                        includeRelated = showRelated,
                         showPlayer = showPlayer,
                         playerSlot = playerSlot,
                         onAction = onAction,
@@ -143,7 +178,7 @@ fun WatchScreen(
                     if (pinned && showPlayer) {
                         Box(
                             Modifier.align(Alignment.TopStart)
-                                .padding(top = WatchLayout.TopBarHeight.dp)
+                                .padding(top = WatchLayout.TOP_BAR_HEIGHT.dp)
                                 .width(columnWidth.dp)
                                 .height(playerHeight.dp),
                         ) {
@@ -171,7 +206,7 @@ internal fun WatchVideoMenu(state: WatchUiState, onAction: (WatchAction) -> Unit
             fillWatchHeight = false,
             header = if (state.menuLoading || state.menuFailed) ({
                 Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                    if (state.menuLoading) Box(Modifier.testTag("watch-menu-loading")) { com.hhst.youtubelite.home.presentation.LoadingSpinner() }
+                    if (state.menuLoading) Box(Modifier.testTag("watch-menu-loading")) { LoadingSpinner() }
                     else AppText(stringResource(R.string.retry), modifier = Modifier.testTag("watch-menu-retry")
                         .clickable { onAction(WatchAction.RetryMenu) }.padding(12.dp))
                 }
@@ -245,19 +280,35 @@ private fun WatchMainBody(
         WatchLayout.gridColumns(viewportWidth) else 1
     val related = (state.content as? WatchContent.Ready)?.page?.related.orEmpty()
     val relatedRows = remember(related, columns) { related.chunked(columns) }
+    val density = LocalDensity.current
+    LaunchedEffect((state.content as? WatchContent.Ready)?.page?.video?.id, related.firstOrNull()?.id) {
+        if (!includeRelated || related.isEmpty()) return@LaunchedEffect
+        val saving = GlobalContext.getOrNull()?.getOrNull<ExtensionManager>()?.isEnabled(PreferenceKeys.DATA_SAVER) == true
+        if (saving) return@LaunchedEffect
+        val targetPx = artworkDecodeDimension(with(density) { viewportWidth.dp.toPx().toInt().coerceAtLeast(360) })
+        for (item in related.take(3)) {
+            artworkSources(item.artwork, targetPx).firstOrNull()?.let { url ->
+                YoutubeThumbnail.prefetch(url, targetPx, allowHardware = true)
+            }
+        }
+    }
     Box(modifier.fillMaxSize().clipToBounds()) {
     LazyColumn(Modifier.fillMaxSize().testTag("watch-scroll"), state = scroll) {
         item("player") { Spacer(Modifier.height(playerHeight.dp)) }
         when (val content = state.content) {
             WatchContent.Loading -> item("loading") {
                 val known = state.provisional
-                if (known == null) WatchSkeleton(includeRelated) else WatchProvisionalHeader(known)
+                if (known == null) WatchSkeleton(includeRelated)
+                else {
+                    WatchProvisionalHeader(known)
+                    WatchProvisionalBodySkeleton(includeRelated)
+                }
             }
             WatchContent.Failed -> item("error") {
                 if (state.verification != null) VerificationCard(state.verification,
                     onVerify = { onAction(WatchAction.OpenVerification) },
                     onDismiss = { onAction(WatchAction.DismissVerification) },
-                    modifier = Modifier.testTag("watch-verification")) else WatchError(onAction)
+                    modifier = Modifier.testTag("watch-verification")) else WatchError(onAction, state.filtered)
             }
             is WatchContent.Ready -> {
                 item("metadata") { WatchMetadata(content.page.video, state, onAction) }
@@ -277,7 +328,7 @@ private fun WatchMainBody(
     if (!pinned && showPlayer) {
         val density = LocalDensity.current
         playerSlot(Modifier.fillMaxWidth().height(playerHeight.dp).offset {
-            androidx.compose.ui.unit.IntOffset(0, if (scroll.firstVisibleItemIndex == 0)
+            IntOffset(0, if (scroll.firstVisibleItemIndex == 0)
                 -scroll.firstVisibleItemScrollOffset else -with(density) { playerHeight.dp.roundToPx() })
         }.testTag("watch-player-slot"))
     }
@@ -299,17 +350,13 @@ private fun RelatedPaging(state: WatchUiState, scroll: LazyListState, onAction: 
 @Composable
 private fun RelatedFooter(state: WatchUiState, onAction: (WatchAction) -> Unit) {
     if (state.relatedLoading) Box(Modifier.fillMaxWidth().height(56.dp).testTag("watch-related-loading"), contentAlignment = Alignment.Center) {
-        androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = DesignTokens.Ink, strokeWidth = 2.dp)
+        CircularProgressIndicator(Modifier.size(24.dp), color = DesignTokens.Ink, strokeWidth = 2.dp)
     }
     if (state.relatedFailed) Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("watch-related-retry")
         .clickable { onAction(WatchAction.LoadRelated) }, contentAlignment = Alignment.Center) { AppText(stringResource(R.string.retry)) }
 }
 
-/**
- * Paints the tapped card's known fields while the page read is in flight; unknown
- * slots stay blank, no inert controls render, and the real block replaces this
- * without a full-page reset.
- */
+/** Paints the tapped card's known fields while the page read is in flight; unknown slots stay blank, no inert controls render, and the real block replaces this without a full-page reset. */
 @Composable
 private fun WatchProvisionalHeader(known: WatchProvisional) {
     Column(Modifier.fillMaxWidth().testTag("watch-provisional")) {
@@ -325,7 +372,8 @@ private fun WatchProvisionalHeader(known: WatchProvisional) {
                             AppText(stringResource(R.string.player_live), size = 12, line = 18, weight = FontWeight.Medium, color = Color.White)
                         }
                     }
-                    if (known.views.isNotBlank()) AppText(known.views, Modifier.padding(end = 8.dp), size = 12, line = 18, color = DesignTokens.Secondary)
+                    val views = viewCountLabel(known.views, known.viewCount)
+                    if (views.isNotBlank()) AppText(views, Modifier.padding(end = 8.dp), size = 12, line = 18, color = DesignTokens.Secondary)
                     if (!known.live && known.age.isNotBlank()) AppText(known.age, size = 12, line = 18, color = DesignTokens.Secondary)
                 }
             }
@@ -340,67 +388,81 @@ private fun WatchProvisionalHeader(known: WatchProvisional) {
             AppText(known.channel, Modifier.weight(1f).padding(end = 8.dp).testTag("watch-channel-name"),
                 size = 14, line = 20, weight = FontWeight.Medium, maxLines = 2)
         }
-        Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
 private fun WatchSkeleton(includeRelated: Boolean) {
+    val brush = rememberShimmerBrush()
     Column(Modifier.fillMaxWidth().testTag("watch-skeleton").clearAndSetSemantics {}) {
         Column(Modifier.padding(horizontal = 3.dp)) {
             Column(Modifier.padding(start = 13.dp, end = 13.dp, top = 12.dp, bottom = 5.dp)) {
-                Box(
-                    Modifier.fillMaxWidth(0.72f).height(20.dp)
-                        .background(DesignTokens.Ghost, RoundedCornerShape(2.dp)),
-                )
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    Modifier.width(196.dp).height(12.dp)
-                        .background(DesignTokens.Ghost, RoundedCornerShape(2.dp)),
-                )
+                SkeletonTextLine(0.76f, 20.dp, SkeletonRadius.TITLE, brush)
+                Spacer(Modifier.height(8.dp))
+                SkeletonBox(Modifier.width(196.dp).height(13.dp), SkeletonRadius.SUBTITLE, brush)
             }
             Spacer(Modifier.height(3.dp))
         }
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).clip(CircleShape).background(DesignTokens.Ghost))
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                SkeletonCircle(32.dp, brush)
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) { SkeletonTextLine(0.56f, 15.dp, SkeletonRadius.SUBTITLE, brush) }
             Spacer(Modifier.width(12.dp))
-            Box(Modifier.weight(1f).height(16.dp).background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
-            Spacer(Modifier.width(24.dp))
-            Box(Modifier.size(78.dp, 32.dp).background(DesignTokens.Ghost, RoundedCornerShape(16.dp)))
+            SkeletonPill(84.dp, 34.dp, brush)
         }
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            repeat(5) { Box(Modifier.weight(1f).height(36.dp).background(DesignTokens.Ghost, RoundedCornerShape(18.dp))) }
+        WatchProvisionalBodySkeleton(includeRelated)
+    }
+}
+
+@Composable
+private fun WatchProvisionalBodySkeleton(includeRelated: Boolean) {
+    val brush = rememberShimmerBrush()
+    Column(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+        Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+            SkeletonBox(Modifier.fillMaxWidth().height(36.dp), radiusDp = 18, brush = brush)
         }
-        Column(Modifier.fillMaxWidth().height(WatchLayout.CommentsSectionHeight.dp)) {
+        Column(Modifier.fillMaxWidth().height(WatchLayout.COMMENTS_SECTION_HEIGHT.dp)) {
             Spacer(Modifier.height(8.dp))
-            Box(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                    .height(WatchLayout.CommentsCardHeight.dp)
-                    .clip(RoundedCornerShape(12.dp)).background(DesignTokens.Ghost),
+            SkeletonBox(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(WatchLayout.COMMENTS_CARD_HEIGHT.dp),
+                SkeletonRadius.CARD,
+                brush,
             )
         }
         if (includeRelated) {
-            Column(Modifier.padding(top = 12.dp)) {
-                repeat(4) { index ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Box(
-                            Modifier.width(160.dp).height(90.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(DesignTokens.Ghost),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Box(
-                                Modifier.fillMaxWidth().height(16.dp)
-                                    .background(DesignTokens.Ghost, RoundedCornerShape(2.dp)),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Box(
-                                Modifier.width(120.dp).height(14.dp)
-                                    .background(DesignTokens.Ghost, RoundedCornerShape(2.dp)),
-                            )
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                val wideList = maxWidth >= 600.dp
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    repeat(3) {
+                        if (wideList) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                SkeletonBox(Modifier.size(width = 200.dp, height = 112.dp), radiusDp = 12, brush = brush)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SkeletonTextLine(0.88f, 15.dp, SkeletonRadius.SUBTITLE, brush)
+                                    SkeletonTextLine(0.45f, 12.dp, SkeletonRadius.SUBTITLE, brush)
+                                }
+                            }
+                        } else {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                SkeletonBox(Modifier.fillMaxWidth().aspectRatio(16f / 9f), radiusDp = 0, brush = brush)
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    SkeletonCircle(40.dp, brush)
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        SkeletonTextLine(0.88f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+                                        SkeletonTextLine(0.58f, 12.dp, SkeletonRadius.SUBTITLE, brush)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -410,12 +472,13 @@ private fun WatchSkeleton(includeRelated: Boolean) {
 }
 
 @Composable
-private fun WatchError(onAction: (WatchAction) -> Unit) {
+private fun WatchError(onAction: (WatchAction) -> Unit, filtered: Boolean = false) {
     Column(
         Modifier.fillMaxWidth().padding(24.dp).testTag("watch-error"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        AppText(stringResource(R.string.ui_something_went_wrong), size = 20, line = 28, weight = FontWeight.Bold)
+        AppText(stringResource(if (filtered) R.string.keyword_filter_hidden else R.string.ui_something_went_wrong), size = 20, line = 28, weight = FontWeight.Bold)
+        if (filtered) return@Column
         AppText(
             stringResource(R.string.ui_please_try_again),
             Modifier.padding(top = 8.dp, bottom = 20.dp),
@@ -440,44 +503,56 @@ private fun WatchMetadata(video: WatchVideo, state: WatchUiState, onAction: (Wat
             Column(
                 Modifier.padding(start = 13.dp, end = 13.dp, top = 12.dp, bottom = 5.dp),
             ) {
-                WatchTitle(rememberDeArrowTitle(video.id, video.title))
+                WatchTitle(rememberDeArrowTitle(video.id, video.title), expanded = state.descriptionExpanded)
                 Spacer(Modifier.height(6.dp))
                 WatchMetaRow(video, state, onAction)
-                androidx.compose.animation.AnimatedVisibility(state.descriptionExpanded,
-                    enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(motionDuration(AppMotion.ExpandMs, motionScale))),
-                    exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(motionDuration(AppMotion.CollapseMs, motionScale)))) {
-                    Column {
-                    Spacer(Modifier.height(12.dp))
-                    WatchDescription(
-                        video.description,
-                        onTimestamp = { onAction(WatchAction.SeekToTimestamp(it)) },
-                        onLink = { onAction(WatchAction.OpenDescriptionLink(it)) },
-                        modifier = Modifier.fillMaxWidth().testTag("watch-description"),
-                    )
+                AnimatedVisibility(state.descriptionExpanded,
+                    enter = expandVertically(tween(motionDuration(AppMotion.EXPAND_MS, motionScale))),
+                    exit = shrinkVertically(tween(motionDuration(AppMotion.COLLAPSE_MS, motionScale)))) {
+                    Column(
+                        Modifier
+                            .padding(top = 10.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DesignTokens.Surface)
+                            .padding(12.dp),
+                    ) {
+                        WatchDescription(
+                            video.description,
+                            onTimestamp = { onAction(WatchAction.SeekToTimestamp(it)) },
+                            onLink = { onAction(WatchAction.OpenDescriptionLink(it)) },
+                            modifier = Modifier.fillMaxWidth().testTag("watch-description"),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        AppText(
+                            stringResource(R.string.ui_show_less),
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(role = Role.Button) { onAction(WatchAction.ToggleDescription) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            size = 13,
+                            line = 18,
+                            weight = FontWeight.SemiBold,
+                            color = DesignTokens.Ink,
+                        )
                     }
                 }
             }
             Spacer(Modifier.height(3.dp))
         }
-        WatchActionBar(video, state.actionPending, state.pendingVideoAction, state.live, onAction)
+        WatchActionBar(video, state.pendingRatingAction, state.subscriptionPending, state.live, onAction)
     }
 }
 
 @Composable
-private fun WatchTitle(title: String) {
-    BasicText(
+private fun WatchTitle(title: String, expanded: Boolean = false) {
+    AppText(
         title,
-        Modifier.fillMaxWidth().testTag("watch-title")
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithCache {
-            val fade = Brush.horizontalGradient(0.9f to Color.Black, 1f to Color.Transparent)
-            onDrawWithContent {
-                drawContent()
-                drawRect(fade, blendMode = BlendMode.DstIn)
-            }
-        },
-        style = DesignTokens.text(18, 26, FontWeight.Black),
-        maxLines = 1,
-        overflow = TextOverflow.Clip,
+        Modifier.fillMaxWidth().testTag("watch-title"),
+        size = 18,
+        line = 26,
+        weight = FontWeight.Black,
+        maxLines = if (expanded) Int.MAX_VALUE else 2,
     )
 }
 
@@ -493,20 +568,28 @@ private fun WatchMetaRow(video: WatchVideo, state: WatchUiState, onAction: (Watc
             }
         }
         if (video.handle.isNotBlank()) AppText(video.handle, Modifier.padding(end = 8.dp), size = 12, line = 18, weight = FontWeight.Medium)
-        if (video.views.isNotBlank()) AppText(video.views, Modifier.padding(end = 8.dp), size = 12, line = 18, color = DesignTokens.Secondary)
+        val views = viewCountLabel(video.views, video.viewCount)
+        if (views.isNotBlank()) AppText(views, Modifier.padding(end = 8.dp), size = 12, line = 18, color = DesignTokens.Secondary)
         if (!video.live && video.age.isNotBlank()) AppText(video.age, Modifier.padding(end = 8.dp), size = 12, line = 18, color = DesignTokens.Secondary)
         AppText(
-            stringResource(R.string.ui_more),
-            Modifier.testTag("watch-more").appDescription(if (state.descriptionExpanded) R.string.ui_show_less else R.string.ui_show_more).clickable(role = Role.Button) { onAction(WatchAction.ToggleDescription) },
+            stringResource(if (state.descriptionExpanded) R.string.ui_show_less else R.string.ui_show_more),
+            Modifier
+                .testTag("watch-more")
+                .appDescription(if (state.descriptionExpanded) R.string.ui_show_less else R.string.ui_show_more)
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(role = Role.Button) { onAction(WatchAction.ToggleDescription) }
+                .padding(horizontal = 4.dp),
             size = 12,
             line = 18,
-            weight = FontWeight.Medium,
+            weight = FontWeight.SemiBold,
+            color = DesignTokens.Ink,
         )
     }
 }
 
 @Composable
-private fun WatchActionBar(video: WatchVideo, pending: Boolean, pendingAction: WatchAction?, live: Boolean, onAction: (WatchAction) -> Unit) {
+private fun WatchActionBar(video: WatchVideo, pendingRatingAction: WatchAction?, subscriptionPending: Boolean, live: Boolean, onAction: (WatchAction) -> Unit) {
+    val context = LocalContext.current
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -519,14 +602,34 @@ private fun WatchActionBar(video: WatchVideo, pending: Boolean, pendingAction: W
                     size = 14, line = 20, weight = FontWeight.Medium, maxLines = 2)
             }
             SubscribeButton(video.subscribed, { onAction(WatchAction.Subscribe) },
-                Modifier.testTag("watch-action-subscribe"), enabled = video.channelId.isNotBlank() && !pending,
-                pending = pendingAction == WatchAction.Subscribe, onDarkSurface = false, channelId = video.channelId)
+                Modifier.testTag("watch-action-subscribe"), enabled = video.channelId.isNotBlank() && !subscriptionPending,
+                pending = subscriptionPending, onDarkSurface = false, channelId = video.channelId)
         }
+        val pillHeight = with(LocalDensity.current) { maxOf(36.dp, 20.sp.toDp() + 12.dp) }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("watch-actions")
             .padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            VotePill(
+                rating = video.rating,
+                pendingRating = when (pendingRatingAction) {
+                    WatchAction.Like -> VideoRating.Like
+                    WatchAction.Dislike -> VideoRating.Dislike
+                    else -> null
+                },
+                likeLabel = video.likeCount ?: video.likes.removeSuffix(" likes").takeIf { it.isNotBlank() },
+                dislikeLabel = video.dislikeCount,
+                enabled = pendingRatingAction == null,
+                onLike = { onAction(WatchAction.Like) },
+                onDislike = { onAction(WatchAction.Dislike) },
+                containerColor = DesignTokens.Surface,
+                contentColor = DesignTokens.Ink,
+                activeContentColor = DesignTokens.Ink,
+                dividerColor = DesignTokens.Border,
+                pillHeight = pillHeight,
+                iconSize = 20.dp,
+                likeTestTag = "watch-action-like",
+                dislikeTestTag = "watch-action-dislike",
+            )
             listOf(
-                Triple(AppIcon.Like, stringResource(R.string.ui_like_this_video), WatchAction.Like),
-                Triple(AppIcon.Dislike, stringResource(R.string.ui_dislike_this_video), WatchAction.Dislike),
                 Triple(AppIcon.Download, stringResource(R.string.download), WatchAction.Download),
                 Triple(AppIcon.QueueAdd, stringResource(R.string.add_to_queue), WatchAction.Queue),
                 Triple(AppIcon.Bookmark, stringResource(R.string.comments_composer_save), WatchAction.Save),
@@ -535,18 +638,29 @@ private fun WatchActionBar(video: WatchVideo, pending: Boolean, pendingAction: W
                 Triple(AppIcon.Report, stringResource(R.string.ui_report), WatchAction.Report),
             // Report's submission needs a feedback token the page never carries; it hides in production.
             ).filter { !live || it.third != WatchAction.Report }.forEachIndexed { index, (icon, description, action) ->
-                WatchSlotButton(icon, description,
-                    label = when (index) { 0 -> video.likeCount ?: video.likes.removeSuffix(" likes").takeIf { it.isNotBlank() }; 1 -> video.dislikeCount; else -> null },
-                    selected = (index == 0 && video.rating == VideoRating.Like) || (index == 1 && video.rating == VideoRating.Dislike),
-                    enabled = index > 1 || !pending,
-                    pending = pendingAction == action,
-                    testTag = "watch-action-${listOf("like", "dislike", "download", "queue", "save", "open-with", "share", "report")[index]}",
-                    onClick = { onAction(action) })
+                val tagName = listOf("download", "queue", "save", "open-with", "share", "report")[index]
+                val copyLinkOnLongPress: (() -> Unit)? = if (action == WatchAction.Share) {
+                    {
+                        VideoShare.urlFor(video.id)?.let { url ->
+                            context.getSystemService(ClipboardManager::class.java)
+                                ?.setPrimaryClip(ClipData.newPlainText("Video link", url))
+                            context.showMessage(R.string.link_copied)
+                        }
+                    }
+                } else null
+                WatchSlotButton(
+                    icon = icon,
+                    description = description,
+                    testTag = "watch-action-$tagName",
+                    onClick = { onAction(action) },
+                    onLongClick = copyLinkOnLongPress,
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WatchSlotButton(
     icon: AppIcon,
@@ -557,26 +671,50 @@ private fun WatchSlotButton(
     selected: Boolean = false,
     enabled: Boolean = true,
     pending: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val surfaceHeight = with(LocalDensity.current) { maxOf(36.dp, 20.sp.toDp() + 12.dp) }
-    val haptic = com.hhst.youtubelite.ui.design.rememberHapticAction()
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
+    val haptic = rememberHapticAction()
+    val interactions = rememberAppInteractions()
     Box(
         Modifier.heightIn(min = surfaceHeight + 12.dp).widthIn(min = 48.dp)
-            .clickable(enabled = enabled, interactionSource = interactions, indication = null, role = Role.Button) { haptic(); onClick() }
+            .hoverable(interactions, enabled = enabled)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        enabled = enabled,
+                        interactionSource = interactions,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { haptic(); onClick() },
+                        onLongClick = { haptic(); onLongClick() },
+                    )
+                } else {
+                    Modifier.clickable(
+                        enabled = enabled,
+                        interactionSource = interactions,
+                        indication = null,
+                        role = Role.Button,
+                    ) { haptic(); onClick() }
+                },
+            )
             .semantics { contentDescription = description; this.selected = selected }
             .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.heightIn(min = surfaceHeight).clip(RoundedCornerShape(18.dp))
-            .background(if (selected) DesignTokens.Red.copy(alpha = 0.12f) else if (pressed) DesignTokens.Ghost else DesignTokens.Surface)
-            .testTag("$testTag-surface").padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (pending) com.hhst.youtubelite.ui.design.ActionProgress()
-            else AppIcon(icon, Modifier.testTag("$testTag-icon"), color = if (selected) DesignTokens.Red else DesignTokens.Ink)
+        Row(
+            Modifier.heightIn(min = surfaceHeight).clip(CircleShape)
+                .background(if (selected) DesignTokens.Ink else DesignTokens.Surface)
+                .appStateLayer(interactions, surfaceHeight / 2)
+                .testTag("$testTag-surface").padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (pending) ActionProgress()
+            else AppIcon(icon, Modifier.testTag("$testTag-icon"), color = if (selected) DesignTokens.Background else DesignTokens.Ink)
             if (!label.isNullOrBlank()) {
                 Spacer(Modifier.width(8.dp))
-                AppText(label, Modifier.testTag("$testTag-count"), size = 14, line = 20, maxLines = 1)
+                AppText(label, Modifier.testTag("$testTag-count"), size = 14, line = 20,
+                    color = if (selected) DesignTokens.Background else DesignTokens.Ink, maxLines = 1)
             }
         }
     }
@@ -586,17 +724,16 @@ private fun WatchSlotButton(
 private fun WatchComments(video: WatchVideo, onAction: (WatchAction) -> Unit) {
     val liveChat = video.live && !video.chatKey.isNullOrBlank()
     val chatFailed = video.live && video.chatLookupFailed
-    // A live stream without a chat continuation has no usable chat: show the
-    // unavailable card, not an ordinary comments panel.
+    // A live stream without a chat continuation has no usable chat: show the unavailable card, not an ordinary comments panel.
     val chatUnavailable = video.live && video.chatKey.isNullOrBlank() && !chatFailed
     Column(
-        Modifier.fillMaxWidth().testTag("watch-comments").heightIn(min = WatchLayout.CommentsSectionHeight.dp).padding(bottom = 13.dp),
+        Modifier.fillMaxWidth().testTag("watch-comments").heightIn(min = WatchLayout.COMMENTS_SECTION_HEIGHT.dp).padding(bottom = 13.dp),
     ) {
         Spacer(Modifier.height(8.dp))
         Box(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .heightIn(min = WatchLayout.CommentsCardHeight.dp)
+                .heightIn(min = WatchLayout.COMMENTS_CARD_HEIGHT.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(DesignTokens.Surface)
                 .testTag("watch-comments-card")
@@ -641,10 +778,10 @@ private fun WatchComments(video: WatchVideo, onAction: (WatchAction) -> Unit) {
 private fun WatchSidebarPane(state: WatchUiState, viewportWidth: Float, scroll: LazyListState, onAction: (WatchAction) -> Unit) {
     RelatedPaging(state, scroll, onAction)
     val paneWidth = WatchLayout.sidebarWidth(viewportWidth)
-    val wide = paneWidth >= WatchLayout.SidebarWideWidth
+    val wide = paneWidth >= WatchLayout.SIDEBAR_WIDE_WIDTH
     Box(
         Modifier.width(paneWidth.dp).fillMaxHeight()
-            .padding(top = WatchLayout.TopBarHeight.dp)
+            .padding(top = WatchLayout.TOP_BAR_HEIGHT.dp)
             .testTag("watch-related"),
     ) {
         when (val content = state.content) {
@@ -698,6 +835,7 @@ private fun WatchSidebarPane(state: WatchUiState, viewportWidth: Float, scroll: 
 
 @Composable
 private fun SidebarCell(item: WatchRelated, cellWidth: Float, thumbWidth: Float, onAction: (WatchAction) -> Unit) {
+    if (relatedDisplayBlocked(item, onAction)) return
     Column(Modifier.width(cellWidth.dp).testTag("watch-related-${item.id}")) {
         Box(
             Modifier.padding(top = 2.dp).width(thumbWidth.dp)
@@ -726,19 +864,21 @@ private fun SidebarCell(item: WatchRelated, cellWidth: Float, thumbWidth: Float,
 
 @Composable
 private fun SidebarGhostCell(cellWidth: Float, thumbWidth: Float) {
+    val brush = rememberShimmerBrush()
     Column(Modifier.width(cellWidth.dp)) {
-        Box(
-            Modifier.padding(top = 2.dp).width(thumbWidth.dp).height(thumbWidth.dp * 9f / 16f)
-                .clip(RoundedCornerShape(12.dp)).background(DesignTokens.Ghost),
+        SkeletonBox(
+            Modifier.padding(top = 2.dp).width(thumbWidth.dp).height(thumbWidth.dp * 9f / 16f),
+            SkeletonRadius.CARD,
+            brush,
         )
         Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.Top) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(DesignTokens.Ghost))
+        Row(Modifier.fillMaxWidth().padding(end = (cellWidth - thumbWidth).dp), verticalAlignment = Alignment.Top) {
+            SkeletonCircle(40.dp, brush)
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f).padding(top = 8.dp)) {
-                Box(Modifier.fillMaxWidth().height(14.dp).background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
+            Column(Modifier.weight(1f).padding(top = 6.dp)) {
+                SkeletonTextLine(1f, 14.dp, SkeletonRadius.SUBTITLE, brush)
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth(0.7f).height(12.dp).background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
+                SkeletonTextLine(0.7f, 12.dp, SkeletonRadius.SUBTITLE, brush)
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -752,14 +892,25 @@ private fun WatchRelatedFeed(
     viewportHeight: Float,
     onAction: (WatchAction) -> Unit,
 ) {
+    val visible = mutableListOf<WatchRelated>()
+    for (item in items) if (!relatedDisplayBlocked(item, onAction)) visible += item
     when (WatchLayout.relatedVariant(viewportWidth, viewportHeight)) {
-        WatchRelatedVariant.Phone -> PhoneFeed(items, viewportWidth, onAction)
-        WatchRelatedVariant.Grid -> GridFeed(items, viewportWidth, onAction)
-        WatchRelatedVariant.List -> ListFeed(items, onAction)
-        WatchRelatedVariant.Stacked -> StackedFeed(items, viewportWidth, onAction)
+        WatchRelatedVariant.Phone -> PhoneFeed(visible, viewportWidth, onAction)
+        WatchRelatedVariant.Grid -> GridFeed(visible, viewportWidth, onAction)
+        WatchRelatedVariant.List -> ListFeed(visible, onAction)
+        WatchRelatedVariant.Stacked -> StackedFeed(visible, viewportWidth, onAction)
         WatchRelatedVariant.SidebarCompact, WatchRelatedVariant.SidebarWide ->
             error("Sidebar related layouts render in the pane, not the main feed")
     }
+}
+
+@Composable
+private fun relatedDisplayBlocked(item: WatchRelated, onAction: (WatchAction) -> Unit): Boolean {
+    val policy by KeywordFilters.state.collectAsState()
+    val title = rememberDeArrowTitle(item.id, item.title)
+    val blocked = policy.rules.blocks(title)
+    LaunchedEffect(item.id, blocked) { if (blocked) onAction(WatchAction.FilteredRelated(item.id)) }
+    return blocked
 }
 
 @Composable
@@ -834,7 +985,7 @@ private fun ListFeed(items: List<WatchRelated>, onAction: (WatchAction) -> Unit)
                 verticalAlignment = Alignment.Top,
             ) {
                 Box(
-                    Modifier.width(WatchLayout.ListCoverWidth.dp).height(WatchLayout.ListCoverHeight.dp),
+                    Modifier.width(WatchLayout.LIST_COVER_WIDTH.dp).height(WatchLayout.LIST_COVER_HEIGHT.dp),
                 ) {
                     RelatedThumb(item, Modifier.fillMaxSize(), radius = 12.dp, onAction = onAction)
                 }
@@ -888,13 +1039,28 @@ private fun RelatedThumb(
     radius: Dp,
     onAction: (WatchAction) -> Unit,
 ) {
+    val badge = if (item.live) stringResource(R.string.player_live) else item.duration
     Box(
         modifier.clip(RoundedCornerShape(radius))
+            .pointerInput(item.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitFirstDown(requireUnconsumed = false)
+                        GlobalContext.getOrNull()?.let { koin ->
+                            if (koin.getOrNull<ExtensionManager>()?.isEnabled(PreferenceKeys.DATA_SAVER) != true) {
+                                koin.getOrNull<PlaybackApi>()?.preparePlayback(item.id)
+                                koin.getOrNull<ContentRepositories>()?.prefetchWatch(item.id)
+                            }
+                        }
+                    }
+                }
+            }
             .clickable(role = Role.Button) {
                 WatchProvisionalStore.put(item.toProvisional())
                 onAction(WatchAction.OpenRelated(item.id))
             }
-            .appDescription(R.string.a11y_title_duration, item.title, item.duration)
+            .then(if (badge.isBlank()) Modifier.semantics { contentDescription = item.title }
+                else Modifier.appDescription(R.string.a11y_title_duration, item.title, badge))
             .testTag("watch-thumb-${item.id}"),
     ) {
         VideoArtwork(item.id, item.artwork, Modifier.fillMaxSize())
@@ -903,13 +1069,13 @@ private fun RelatedThumb(
                 Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(DesignTokens.Red))
             }
         }
-        Box(
+        if (badge.isNotBlank()) Box(
             Modifier.align(Alignment.BottomEnd).padding(8.dp).testTag("watch-badge-${item.id}")
-                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                .background(if (item.live) DesignTokens.Red else Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
                 .padding(horizontal = 4.dp, vertical = 1.dp),
             contentAlignment = Alignment.Center,
         ) {
-            AppText(item.duration, size = 12, line = 18, weight = FontWeight.Medium, color = Color.White)
+            AppText(badge, size = 12, line = 18, weight = FontWeight.Medium, color = Color.White)
         }
     }
 }
@@ -981,9 +1147,4 @@ private fun RelatedKebab(item: WatchRelated, onAction: (WatchAction) -> Unit) {
     AppIconButton(AppIcon.More, stringResource(R.string.a11y_more_actions_for, item.title), diameter = 48.dp) {
         onAction(WatchAction.OpenItemMenu(item.id))
     }
-}
-
-@Composable
-private fun Artwork(asset: String, modifier: Modifier = Modifier) {
-    com.hhst.youtubelite.ui.design.Artwork(asset, modifier)
 }

@@ -18,14 +18,20 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
 import com.hhst.youtubelite.ui.theme.AppTheme
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.serializer
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -35,8 +41,6 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class SponsorTimelineAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<PlayerTestActivity>()
@@ -60,15 +64,15 @@ class SponsorTimelineAndroidTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val loaded = CountDownLatch(1)
         val videoId = "sponsor0001"
-        val payload = com.hhst.youtubelite.core.TestJson.any(listOf(mapOf("videoID" to videoId, "segments" to
+        val payload = TestJson.any(listOf(mapOf("videoID" to videoId, "segments" to
             categoryPrefs.keys.map { category -> mapOf("category" to category,
                 "actionType" to if (category == "poi_highlight") "poi" else "skip",
                 "segment" to if (category == "poi_highlight") listOf(50, 50) else listOf(20, 80)) })))
         var requestChecked = false
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             assertEquals(listOf("skip", "poi"), chain.request().url.queryParameterValues("actionType"))
-            assertEquals(categoryPrefs.keys.toList(), kotlinx.serialization.json.Json.decodeFromString(
-                kotlinx.serialization.builtins.ListSerializer(kotlinx.serialization.serializer(String::class.java)),
+            assertEquals(categoryPrefs.keys.toList(), Json.decodeFromString(
+                ListSerializer(serializer(String::class.java)),
                 chain.request().url.queryParameter("categories")!!))
             requestChecked = true
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
@@ -105,7 +109,7 @@ class SponsorTimelineAndroidTest {
             compose.waitForIdle()
             segments.forEachIndexed { index, segment ->
                 val pixels = compose.onNodeWithTag(segment.category).captureToImage().toPixelMap()
-                // Check the actual pixels over played, buffered and unplayed regions.
+                // Probe fractions fall in the played, buffered and unplayed regions.
                 val positions = if (segment.category == "poi_highlight") listOf(0.5f) else listOf(0.3f, 0.5f, 0.7f)
                 positions.forEach { fraction -> assertEquals(segment.category, expectedColors[index],
                     pixels[(pixels.width * fraction).toInt(), pixels.height / 2].toArgb()) }
@@ -114,7 +118,7 @@ class SponsorTimelineAndroidTest {
             assertEquals(expectedColors.last(), edges[0, edges.height / 2].toArgb())
             assertEquals(expectedColors.last(), edges[edges.width - 1, edges.height / 2].toArgb())
             DeviceEvidence.captureScene("sponsorblock-nine-category-colors")
-            DeviceEvidence.writeJson("sponsorblock-colors.json", com.hhst.youtubelite.core.TestJson.any(mapOf(
+            DeviceEvidence.writeJson("sponsorblock-colors.json", TestJson.any(mapOf(
                 "requestIncludesSkipAndPoi" to true, "allNineCategoryPixelsMatch" to true,
                 "zeroDurationHighlightVisible" to true, "boundaryHighlightsVisible" to true)))
         } finally {

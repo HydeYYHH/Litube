@@ -10,6 +10,8 @@ import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.data.media.ContentSource
 import com.hhst.youtubelite.data.media.MediaClient
+import com.hhst.youtubelite.data.media.CatalogTestSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.hhst.youtubelite.navigation.ContentLink
 import com.hhst.youtubelite.navigation.intent
 import com.hhst.youtubelite.post.domain.PostIdentity
@@ -34,12 +36,15 @@ class ProductionPostLinkAndroidTest {
             assertEquals("/post/Ugkx_link", chain.request().url.encodedPath)
             val html = """<script>var ytInitialData = {"backstagePostRenderer":{"postId":"Ugkx_link",
                 "authorEndpoint":{"browseEndpoint":{"browseId":"UCauthor"}},"authorText":{"simpleText":"Author"},
+                "authorThumbnail":{"thumbnails":[{"url":"https://example.test/author.jpg"}]},
                 "contentText":{"simpleText":"Opened from a post link"}}};</script>"""
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                 .body(html.toResponseBody()).build()
         }.build()
         val preferences = PreferenceStore.of(ApplicationProvider.getApplicationContext(), "post-link-test")
-        val replacement = ContentRepositories(MediaClient(transport), preferences)
+        val context = RequestContext(visitor = "post-link-fixture")
+        val replacement = ContentRepositories(MediaClient(transport) { context }, preferences,
+            coreSession = CatalogTestSession { context })
         var scenario: ActivityScenario<PostDetailActivity>? = null
         try {
             ContentSource.fixtures = false

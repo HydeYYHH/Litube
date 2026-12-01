@@ -1,16 +1,14 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.cast
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.ChunkIndex
 import com.hhst.youtubelite.core.Markup
 import com.hhst.youtubelite.extractor.Format
 
-/**
- * DASH MPD for Chromecast / dash.js. With a sidx [ChunkIndex], emits SegmentList with explicit
- * `?seg=START-END` URLs — the default receiver cannot parse sidx itself. Otherwise falls back
- * to BaseURL + SegmentBase + indexRange for the receiver to parse.
- */
+/** DASH MPD for Chromecast/dash.js: sidx [ChunkIndex] emits SegmentList `?seg=` URLs (receiver cannot parse sidx); else BaseURL + SegmentBase. */
 object CastManifest {
 
     /** ~4 h at 5 s/segment; longer videos fall back to SegmentBase. */
@@ -80,34 +78,17 @@ object CastManifest {
                 append(" value=\"${if (format.audioChannels > 0) format.audioChannels else 2}\"/>")
             }
             if (index != null && usableSegmentIndex(index)) {
-                // Run-length keeps <S> count low. Only the FIRST <S> group carries presentation time:
-                // a missing t continues from the previous entry, so a later t would break the timeline.
-                // Non-zero tfdt transcodes would desync seek/period under an implied t=0; t=0 stays omitted.
+                // The bundled dash.js maps SegmentList URLs by timeline-entry index; keep one S per URL because r compression would replay an earlier chunk.
                 val eptUs = index.timesUs[0]
-                val firstTUs = if (eptUs != 0L) eptUs else null
                 append("<SegmentList timescale=\"1000000\"")
                 if (eptUs != 0L) append(" presentationTimeOffset=\"$eptUs\"")
                 append(">")
                 append("<Initialization sourceURL=\"$streamUrl\" range=\"${format.initStart}-${format.initEnd}\"/>")
                 append("<SegmentTimeline>")
-                var prevDuration = -1L
-                var repeat = 0
-                var firstEmitted = false
                 for (i in 0 until index.length) {
-                    val duration = index.durationsUs[i]
-                    if (duration == prevDuration) {
-                        repeat++
-                    } else {
-                        if (prevDuration != -1L) {
-                            appendSegmentDuration(prevDuration, repeat, tUs = if (firstEmitted) null else firstTUs)
-                            firstEmitted = true
-                        }
-                        prevDuration = duration
-                        repeat = 0
-                    }
-                }
-                if (prevDuration != -1L) {
-                    appendSegmentDuration(prevDuration, repeat, tUs = if (firstEmitted) null else firstTUs)
+                    append("<S")
+                    if (i == 0 && eptUs != 0L) append(" t=\"$eptUs\"")
+                    append(" d=\"${index.durationsUs[i]}\"/>")
                 }
                 append("</SegmentTimeline>")
                 for (i in 0 until index.length) {
@@ -137,14 +118,6 @@ object CastManifest {
     }
 
     private fun queryJoin(url: String): String = if ('?' in url) "&" else "?"
-
-    private fun StringBuilder.appendSegmentDuration(durationUs: Long, repeat: Int, tUs: Long? = null) {
-        append("<S")
-        if (tUs != null) append(" t=\"$tUs\"")
-        append(" d=\"$durationUs\"")
-        if (repeat > 0) append(" r=\"$repeat\"")
-        append("/>")
-    }
 
     private fun formatDuration(seconds: Long): String {
         val h = seconds / 3600

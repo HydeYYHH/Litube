@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.player.surface
 
+import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -39,7 +40,17 @@ class MiniPlayerLayoutTest {
         assertEquals(190, spec.widthDp)
         assertEquals(spec.widthDp * 9 / 16, spec.heightDp)
         assertEquals(12, spec.rightMarginDp)
-        assertEquals(56 + spec.rightMarginDp, spec.bottomMarginDp)
+        assertEquals(spec.rightMarginDp, spec.bottomMarginDp)
+    }
+
+    @Test
+    fun computeSpec_fitsSquareArtAndPortraitVideoBetweenChrome() {
+        val square = MiniPlayerLayout.computeSpec(360, 0, 190, aspectRatio = 1f, availableHeightDp = 300)
+        assertEquals(190, square.widthDp)
+        assertEquals(190, square.heightDp)
+        val portrait = MiniPlayerLayout.computeSpec(360, 0, 190, aspectRatio = 9f / 16f, availableHeightDp = 160)
+        assertEquals(90, portrait.widthDp)
+        assertEquals(160, portrait.heightDp)
     }
 
     @Test
@@ -85,6 +96,32 @@ class MiniPlayerLayoutTest {
         assertEquals(0f, MiniPlayerLayout.snapX(100f, 0, 190, 180, 12f), 0f)
     }
 
+    @Test fun verticalDockUsesOnlyTheTopOrBottomChromeBoundary() {
+        // The rest origin need not be at either corner after a resize or migration.
+        val results = (-1000..1000 step 25).map { translation ->
+            MiniPlayerLayout.snapAxis(translation.toFloat(), 600, 106, 800, 68f, 92f)
+        }.toSet()
+        assertEquals(setOf(-532f, 2f), results)
+        assertEquals(68f, 600f + results.min(), 0f)
+        assertEquals(92f, 800f - (600f + results.max() + 106f), 0f)
+    }
+
+    @Test fun eachCornerSurvivesKeyboardAndNavigationSizeChanges() {
+        for (corner in MiniPlayerLayout.Corner.entries) {
+            for ((height, bottom) in listOf(800 to 92f, 800 to 12f, 420 to 12f, 800 to 92f)) {
+                val x = MiniPlayerLayout.dockTranslation(corner.left, 0, 190, 360, 12f, 12f)
+                val y = MiniPlayerLayout.dockTranslation(corner.top, 0, 106, height, 68f, bottom)
+                assertEquals(if (corner.left) 12f else 158f, x, 0f)
+                assertEquals(if (corner.top) 68f else height - bottom - 106f, y, 0f)
+            }
+        }
+        // Extreme insets remain ordered and never place the player outside a tiny window.
+        val top = MiniPlayerLayout.dockTranslation(true, 0, 106, 150, 80f, 90f)
+        val bottom = MiniPlayerLayout.dockTranslation(false, 0, 106, 150, 80f, 90f)
+        assertEquals(top, bottom, .00001f)
+        assertTrue(top >= 0f && top + 106f <= 150f)
+    }
+
     @Test
     fun computeGapByRatio_scalesWithWidth() {
         val atRef = MiniPlayerLayout.computeGapByRatio(190, 190)
@@ -114,5 +151,54 @@ class MiniPlayerLayoutTest {
     }
     @Test fun closeTarget_rejectsInvalidOrUnmeasuredTarget() {
         assertFalse(MiniPlayerLayout.hitsCloseTarget(0f, 0f, 0f, 0f, 0f, 0f))
+    }
+
+    @Test fun pullDownBounds_onlyTargetsBottomLeftOrBottomRight() {
+        val origin = Rect(0f, 48f, 360f, 250f)
+        val bottomLeft = MiniPlayerLayout.dockBoundsPx(
+            parentWidthPx = 360f, parentHeightPx = 800f, windowOffsetX = 0f, windowOffsetY = 0f,
+            density = 1f, spec = MiniPlayerLayout.Spec(180, 101, 12, 12), topInsetDp = 40,
+            corner = MiniPlayerLayout.Corner.BOTTOM_LEFT,
+        )
+        val bottomRight = MiniPlayerLayout.dockBoundsPx(
+            parentWidthPx = 360f, parentHeightPx = 800f, windowOffsetX = 0f, windowOffsetY = 0f,
+            density = 1f, spec = MiniPlayerLayout.Spec(180, 101, 12, 12), topInsetDp = 40,
+            corner = MiniPlayerLayout.Corner.BOTTOM_RIGHT,
+        )
+        // Even if the previously saved corner was TOP_LEFT, pull-down targets BOTTOM_LEFT when vertical
+        val (leftBounds, leftCorner) = MiniPlayerLayout.pullDownBounds(
+            origin, bottomLeft, bottomRight, MiniPlayerLayout.Corner.TOP_LEFT,
+            progress = 1f, horizontalDx = 0f, parentWidthPx = 360f,
+        )
+        assertEquals(MiniPlayerLayout.Corner.BOTTOM_LEFT, leftCorner)
+        assertEquals(bottomLeft, leftBounds)
+
+        // Swiping rightward pulls toward BOTTOM_RIGHT and commits BOTTOM_RIGHT
+        val (rightBounds, rightCorner) = MiniPlayerLayout.pullDownBounds(
+            origin, bottomLeft, bottomRight, MiniPlayerLayout.Corner.TOP_LEFT,
+            progress = 1f, horizontalDx = 240f, parentWidthPx = 360f,
+        )
+        assertEquals(MiniPlayerLayout.Corner.BOTTOM_RIGHT, rightCorner)
+        assertEquals(bottomRight, rightBounds)
+
+        // Pulling left from TOP_RIGHT switches smoothly to BOTTOM_LEFT
+        val (swappedBounds, swappedCorner) = MiniPlayerLayout.pullDownBounds(
+            origin, bottomLeft, bottomRight, MiniPlayerLayout.Corner.TOP_RIGHT,
+            progress = 1f, horizontalDx = -240f, parentWidthPx = 360f,
+        )
+        assertEquals(MiniPlayerLayout.Corner.BOTTOM_LEFT, swappedCorner)
+        assertEquals(bottomLeft, swappedBounds)
+    }
+
+    @Test fun pullDownTracksTheFingerAcrossDifferentDockDistances() {
+        val origin = Rect(0f, 48f, 360f, 250f)
+        for (top in listOf(360f, 680f, 1200f)) {
+            val dock = Rect(160f, top, 350f, top + 110f)
+            val distance = 90f
+            val progress = MiniPlayerLayout.pullDownProgress(origin, dock, distance)
+            val (bounds, _) = MiniPlayerLayout.pullDownBounds(origin, dock, dock,
+                MiniPlayerLayout.Corner.BOTTOM_RIGHT, progress, 0f, 360f)
+            assertEquals(distance, bounds.center.y - origin.center.y, .001f)
+        }
     }
 }

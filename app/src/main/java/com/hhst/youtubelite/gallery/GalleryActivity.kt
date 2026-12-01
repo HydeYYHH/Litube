@@ -6,10 +6,8 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
-import androidx.activity.ComponentActivity
+import com.hhst.youtubelite.ui.showMessage
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -62,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.ui.NativeActivity
 import com.hhst.youtubelite.ui.theme.AppTheme
 import com.hhst.youtubelite.ui.theme.settingsAppBarHeight
 import java.io.File
@@ -69,7 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class GalleryActivity : ComponentActivity() {
+class GalleryActivity : NativeActivity() {
     private var pendingSave by mutableStateOf<File?>(null)
     private val saveImage = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val image = pendingSave; pendingSave = null
@@ -81,11 +80,11 @@ class GalleryActivity : ComponentActivity() {
                     ?: error("No output stream")
             }.onFailure { operation.finish(DiagnosticOutcome.FAILURE, "image_save_failed", it) }.isSuccess }
             if (success) operation.finish(DiagnosticOutcome.SUCCESS, fields = mapOf("bytes" to image.length()))
-            Toast.makeText(this@GalleryActivity, if (success) R.string.gallery_saved else R.string.gallery_failed, Toast.LENGTH_SHORT).show()
+            showMessage(getString(if (success) R.string.gallery_saved else R.string.gallery_failed))
         } else AppLog.event(AppLog.Category.GALLERY, "image_save_cancelled", mapOf("outcome" to "CANCELLED"))
     }
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); enableEdgeToEdge()
+        super.onCreate(savedInstanceState); enableThemedEdgeToEdge()
         pendingSave = savedInstanceState?.getString("pending_save")?.let(::File)
             ?.takeIf { it.isFile && it.parentFile == File(cacheDir, "gallery") }
         val urls = intent.getStringArrayListExtra("images").orEmpty()
@@ -127,7 +126,7 @@ class GalleryActivity : ComponentActivity() {
                     }) }.onFailure {
                         AppLog.event(AppLog.Category.GALLERY, "image_save_picker_failed", failure = it)
                         pendingSave = null
-                        Toast.makeText(this@GalleryActivity, R.string.gallery_failed, Toast.LENGTH_SHORT).show()
+                        showMessage(getString(R.string.gallery_failed))
                     }
                 }) { Icon(painterResource(R.drawable.ic_download), stringResource(R.string.gallery_save)) }
                 IconButton(colors = actionColors, enabled = current != null && !busy && pendingSave == null, onClick = {
@@ -146,7 +145,7 @@ class GalleryActivity : ComponentActivity() {
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }, getString(R.string.share)))
                             operation.finish(DiagnosticOutcome.SUCCESS, "chooser_launched")
-                        }.onFailure { operation.finish(DiagnosticOutcome.FAILURE, "image_share_failed", it); Toast.makeText(this@GalleryActivity, R.string.gallery_failed, Toast.LENGTH_SHORT).show() }
+                        }.onFailure { operation.finish(DiagnosticOutcome.FAILURE, "image_share_failed", it); showMessage(getString(R.string.gallery_failed)) }
                         busy = false
                     }
                 }) { Icon(painterResource(R.drawable.ic_share), stringResource(R.string.share)) }

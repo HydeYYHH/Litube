@@ -6,4 +6,16 @@
         <item quantity="many">i jeszcze %1$d linków</item>
         <item quantity="other">i jeszcze %1$d linki</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s wyświetlenie</item>
+        <item quantity="other">%1$s wyświetleń</item>
+        <item quantity="few">%1$s wyświetlenia</item>
+        <item quantity="many">%1$s wyświetleń</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s film</item>
+        <item quantity="other">%1$s filmów</item>
+        <item quantity="few">%1$s filmy</item>
+        <item quantity="many">%1$s filmów</item>
+    </plurals>
 </resources>

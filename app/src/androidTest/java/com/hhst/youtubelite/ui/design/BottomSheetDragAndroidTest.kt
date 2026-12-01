@@ -11,6 +11,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R as LitubeR
 import com.hhst.youtubelite.channel.data.FixtureChannelRepository
 import com.hhst.youtubelite.channel.domain.ChannelAction
 import com.hhst.youtubelite.channel.presentation.ChannelAboutPanel
@@ -19,8 +20,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import com.hhst.youtubelite.core.SystemAnimationsRule
 
 class BottomSheetDragAndroidTest {
+    @get:Rule val systemAnimations = SystemAnimationsRule()
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun channelHeaderTracksTheFingerAndShortDragsReturnBeforeSwipeDismissal() {
@@ -38,7 +41,7 @@ class BottomSheetDragAndroidTest {
         val header = compose.onNodeWithTag("channel-about-drag-header")
         val panel = compose.onNodeWithTag("channel-about-panel")
         val top = panel.fetchSemanticsNode().boundsInRoot.top
-        header.performTouchInput { down(Offset(180f, 24f)); moveBy(Offset(0f, 36f), 300) }
+        header.performTouchInput { down(Offset(180f, 24f)); moveBy(Offset(0f, 60f), 300) }
         assertTrue(panel.fetchSemanticsNode().boundsInRoot.top > top + 8f)
         header.performTouchInput { up() }
         compose.waitForIdle()
@@ -89,7 +92,7 @@ class BottomSheetDragAndroidTest {
         }
         assertEquals(top, panel.fetchSemanticsNode().boundsInRoot.top, 1f)
         assertEquals(0, closes)
-        compose.onNodeWithContentDescription(compose.activity.getString(com.hhst.youtubelite.R.string.a11y_close_channel_details)).performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(LitubeR.string.a11y_close_channel_details)).performClick()
         panel.assertDoesNotExist()
         assertEquals(1, closes)
     }

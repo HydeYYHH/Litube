@@ -13,29 +13,30 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
 
+private val PROGRESS_BRUSH_COLORS = listOf(Color(0xFFFF0033), Color(0xFFFF004D), Color(0xFFFF2772))
+
 /**
- * Position and buffered position arrive as [State]s and are read inside the
- * draw scope, so a 4 Hz playback tick only redraws the bar instead of
- * recomposing the caller's tree.
- *
- * The 48 dp hit area stays centered for the finger, but the visible track is
- * drawn halfway down the hit canvas. BottomBar overlaps the controls row with
- * the lower half, keeping the track close to the labels without a tall spacer.
+ * Positions arrive as [State]s read in the draw scope, so a 4 Hz playback tick redraws only the
+ * bar, not the caller's tree. The 48 dp hit area stays centered while the visible track draws
+ * halfway down the hit canvas; BottomBar overlaps the lower half so the track sits near the labels.
  */
 @Composable
 fun PlayerTimeBar(
@@ -54,7 +55,9 @@ fun PlayerTimeBar(
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val timeBarDescription = stringResource(R.string.player_time_bar)
-    val announcedFraction = PlayerUi.progressFraction(positionState.value, durationMs)
+    val validChapterStarts = remember(chapterStarts, durationMs) {
+        if (durationMs > 0) chapterStarts.distinct().filter { it > 0 && it < durationMs } else emptyList()
+    }
 
     Canvas(
         modifier = modifier
@@ -62,9 +65,11 @@ fun PlayerTimeBar(
             .height(PlayerUi.TIME_BAR_HIT_DP.dp)
             .semantics {
                 contentDescription = timeBarDescription
-                progressBarRangeInfo = ProgressBarRangeInfo(announcedFraction, 0f..1f)
-                // TalkBack and switch access adjust the bar through SetProgress; the
-                // seek lands directly, the drag preview stays a pointer-only path.
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    PlayerUi.progressFraction(positionState.value, durationMs),
+                    0f..1f,
+                )
+                // TalkBack and switch access adjust via SetProgress; the seek lands directly — the drag preview stays a pointer-only path.
                 if (durationMs > 0) setProgress { target ->
                     onSeek((target.coerceIn(0f, 1f) * durationMs).toLong())
                     true
@@ -79,8 +84,7 @@ fun PlayerTimeBar(
                         fun fractionOf(x: Float) = (x / width).coerceIn(0f, 1f)
                         dragging = true
                         dragFraction = fractionOf(down.position.x)
-                        // Preview follows the finger; the seek lands once on
-                        // release — seeking per move event re-buffers.
+                        // Preview follows the finger; the seek lands once on release — seeking per move event re-buffers.
                         onPreview((dragFraction * durationMs).toLong())
                         down.consume()
                         while (true) {
@@ -104,28 +108,36 @@ fun PlayerTimeBar(
                 }
             },
     ) {
-        // Snapshot reads here are draw-scoped: a position tick invalidates
-        // only this draw, not the surrounding composition.
         val positionMs = positionState.value
         val played = if (dragging) dragFraction else PlayerUi.progressFraction(positionMs, durationMs)
         val buffered = PlayerUi.bufferedFraction(bufferedPositionState.value, durationMs)
 
-        val thickness = PlayerUi.TIME_BAR_THICKNESS_DP.dp.toPx()
+        val thickness = (if (dragging) 4.5.dp else PlayerUi.TIME_BAR_THICKNESS_DP.dp).toPx()
         val centerY = size.height / 2f
         val y = centerY - thickness / 2f
         val barSize = Size(size.width, thickness)
+        val radius = CornerRadius(thickness / 2f, thickness / 2f)
 
-        drawRect(PlayerUi.Unplayed, topLeft = Offset(0f, y), size = barSize)
-        drawRect(
-            PlayerUi.Buffered,
+        drawRoundRect(Color.White.copy(alpha = 0.25f), topLeft = Offset(0f, y), size = barSize, cornerRadius = radius)
+        drawRoundRect(
+            Color.White.copy(alpha = 0.45f),
             topLeft = Offset(0f, y),
             size = Size(size.width * buffered, thickness),
+            cornerRadius = radius,
         )
-        drawRect(
-            PlayerUi.YtRed,
-            topLeft = Offset(0f, y),
-            size = Size(size.width * played, thickness),
-        )
+        val playedWidth = (size.width * played).coerceIn(0f, size.width)
+        if (playedWidth > 0f) {
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = PROGRESS_BRUSH_COLORS,
+                    startX = 0f,
+                    endX = playedWidth.coerceAtLeast(1f),
+                ),
+                topLeft = Offset(0f, y),
+                size = Size(playedWidth, thickness),
+                cornerRadius = radius,
+            )
+        }
         // Markers last so they stay visible over played and unplayed regions.
         segments.forEach { segment ->
             val range = PlayerUi.segmentRange(segment.startMs, segment.endMs, durationMs,
@@ -141,15 +153,24 @@ fun PlayerTimeBar(
                 size = Size(width, thickness),
             )
         }
-        if (durationMs > 0) chapterStarts.distinct().filter { it > 0 && it < durationMs }.forEach { start ->
+        validChapterStarts.forEach { start ->
             val x = size.width * (start.toFloat() / durationMs)
-            drawRect(androidx.compose.ui.graphics.Color.Black, Offset(x - 1.dp.toPx(), y), Size(2.dp.toPx(), thickness))
+            drawRect(Color.Black, Offset(x - 1.dp.toPx(), y), Size(2.dp.toPx(), thickness))
         }
-        val thumbR = if (dragging) 7.dp.toPx() else 5.dp.toPx()
+        val thumbRadius = (if (dragging) 8.dp else 6.dp).toPx()
+        val thumbX = playedWidth.coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+        val thumbCenter = Offset(thumbX, centerY)
+        if (dragging) {
+            drawCircle(
+                color = Color(0x40FF0033),
+                radius = 11.dp.toPx(),
+                center = thumbCenter,
+            )
+        }
         drawCircle(
-            color = PlayerUi.YtRed,
-            radius = thumbR,
-            center = Offset(size.width * played, centerY),
+            color = Color(0xFFFF0033),
+            radius = thumbRadius,
+            center = thumbCenter,
         )
     }
 }

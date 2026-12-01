@@ -4,4 +4,12 @@
         <item quantity="one">અને વધુ %1$d લિંક</item>
         <item quantity="other">અને %1$d વધુ લિંક્સ</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s વખત જોવાયું</item>
+        <item quantity="other">%1$s વખત જોવાયું</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s વીડિયો</item>
+        <item quantity="other">%1$s વીડિયો</item>
+    </plurals>
 </resources>

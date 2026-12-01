@@ -1,19 +1,16 @@
 package com.hhst.youtubelite.account.presentation
 
-import androidx.lifecycle.viewModelScope
 import com.hhst.youtubelite.account.data.SignInService
 import com.hhst.youtubelite.account.domain.SignInAction
 import com.hhst.youtubelite.account.domain.SignInUiState
 import com.hhst.youtubelite.data.media.MediaException
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
 import com.liskovsoft.youtubeapi.videoinfo.V2.Account
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
-import com.liskovsoft.youtubeapi.videoinfo.V2.SignInCode
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -29,90 +26,64 @@ import org.junit.Test
 class SignInViewModelTest {
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
     @After fun cleanup() { Dispatchers.resetMain() }
-
-    private class FakeSignInService : SignInService {
-        val code = SignInCode("device", "ABCD-EFGH", "https://www.youtube.com/activate",
-            Long.MAX_VALUE, 1000)
-        var codeError: Exception? = null
-        var pollError: Exception? = null
-        var completeError: Exception? = null
-        var pollBlocks = false
-        var pollCalls = 0
-        var completed: AccessToken? = null
-
-        override suspend fun loadCode(): SignInCode {
-            codeError?.let { throw it }
-            return code
-        }
-
-        override suspend fun poll(code: SignInCode): AccessToken {
-            pollCalls++
-            pollError?.let { throw it }
-            if (pollBlocks) awaitCancellation()
-            return AccessToken("access", "refresh", Long.MAX_VALUE)
-        }
-
-        override suspend fun complete(token: AccessToken): List<Account> {
-            completeError?.let { throw it }
-            completed = token
+    private class Service : SignInService {
+        var failure: Exception? = null
+        var calls = 0
+        var completed: WebSession? = null
+        var block = false
+        override suspend fun complete(session: WebSession): List<Account> {
+            calls++
+            if (block) awaitCancellation()
+            failure?.let { throw it }
+            completed = session
             return emptyList()
         }
     }
+    private val web = WebSession("SAPISID=fixture", 1)
 
-    @Test fun codePollAndCommitReachSuccess() = runTest {
-        val service = FakeSignInService()
-        val vm = SignInViewModel(service)
+    @Test fun waitsForAnExplicitBrowserConfirmationBeforeInstallingCredentials() = runTest {
+        val service = Service()
+        val model = SignInViewModel(service)
         advanceUntilIdle()
-        assertEquals(SignInUiState.Success, vm.uiState.value)
-        assertEquals("access", service.completed?.accessToken)
+        assertEquals(SignInUiState.Ready, model.uiState.value)
+        assertEquals(0, service.calls)
+        model.onAction(SignInAction.Complete(web))
+        advanceUntilIdle()
+        assertEquals(SignInUiState.Success, model.uiState.value)
+        assertSame(web, service.completed)
     }
 
-    @Test fun theReadyStateExposesTheUserCodeWhilePolling() = runTest {
-        val service = FakeSignInService().apply { pollBlocks = true }
-        val vm = SignInViewModel(service)
+    @Test fun duplicateConfirmationCannotLaunchConcurrentInstallations() = runTest {
+        val service = Service().apply { block = true }
+        val model = SignInViewModel(service)
+        model.onAction(SignInAction.Complete(web))
+        model.onAction(SignInAction.Complete(web))
         runCurrent()
-        val state = vm.uiState.value
-        assertTrue(state is SignInUiState.Ready)
-        assertEquals("ABCD-EFGH", (state as SignInUiState.Ready).userCode)
-        assertEquals("https://www.youtube.com/activate", state.verificationUrl)
-        vm.viewModelScope.cancel()
+        assertEquals(SignInUiState.Completing, model.uiState.value)
+        assertEquals(1, service.calls)
+        model.onAction(SignInAction.Retry)
+        advanceUntilIdle()
+        assertEquals(SignInUiState.Ready, model.uiState.value)
     }
 
-    @Test fun anExpiredCodeExplainsItselfAndRetries() = runTest {
-        val service = FakeSignInService().apply {
-            pollError = MediaException(RequestError(RequestFailure.AUTH, "expired_token"))
-        }
-        val vm = SignInViewModel(service)
+    @Test fun failedVerificationCanBeRetriedWithTheBrowserAccount() = runTest {
+        val service = Service().apply { failure = MediaException(RequestError(RequestFailure.AUTH, "account_identity_mismatch")) }
+        val model = SignInViewModel(service)
+        model.onAction(SignInAction.Complete(web))
         advanceUntilIdle()
-        val state = vm.uiState.value
-        assertTrue(state is SignInUiState.Error)
-        assertTrue((state as SignInUiState.Error).message.contains("expired"))
-        service.pollError = null
-        vm.onAction(SignInAction.Retry)
+        assertTrue(model.uiState.value is SignInUiState.Error)
+        service.failure = null
+        model.onAction(SignInAction.Complete(web))
         advanceUntilIdle()
-        assertEquals(SignInUiState.Success, vm.uiState.value)
-        assertEquals(2, service.pollCalls)
+        assertEquals(SignInUiState.Success, model.uiState.value)
+        assertEquals(2, service.calls)
     }
 
-    @Test fun aTransportFailureMentionsTheConnection() = runTest {
-        val service = FakeSignInService().apply {
-            codeError = MediaException(RequestError(RequestFailure.TRANSPORT, "transport_failed"))
-        }
-        val vm = SignInViewModel(service)
+    @Test fun transportErrorsGiveAnActionableConnectionMessage() = runTest {
+        val service = Service().apply { failure = MediaException(RequestError(RequestFailure.TRANSPORT, "transport_failed")) }
+        val model = SignInViewModel(service)
+        model.onAction(SignInAction.Complete(web))
         advanceUntilIdle()
-        val state = vm.uiState.value
-        assertTrue(state is SignInUiState.Error)
-        assertTrue((state as SignInUiState.Error).message.contains("connection"))
-    }
-
-    @Test fun aDeclinedSignInIsReported() = runTest {
-        val service = FakeSignInService().apply {
-            pollError = MediaException(RequestError(RequestFailure.AUTH, "access_denied"))
-        }
-        val vm = SignInViewModel(service)
-        advanceUntilIdle()
-        val state = vm.uiState.value
-        assertTrue(state is SignInUiState.Error)
-        assertTrue((state as SignInUiState.Error).message.contains("declined"))
+        assertTrue((model.uiState.value as SignInUiState.Error).message.contains("connection"))
     }
 }

@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.home
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
@@ -70,7 +71,7 @@ class HomeDiscoveryAndroidTest {
             assertTrue(bounds.width > 0 && bounds.width <= w)
             compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
                 File(output, "public-$w-font$font.png").outputStream().use {
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
             }
         }

@@ -24,7 +24,9 @@ data class CastFailureReport(val id: String, val text: String) {
                 appendLine("Stage: ${request?.stage ?: stage}")
                 request?.let {
                     appendLine("Endpoint: ${it.endpoint.scheme}://${it.endpoint.host}:${it.endpoint.port}${it.endpoint.encodedPath}")
-                    appendLine("HTTP: ${it.status ?: "no response"}; UPnP: ${it.code ?: "none"}")
+                    val http = it.status?.toString() ?: if (it.stage == "media_ready")
+                        "not applicable (media readiness timeout)" else "no response"
+                    appendLine("HTTP: $http; UPnP: ${it.code ?: "none"}")
                 }
                 appendLine("Error:")
                 append(DiagnosticRedaction.text(error.stackTraceToString()))

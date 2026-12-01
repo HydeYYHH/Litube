@@ -10,6 +10,7 @@ import com.hhst.youtubelite.library.presentation.CollectionViewModel
 import com.hhst.youtubelite.library.presentation.HistoryViewModel
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.*
 import org.junit.After
@@ -21,6 +22,24 @@ import org.junit.Test
 class LibraryContinuationTest {
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
     @After fun cleanup() { Dispatchers.resetMain() }
+
+    @Test fun aCancelledContinuationKeepsRowsAndCanRetryOnBothScreens() = runTest {
+        for (history in listOf(true, false)) {
+            val screen = Screen(history)
+            advanceUntilIdle()
+            screen.cancelNext = true
+            screen.loadNext()
+            advanceUntilIdle()
+            assertEquals(AppendState.Failed, screen.append())
+            assertEquals("A", screen.nextKey())
+            assertEquals(listOf("initial"), screen.ids())
+            screen.loadNext()
+            advanceUntilIdle()
+            assertEquals(AppendState.Idle, screen.append())
+            assertEquals(listOf("initial", "A"), screen.ids())
+            assertEquals(listOf("A", "A"), screen.calls)
+        }
+    }
 
     @Test fun historyAndCollectionsStopLongerLoopsAfterKeepingTheLastPagesRows() = runTest {
         for (history in listOf(true, false)) {
@@ -77,8 +96,10 @@ class LibraryContinuationTest {
     private class Screen(history: Boolean) {
         val calls = mutableListOf<String>()
         var failNext = false
+        var cancelNext = false
         private suspend fun next(cursor: String): String {
             calls += cursor
+            if (cancelNext) { cancelNext = false; throw CancellationException("Read cancelled") }
             if (failNext) { failNext = false; throw IOException("temporary failure") }
             return if (cursor == "A") "B" else "A"
         }

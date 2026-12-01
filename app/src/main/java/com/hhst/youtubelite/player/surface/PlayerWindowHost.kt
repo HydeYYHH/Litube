@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.util.Rational
 import android.view.ViewTreeObserver
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +39,6 @@ class PlayerWindowHost(
     private val edgeSlider: (volume: Boolean, percent: Int) -> Unit = { _, _ -> },
 ) : PlayerWindowActions {
 
-    private var brightnessOrigin: Float? = null
     /** Per-gesture brightness; avoids re-reading OEM-quantized window attributes. */
     private var brightnessLevel: Float? = null
     /** Per-gesture music volume in stream units; drives a smooth overlay percent. */
@@ -47,14 +48,13 @@ class PlayerWindowHost(
     private var orientationBeforeGesture: Int? = null
     private var wasFullscreen = false
     private var orientationBeforeFullscreenEntry: Int? = null
-    private var entryConfigurationOrientation = android.content.res.Configuration.ORIENTATION_UNDEFINED
+    private var entryConfigurationOrientation = Configuration.ORIENTATION_UNDEFINED
 
     override fun onBack() = back()
 
     override fun onBrightness(delta: Float) {
         val window = activity?.window ?: return
         val lp = window.attributes
-        if (brightnessOrigin == null) brightnessOrigin = lp.screenBrightness
         val current = brightnessLevel
             ?: if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
         val next = GestureMath.accumulateLevel(current, delta, 0.01f, 1f)
@@ -101,6 +101,17 @@ class PlayerWindowHost(
         shareText(act, payload.first, payload.second)
     }
 
+    override fun onShareAt(positionMs: Long) {
+        val act = activity ?: return
+        val payload = sharePayload() ?: return
+        val seconds = (positionMs / 1000L).coerceAtLeast(0L)
+        val url = if (seconds > 0L && !payload.first.contains("t=")) {
+            val sep = if ('?' in payload.first) "&" else "?"
+            "${payload.first}${sep}t=$seconds"
+        } else payload.first
+        shareText(act, url, payload.second)
+    }
+
     override fun shareCastLink() {
         val act = activity ?: return
         val url = castLinkUrl() ?: return
@@ -125,15 +136,6 @@ class PlayerWindowHost(
         }
     }
 
-    fun restoreBrightness() {
-        val origin = brightnessOrigin ?: return
-        brightnessOrigin = null
-        val window = activity?.window ?: return
-        val lp = window.attributes
-        lp.screenBrightness = origin
-        window.attributes = lp
-    }
-
     fun applyImmersive(fullscreen: Boolean, videoWidth: Int = 0, videoHeight: Int = 0,
         keepOrientation: Boolean = false, restoreEntryOrientation: Boolean = false) {
         val act = activity ?: return
@@ -143,13 +145,13 @@ class PlayerWindowHost(
         }
         wasFullscreen = fullscreen
         // Android owns the rotation itself; do not stack a custom rotation or a screenshot fade.
-        if (act.window.attributes.rotationAnimation != android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE) {
+        if (act.window.attributes.rotationAnimation != WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE) {
             act.window.attributes = act.window.attributes.apply {
-                rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE
+                rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE
             }
         }
-        // Capture before button entry: a later swipe exit must not save SENSOR_LANDSCAPE
-        // as the orientation to restore on the next button exit.
+        // Capture before button entry: a later swipe exit must not save SENSOR_LANDSCAPE as the
+        // orientation to restore on the next button exit.
         if ((fullscreen || keepOrientation) && orientationBeforeGesture == null) orientationBeforeGesture = act.requestedOrientation
         val orientation = if (keepOrientation) {
             ActivityInfo.SCREEN_ORIENTATION_LOCKED
@@ -160,12 +162,12 @@ class PlayerWindowHost(
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
         } else (if (restoreEntryOrientation) {
-            // An earlier upward exit may have kept a different direction from the
-            // original button session; downward exit restores this entry.
+            // An earlier upward exit may have kept a different direction; downward exit
+            // restores this entry's orientation.
             val entry = orientationBeforeFullscreenEntry
             if (entry == ActivityInfo.SCREEN_ORIENTATION_LOCKED &&
                 entryConfigurationOrientation != act.resources.configuration.orientation) {
-                if (entryConfigurationOrientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                if (entryConfigurationOrientation == Configuration.ORIENTATION_LANDSCAPE)
                     ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             } else entry ?: orientationBeforeGesture ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         } else orientationBeforeGesture ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED).also {

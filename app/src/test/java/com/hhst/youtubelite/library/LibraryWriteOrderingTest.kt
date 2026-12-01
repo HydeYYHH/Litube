@@ -1,10 +1,12 @@
 package com.hhst.youtubelite.library
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.core.AppNotice
 import com.hhst.youtubelite.library.data.*
 import com.hhst.youtubelite.library.domain.*
 import com.hhst.youtubelite.library.presentation.*
 import com.hhst.youtubelite.saves.domain.*
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.*
@@ -49,6 +51,8 @@ class LibraryWriteOrderingTest {
         vm.onAction(LibraryAction.Retry)
         runCurrent()
         val readsWhileWriting = repo.reads
+        assertTrue(vm.uiState.value.refreshing)
+        assertEquals(listOf("a", "b"), (vm.uiState.value.content as HistoryContent.Ready).page.entries.map { it.videoId })
         repo.write.complete(Unit)
         advanceUntilIdle()
         assertEquals(1, readsWhileWriting)
@@ -66,6 +70,8 @@ class LibraryWriteOrderingTest {
         vm.onAction(LibraryAction.Retry)
         runCurrent()
         val readsWhileWriting = repo.reads
+        assertTrue(vm.uiState.value.refreshing)
+        assertEquals(listOf("a", "b"), (vm.uiState.value.content as LibraryContent.Ready).page.history.map { it.videoId })
         repo.write.complete(Unit)
         advanceUntilIdle()
         assertEquals(1, readsWhileWriting)
@@ -124,12 +130,12 @@ class LibraryWriteOrderingTest {
             override suspend fun you() = YouPage(FixtureLibraryRepository.profile(), emptyList(), emptyList())
             override suspend fun playlists() = PlaylistCollectionPage(emptyList())
             override suspend fun removeFromHistory(feedbackToken: String): RemovedHistoryEntry? {
-                withContext(NonCancellable) { old.await(); throw com.hhst.youtubelite.watch.domain.SignInRequiredException() }
+                withContext(NonCancellable) { old.await(); throw SignInRequiredException() }
             }
         }
         val vm = HistoryViewModel(repo, SavedStateHandle(), LibraryScenario.Content, saveRepository = saves)
         vm.updateSession(true, 7)
-        val notices = mutableListOf<com.hhst.youtubelite.core.AppNotice>()
+        val notices = mutableListOf<AppNotice>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.actionNotices.toList(notices) }
         runCurrent()
         vm.onAction(LibraryAction.OpenMenu("a"))

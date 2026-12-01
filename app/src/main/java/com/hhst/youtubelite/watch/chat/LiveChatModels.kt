@@ -20,6 +20,8 @@ data class LiveChatUiState(
     /** The stream (or its replay) is over: messages stay, posting stops. */
     val ended: Boolean = false,
     val postingRestriction: String? = null,
+    /** Waiting for this connection's first read; retained messages carry no posting authority. */
+    val connecting: Boolean = false,
 )
 
 sealed interface LiveChatAction {

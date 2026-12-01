@@ -2,16 +2,11 @@ package com.hhst.youtubelite.settings
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.os.Bundle
-import android.os.Build
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
@@ -24,26 +19,39 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.hhst.youtubelite.core.AppLocale
+import com.hhst.youtubelite.account.SignInActivity
+import com.hhst.youtubelite.data.media.MediaClient
+import com.hhst.youtubelite.data.media.MediaYouTubePreferencesRepository
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.settings.domain.SettingsPage
 import com.hhst.youtubelite.settings.presentation.SettingsScreen
+import com.hhst.youtubelite.settings.presentation.YouTubePreferencesScreen
+import com.hhst.youtubelite.settings.presentation.KeywordFilterScreen
+import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.ui.NativeActivity
 import com.hhst.youtubelite.ui.about.AboutActivity
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.theme.AppAppearance
 import org.koin.android.ext.android.inject
 
-class SettingsActivity : com.hhst.youtubelite.ui.NativeActivity() {
+class SettingsActivity : NativeActivity() {
     private val extensionManager: ExtensionManager by inject()
+    private val mediaClient: MediaClient by inject()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(SystemBarStyle.light(Color.WHITE, Color.WHITE), SystemBarStyle.light(Color.WHITE, Color.WHITE))
+        enableThemedEdgeToEdge()
         val initial = SettingsPage.parse(intent.getStringExtra(EXTRA_PAGE))
         setAppContent {
+            val youtubePreferences = remember { MediaYouTubePreferencesRepository(mediaClient) }
             var page by rememberSaveable { mutableStateOf(initial.argument) }
             var preferences by remember { mutableStateOf(extensionManager.allPreferences()) }
+            var firstScreen by remember { mutableStateOf(extensionManager.firstScreen()) }
             val context = LocalContext.current
             var notifications by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
             val lifecycleOwner = LocalLifecycleOwner.current
@@ -54,7 +62,10 @@ class SettingsActivity : com.hhst.youtubelite.ui.NativeActivity() {
                     }
                 }
                 // The Advanced host and backup imports write through the same manager; follow it.
-                val preferenceListener: (String) -> Unit = { preferences = extensionManager.allPreferences() }
+                val preferenceListener: (String) -> Unit = {
+                    preferences = extensionManager.allPreferences()
+                    firstScreen = extensionManager.firstScreen()
+                }
                 extensionManager.addOnChangedListener(preferenceListener)
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose {
@@ -77,10 +88,13 @@ class SettingsActivity : com.hhst.youtubelite.ui.NativeActivity() {
                 onAdvanced = { startActivity(Intent(this@SettingsActivity, AdvancedActivity::class.java)) },
                 onSelectTheme = { mode ->
                     extensionManager.setThemeMode(mode)
-                    com.hhst.youtubelite.ui.theme.AppAppearance.update(mode)
+                    AppAppearance.update(mode)
                 },
+                firstScreen = firstScreen,
+                onSelectFirstScreen = extensionManager::setFirstScreen,
+                onGestureChange = { extensionManager.importPreferences(it, null) },
                 onSelectLanguage = { tag ->
-                    val handledBySystem = com.hhst.youtubelite.core.AppLocale.apply(this@SettingsActivity, tag)
+                    val handledBySystem = AppLocale.apply(this@SettingsActivity, tag)
                     if (!handledBySystem) recreate()
                 },
                 onOpenNotificationSettings = {
@@ -94,6 +108,16 @@ class SettingsActivity : com.hhst.youtubelite.ui.NativeActivity() {
                     if (current == SettingsPage.Home) finish() else page = SettingsPage.Home.argument
                 },
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                youtubePreferences = {
+                    YouTubePreferencesScreen(youtubePreferences) {
+                        startActivity(Intent(this@SettingsActivity, SignInActivity::class.java))
+                    }
+                },
+                keywordFilters = {
+                    KeywordFilterScreen(
+                        onEnabled = { extensionManager.setEnabled(PreferenceKeys.KEYWORD_FILTER_ENABLED, it) },
+                        onSave = extensionManager::setKeywordFilterTerms)
+                },
             )
         }
     }

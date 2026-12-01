@@ -1,0 +1,52 @@
+# Android ART Baseline Profile for LiTube (F-Droid / sideload AOT via androidx.profileinstaller)
+# Cold start, main activities, DI, and navigation
+HSPLcom/hhst/youtubelite/App;->**(**)**
+Lcom/hhst/youtubelite/App;
+HSPLcom/hhst/youtubelite/ui/NativeActivity;->**(**)**
+Lcom/hhst/youtubelite/ui/NativeActivity;
+HSPLcom/hhst/youtubelite/home/HomeActivity;->**(**)**
+Lcom/hhst/youtubelite/home/HomeActivity;
+HSPLcom/hhst/youtubelite/watch/WatchActivity;->**(**)**
+Lcom/hhst/youtubelite/watch/WatchActivity;
+
+# Core networking, snapshots, thumbnails, and compression
+HSPLcom/hhst/youtubelite/core/NetworkPreconnector;->**(**)**
+HSPLcom/hhst/youtubelite/core/ContentSnapshots;->**(**)**
+HSPLcom/hhst/youtubelite/core/YoutubeThumbnail;->**(**)**
+HSPLcom/hhst/youtubelite/core/ArtworkSourcesKt;->**(**)**
+HSPLcom/hhst/youtubelite/core/CachingDns;->**(**)**
+HSPLcom/hhst/youtubelite/core/YoutubeResponseCompression;->**(**)**
+HSPLcom/hhst/youtubelite/ui/YoutubeThumbKt;->**(**)**
+
+# MSC API client, session, and repositories
+HSPLcom/hhst/youtubelite/data/media/MediaClient;->**(**)**
+HSPLcom/hhst/youtubelite/data/media/MediaSession;->**(**)**
+HSPLcom/hhst/youtubelite/data/media/MediaReadCache;->**(**)**
+HSPLcom/hhst/youtubelite/data/media/MediaWatchRepository;->**(**)**
+HSPLcom/hhst/youtubelite/data/media/MediaHomeRepository;->**(**)**
+HSPLcom/hhst/youtubelite/data/media/MediaSearchRepository;->**(**)**
+HSPLcom/hhst/youtubelite/data/media/DesiredStateWriteRecovery;->**(**)**
+
+# Media playback, extraction, DASH, and HTTP/3 transport
+HSPLcom/hhst/youtubelite/extractor/MscPlayback;->**(**)**
+HSPLcom/hhst/youtubelite/extractor/Extractor;->**(**)**
+HSPLcom/hhst/youtubelite/extractor/YoutubeMediaRequests;->**(**)**
+HSPLcom/hhst/youtubelite/player/engine/PlaybackEngine;->**(**)**
+HSPLcom/hhst/youtubelite/player/engine/DataSavingLoadControl;->**(**)**
+HSPLcom/hhst/youtubelite/player/engine/PlaybackRenderersFactory;->**(**)**
+HSPLcom/hhst/youtubelite/player/datasource/MediaSourceResolver;->**(**)**
+HSPLcom/hhst/youtubelite/player/datasource/DashManifestFactory;->**(**)**
+HSPLcom/hhst/youtubelite/player/datasource/YoutubeHttpDataSource;->**(**)**
+HSPLcom/hhst/youtubelite/player/datasource/InitIndexCoalescingDataSource;->**(**)**
+HSPLcom/hhst/youtubelite/player/datasource/StreamSelection;->**(**)**
+
+# MediaServiceCore JSON & page parsers
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/JsonReader;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/CompactJsonMap;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/JsonReadKt;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/WatchPageKt;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/BrowsePageKt;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/SearchPageKt;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/ContentReadKt;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/PlayerContextKt;->**(**)**
+HSPLcom/liskovsoft/youtubeapi/videoinfo/V2/PlaybackSession;->**(**)**

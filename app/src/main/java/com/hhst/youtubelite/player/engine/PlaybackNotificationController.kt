@@ -3,9 +3,8 @@ package com.hhst.youtubelite.player.engine
 import androidx.media3.common.Player
 
 /**
- * Bridge between the engine and the playback notification service. The engine
- * owns playback truth; the service renders it as a MediaStyle notification +
- * MediaSession for background/headset control.
+ * Bridge between the engine and the playback notification service. The engine owns playback
+ * truth; the service renders it as a MediaStyle notification + MediaSession for background/headset control.
  */
 interface PlaybackNotificationController {
     /** Start (or refresh) the foreground notification for the loaded item. */

@@ -11,10 +11,7 @@ enum class NetworkKind {
     OTHER,
 }
 
-/**
- * Wi-Fi-only is opt-in; default allows the current network. Network loss is
- * [NetworkKind.NONE] so transport can wait without consuming retry budget.
- */
+/** Wi-Fi-only is opt-in; loss maps to NONE so transport waits without consuming retry budget. */
 object DownloadNetworkPolicy {
     fun canTransfer(wifiOnly: Boolean, kind: NetworkKind): Boolean {
         if (kind == NetworkKind.NONE) return false

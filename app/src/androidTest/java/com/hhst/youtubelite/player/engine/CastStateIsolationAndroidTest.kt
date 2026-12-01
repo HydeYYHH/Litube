@@ -1,9 +1,11 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import org.junit.Assert.*
 import org.junit.Test

@@ -1,18 +1,20 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.shorts
 
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.hhst.youtubelite.core.JsonCache
 import com.hhst.youtubelite.player.engine.LoopMode
-import com.hhst.youtubelite.player.engine.PlaybackApi
 import com.hhst.youtubelite.player.engine.OfflineWatchFixture
+import com.hhst.youtubelite.player.engine.PlaybackApi
 import com.hhst.youtubelite.shorts.data.FixtureShortsRepository
 import com.hhst.youtubelite.shorts.domain.*
 import com.hhst.youtubelite.shorts.presentation.ShortsScreen

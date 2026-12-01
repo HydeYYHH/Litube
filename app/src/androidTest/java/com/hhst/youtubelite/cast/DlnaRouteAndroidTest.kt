@@ -5,24 +5,22 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.player.engine.CastSource
-import com.yinnho.upnpcast.DLNACast
+import java.net.Proxy
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import fi.iki.elonen.NanoHTTPD
 
-/**
- * Layer-2 acceptance for the DLNA route on the real UPnPCast stack. Renderers are
- * not part of CI; these tests pin the graceful no-renderer behavior. End-to-end
- * playback to a TV is a manual acceptance item.
- */
 @RunWith(AndroidJUnit4::class)
 class DlnaRouteAndroidTest {
     @Test fun openEndedProgressiveRangesReadBeyondTheProxyChunkLimit() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val bytes = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
-        val upstream = object : fi.iki.elonen.NanoHTTPD("127.0.0.1", 0) {
+        val upstream = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
                 val range = session.headers["range"]?.removePrefix("bytes=")?.split('-')
                 val start = range?.firstOrNull()?.toIntOrNull() ?: 0
@@ -35,7 +33,7 @@ class DlnaRouteAndroidTest {
             }
         }
         upstream.start()
-        val http = okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build()
+        val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
         val controller = CastController(context, http)
         try {
             val source = CastSource("video", "Title", 240,
@@ -43,7 +41,7 @@ class DlnaRouteAndroidTest {
             val url = requireNotNull(controller.dlnaStreamUrl(source))
             // First response discovers the upstream total; the second uses the cached total.
             for (start in listOf(1024 * 1024, 0)) {
-                http.newCall(okhttp3.Request.Builder().url(url).header("Range", "bytes=$start-").build())
+                http.newCall(Request.Builder().url(url).header("Range", "bytes=$start-").build())
                     .execute().use { response ->
                         assertEquals(206, response.code)
                         assertEquals("bytes $start-${bytes.lastIndex}/${bytes.size}", response.header("Content-Range"))
@@ -56,7 +54,7 @@ class DlnaRouteAndroidTest {
     @Test fun progressiveMediaWithoutDashIndicesSupportsRangeReads() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val bytes = CastVmFixture.bytes("cast-video.mp4")
-        val upstream = object : fi.iki.elonen.NanoHTTPD("127.0.0.1", 0) {
+        val upstream = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
                 val range = session.headers["range"]?.removePrefix("bytes=")?.split('-')
                 val start = range?.firstOrNull()?.toIntOrNull() ?: 0
@@ -69,14 +67,14 @@ class DlnaRouteAndroidTest {
             }
         }
         upstream.start()
-        val http = okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build()
+        val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
         val controller = CastController(context, http)
         try {
             val source = CastSource("video", "Title", 30,
                 Format(url = "http://127.0.0.1:${upstream.listeningPort}/video", mimeType = "video/mp4"), null)
             val url = controller.dlnaStreamUrl(source)
             assertNotNull("Progressive formats do not require DASH indices", url)
-            http.newCall(okhttp3.Request.Builder().url(requireNotNull(url)).header("Range", "bytes=32-95").build())
+            http.newCall(Request.Builder().url(requireNotNull(url)).header("Range", "bytes=32-95").build())
                 .execute().use { response ->
                     assertEquals(206, response.code)
                     assertEquals("bytes 32-95/${bytes.size}", response.header("Content-Range"))
@@ -84,15 +82,6 @@ class DlnaRouteAndroidTest {
                 }
             assertNull(controller.dlnaStreamUrl(source.copy(video = source.video?.copy(videoOnly = true))))
         } finally { controller.stopLink(); upstream.stop() }
-    }
-
-    @Test fun realSsdpSearchCompletesWithoutRenderers() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        DLNACast.init(context)
-        val devices = runBlocking { DLNACast.search(timeout = 3_000) }
-        DLNACast.cleanup()
-        // A renderer on the test network would invalidate the no-device assertion below.
-        assumeTrue("DLNA renderer present on test network", devices.isEmpty())
     }
 
     @Test fun castRefusedWithoutSelectedRouteAndStateStaysClosed() {

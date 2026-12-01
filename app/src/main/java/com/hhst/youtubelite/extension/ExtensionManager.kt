@@ -1,22 +1,24 @@
 package com.hhst.youtubelite.extension
 
-import android.util.Log
+import com.hhst.youtubelite.content.KeywordFilterRules
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.content.normalizeKeywordLines
 import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.theme.ThemeMode
 
 /** [PrefStore]-backed toggle store under the `preferences:` prefix. */
 class ExtensionManager(private val store: PrefStore) {
 
     init {
         seedDefaults()
+        publishKeywordFilter()
         AppLog.registerSnapshot("controlled_settings") { allPreferences() + mapOf("haptic_strength" to hapticStrength()) }
     }
 
     private val listeners = mutableListOf<(String) -> Unit>()
 
-    /**
-     * Notifies [listener] whenever a toggle actually flips. Listeners that
-     * touch WebView should hop to the main thread themselves.
-     */
+    /** Notifies [listener] whenever a toggle actually flips; listeners that touch WebView must hop to the main thread themselves. */
     fun addOnChangedListener(listener: (String) -> Unit) {
         synchronized(listeners) { listeners += listener }
     }
@@ -39,11 +41,15 @@ class ExtensionManager(private val store: PrefStore) {
         return store.getBool(pref, default)
     }
 
+    fun cellularMaxAutoHeight(): Int =
+        store.getLong(prefKey(PreferenceKeys.CELLULAR_MAX_AUTO_HEIGHT), 720L).toInt()
+
     fun setEnabled(key: String, enabled: Boolean) {
         val pref = prefKey(key)
         val default = PreferenceKeys.DEFAULTS[key] == true
         val previous = if (store.contains(pref)) store.getBool(pref, default) else default
         store.putBool(pref, enabled)
+        if (key == PreferenceKeys.KEYWORD_FILTER_ENABLED) publishKeywordFilter()
         if (previous != enabled) {
             if (key in PreferenceKeys.DEFAULTS) AppLog.event(AppLog.Category.EXTENSION, "preference_changed", mapOf("key" to key, "before" to previous, "after" to enabled))
             bumpVersion()
@@ -53,8 +59,12 @@ class ExtensionManager(private val store: PrefStore) {
 
     fun resetToDefault() {
         val changedKeys = mutableListOf<String>()
+        if (keywordFilterTerms().isNotEmpty()) changedKeys += PreferenceKeys.KEYWORD_FILTER_TERMS
+        store.putString(prefKey(PreferenceKeys.KEYWORD_FILTER_TERMS), "")
         if (hapticStrength() != 30) changedKeys += PreferenceKeys.HAPTIC_STRENGTH
         store.putLong(prefKey(PreferenceKeys.HAPTIC_STRENGTH), 30L)
+        if (firstScreen() != MainTab.Home) changedKeys += PreferenceKeys.FIRST_SCREEN
+        store.putString(prefKey(PreferenceKeys.FIRST_SCREEN), MainTab.Home.name)
         for ((key, value) in PreferenceKeys.DEFAULTS) {
             val pref = prefKey(key)
             if (!store.contains(pref) || store.getBool(pref, value) != value) {
@@ -62,6 +72,7 @@ class ExtensionManager(private val store: PrefStore) {
             }
             store.putBool(pref, value)
         }
+        publishKeywordFilter()
         if (changedKeys.isNotEmpty()) {
             AppLog.event(AppLog.Category.EXTENSION, "preferences_reset", mapOf("changed_keys" to changedKeys, "changed_count" to changedKeys.size))
             bumpVersion()
@@ -72,14 +83,28 @@ class ExtensionManager(private val store: PrefStore) {
     fun allPreferences(): Map<String, Boolean> =
         PreferenceKeys.DEFAULTS.keys.associateWith { isEnabled(it) }
 
-    fun importPreferences(values: Map<String, Boolean>, haptic: Int?) {
+    fun importPreferences(values: Map<String, Boolean>, haptic: Int?, firstScreen: MainTab? = null,
+        keywordFilterTerms: List<String>? = null) {
         val changedKeys = mutableListOf<String>()
+        keywordFilterTerms?.let { terms ->
+            val normalized = normalizeKeywordLines(terms.joinToString("\n"))
+            if (normalized != this.keywordFilterTerms()) changedKeys += PreferenceKeys.KEYWORD_FILTER_TERMS
+            store.putString(prefKey(PreferenceKeys.KEYWORD_FILTER_TERMS), normalized.joinToString("\n"))
+        }
+        if (firstScreen != null) {
+            if (firstScreen != this.firstScreen()) changedKeys += PreferenceKeys.FIRST_SCREEN
+            store.putString(prefKey(PreferenceKeys.FIRST_SCREEN), firstScreen.name)
+        }
         if (haptic != null) {
             val next = haptic.coerceIn(0, 100)
             if (next != hapticStrength()) changedKeys += PreferenceKeys.HAPTIC_STRENGTH
             store.putLong(prefKey(PreferenceKeys.HAPTIC_STRENGTH), next.toLong())
         }
-        for ((key, value) in values) {
+        val imported = values.toMutableMap()
+        for ((next, previous) in PLAYBACK_MIGRATIONS) {
+            if (next !in values) values[previous]?.let { imported[next] = it }
+        }
+        for ((key, value) in imported) {
             if (key !in PreferenceKeys.DEFAULTS) continue
             val pref = prefKey(key)
             if (!store.contains(pref) || store.getBool(pref, value) != value) {
@@ -87,6 +112,7 @@ class ExtensionManager(private val store: PrefStore) {
             }
             store.putBool(pref, value)
         }
+        publishKeywordFilter()
         if (changedKeys.isNotEmpty()) {
             AppLog.event(AppLog.Category.EXTENSION, "preferences_imported", mapOf("changed_keys" to changedKeys, "changed_count" to changedKeys.size))
             bumpVersion()
@@ -107,11 +133,11 @@ class ExtensionManager(private val store: PrefStore) {
     }
 
     /** Persisted appearance; System follows the OS. Applied by [AppAppearance] at startup. */
-    fun themeMode(): com.hhst.youtubelite.ui.theme.ThemeMode =
-        com.hhst.youtubelite.ui.theme.ThemeMode.entries.getOrElse(
-            store.getLong(prefKey(PreferenceKeys.THEME_MODE), 0L).toInt()) { com.hhst.youtubelite.ui.theme.ThemeMode.System }
+    fun themeMode(): ThemeMode =
+        ThemeMode.entries.getOrElse(
+            store.getLong(prefKey(PreferenceKeys.THEME_MODE), 0L).toInt()) { ThemeMode.System }
 
-    fun setThemeMode(mode: com.hhst.youtubelite.ui.theme.ThemeMode) {
+    fun setThemeMode(mode: ThemeMode) {
         if (mode == themeMode()) return
         val previous = themeMode()
         store.putLong(prefKey(PreferenceKeys.THEME_MODE), mode.ordinal.toLong())
@@ -124,24 +150,53 @@ class ExtensionManager(private val store: PrefStore) {
     /** Persisted app language as a BCP-47 tag; empty means "follow the system". */
     fun appLanguage(): String = store.getString(prefKey(PreferenceKeys.APP_LANGUAGE), "")
 
-    fun setAppLanguage(tag: String) {
-        if (tag == appLanguage()) return
-        val previous = appLanguage()
-        store.putString(prefKey(PreferenceKeys.APP_LANGUAGE), tag)
-        AppLog.event(AppLog.Category.EXTENSION, "preference_changed",
-            mapOf("key" to PreferenceKeys.APP_LANGUAGE, "before" to previous, "after" to tag))
-        bumpVersion()
-        notifyChanged(PreferenceKeys.APP_LANGUAGE)
-    }
-
     fun version(): Long = store.getLong(KEY_VERSION, 0L)
 
+    fun keywordFilterTerms(): List<String> = normalizeKeywordLines(store.getString(prefKey(PreferenceKeys.KEYWORD_FILTER_TERMS), ""))
+
+    fun setKeywordFilterTerms(text: String) {
+        val normalized = normalizeKeywordLines(text)
+        if (normalized == keywordFilterTerms()) return
+        store.putString(prefKey(PreferenceKeys.KEYWORD_FILTER_TERMS), normalized.joinToString("\n"))
+        publishKeywordFilter()
+        bumpVersion()
+        notifyChanged(PreferenceKeys.KEYWORD_FILTER_TERMS)
+    }
+
+    private fun publishKeywordFilter() = KeywordFilters.update(
+        KeywordFilterRules(isEnabled(PreferenceKeys.KEYWORD_FILTER_ENABLED), keywordFilterTerms()))
+
+    fun firstScreen(): MainTab {
+        val name = store.getString(prefKey(PreferenceKeys.FIRST_SCREEN), MainTab.Home.name)
+        return MainTab.entries.firstOrNull { it.name == name } ?: MainTab.Home
+    }
+
+    fun setFirstScreen(screen: MainTab) {
+        if (screen == firstScreen()) return
+        val previous = firstScreen()
+        store.putString(prefKey(PreferenceKeys.FIRST_SCREEN), screen.name)
+        AppLog.event(AppLog.Category.EXTENSION, "preference_changed", mapOf(
+            "key" to PreferenceKeys.FIRST_SCREEN, "before" to previous.name, "after" to screen.name))
+        bumpVersion()
+        notifyChanged(PreferenceKeys.FIRST_SCREEN)
+    }
+
     private fun seedDefaults() {
+        migratePlaybackPreferences()
         migrateGestures()
         for ((key, value) in PreferenceKeys.DEFAULTS) {
             val pref = prefKey(key)
             if (!store.contains(pref)) {
                 store.putBool(pref, value)
+            }
+        }
+    }
+
+    /** v4 stores defaults as well as choices, so preserve every existing value conservatively. */
+    private fun migratePlaybackPreferences() {
+        for ((next, previous) in PLAYBACK_MIGRATIONS) {
+            if (!store.contains(prefKey(next)) && store.contains(prefKey(previous))) {
+                store.putBool(prefKey(next), store.getBool(prefKey(previous), PreferenceKeys.DEFAULTS[previous] == true))
             }
         }
     }
@@ -166,6 +221,13 @@ class ExtensionManager(private val store: PrefStore) {
     private fun prefKey(key: String): String = "$PREFIX$key"
 
     private companion object {
+        val PLAYBACK_MIGRATIONS = mapOf(
+            PreferenceKeys.REMEMBER_MUSIC_POSITION to PreferenceKeys.REMEMBER_LAST_POSITION,
+            PreferenceKeys.REMEMBER_PODCAST_POSITION to PreferenceKeys.REMEMBER_LAST_POSITION,
+            PreferenceKeys.REMEMBER_MUSIC_SPEED to PreferenceKeys.REMEMBER_PLAYBACK_SPEED,
+            PreferenceKeys.REMEMBER_PODCAST_SPEED to PreferenceKeys.REMEMBER_PLAYBACK_SPEED,
+            PreferenceKeys.REMEMBER_AUDIO_QUALITY to PreferenceKeys.REMEMBER_QUALITY,
+        )
         const val TAG = "ExtensionManager"
         const val PREFIX = "preferences:"
         const val KEY_VERSION = "preferences:version"

@@ -2,18 +2,19 @@ package com.hhst.youtubelite.core
 
 import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
-import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 class ThumbnailDecodeAndroidTest {
     private fun image(width: Int, height: Int): ByteArray {
@@ -34,7 +35,7 @@ class ThumbnailDecodeAndroidTest {
             requireNotNull(decoded)
             try {
                 assertEquals(minOf(maxOf(width, height), target), maxOf(decoded.width, decoded.height))
-                assertTrue(kotlin.math.abs(decoded.width.toFloat() / decoded.height - width.toFloat() / height) < 0.01f)
+                assertTrue(abs(decoded.width.toFloat() / decoded.height - width.toFloat() / height) < 0.01f)
                 assertTrue(decoded.byteCount <= target * target * 4)
                 assertEquals(Bitmap.DENSITY_NONE, decoded.density)
             } finally { decoded.recycle() }
@@ -82,8 +83,7 @@ class ThumbnailDecodeAndroidTest {
                 assertNull(YoutubeThumbnail.load(url, 128, YoutubeThumbnail.version.value, client))
                 assertEquals(if (status == 503) 2 else 1, calls.get())
                 assertEquals(status == 503, YoutubeThumbnail.retryDelayMillis(url) != null)
-                // A second visible card shares the negative cache instead of
-                // immediately starting another pair of HTTP requests.
+                // A second visible card shares the negative cache instead of immediately starting another pair of HTTP requests.
                 assertNull(YoutubeThumbnail.await(url, 128))
                 assertEquals(if (status == 503) 2 else 1, calls.get())
                 if (status == 503) {
@@ -108,8 +108,7 @@ class ThumbnailDecodeAndroidTest {
 
     @Test fun oversizedBodiesAreRejectedBeforeCoilAndNeverRetried() = runBlocking {
         val limit = 4 * 1024 * 1024
-        // The header check must reject even a small, otherwise valid image.
-        // Without a header, the streaming limit must reject a large response.
+        // The header check must reject even a small, otherwise valid image; without a header, the streaming limit must reject a large response.
         for (declared in listOf(true, false)) {
             val calls = AtomicInteger()
             val png = image(64, 64)

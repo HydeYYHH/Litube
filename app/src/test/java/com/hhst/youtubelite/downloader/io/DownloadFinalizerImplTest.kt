@@ -1,15 +1,20 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.io
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.downloader.core.MuxResult
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class DownloadFinalizerImplTest {
     private val finalizer = DownloadFinalizerImpl()
@@ -40,6 +45,20 @@ class DownloadFinalizerImplTest {
     }
 
     @Test
+    fun audioOnlyFromMuxedInputDropsVideo() = runBlocking<Unit> {
+        val input = copyResource("downloader/media/avc_aac.mp4", "muxed-input.mp4")
+        val output = File.createTempFile("muxed-audio", ".m4a")
+        try {
+            val result = finalizer.muxAndVerify(listOf(input), output, audioOnly = true)
+            assertTrue("mux $result", result is MuxResult.Ok)
+            assertEquals(listOf(MimeTypes.AUDIO_AAC), MediaFileIo.scan(output).map { it.mime })
+        } finally {
+            input.delete()
+            output.delete()
+        }
+    }
+
+    @Test
     fun enospc_isReportedWithoutMux() = runBlocking<Unit> {
         val input = copyResource("downloader/media/avc_aac.mp4", "enospc-in.mp4")
         val out = File.createTempFile("out-enospc", ".mp4")
@@ -50,13 +69,13 @@ class DownloadFinalizerImplTest {
         assertFalse(out.isFile && out.length() > 0L)
         input.delete()
         out.delete()
-        assertTrue(FileIntegrity.isNoSpace(java.io.IOException("ENOSPC")))
+        assertTrue(FileIntegrity.isNoSpace(IOException("ENOSPC")))
     }
 
     @Test
     fun avDesyncAboveTwoSeconds_isRejected() {
         val video = ExtractedTrack(
-            androidx.media3.common.Format.Builder()
+            Format.Builder()
                 .setId(1)
                 .setSampleMimeType(MimeTypes.VIDEO_H264)
                 .build(),
@@ -66,7 +85,7 @@ class DownloadFinalizerImplTest {
             ),
         )
         val audio = ExtractedTrack(
-            androidx.media3.common.Format.Builder()
+            Format.Builder()
                 .setId(2)
                 .setSampleMimeType(MimeTypes.AUDIO_AAC)
                 .build(),
@@ -125,7 +144,7 @@ class DownloadFinalizerImplTest {
         val input = copyResource("downloader/media/avc_aac.mp4", "large-streaming-input.mp4")
         val output = File.createTempFile("large-streaming-output", ".mp4")
         try {
-            java.io.RandomAccessFile(input, "rw").use { file ->
+            RandomAccessFile(input, "rw").use { file ->
                 val end = file.length()
                 val padding = 640 * 1024 * 1024
                 file.seek(end)

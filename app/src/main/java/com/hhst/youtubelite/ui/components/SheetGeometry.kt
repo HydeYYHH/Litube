@@ -28,7 +28,6 @@ fun Context.watchSheetHost(): WatchSheetHost? {
 
 val LocalSheetPlayerBottomFraction = staticCompositionLocalOf { 0f }
 
-/** Size the entire sheet, including its handle and system bottom inset. */
 @Composable
 fun Modifier.watchSheetHeight(): Modifier {
     val host = LocalContext.current.watchSheetHost()

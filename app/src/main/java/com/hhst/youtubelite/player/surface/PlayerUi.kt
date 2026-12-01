@@ -13,11 +13,9 @@ import com.hhst.youtubelite.player.engine.LoopMode
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * Pure player-UI helpers (layout tokens, labels, back-step).
- * Keep Android View / Compose state out of here so unit tests stay JVM-cheap.
- */
+/** Pure player-UI helpers; keep Android View / Compose state out so unit tests stay JVM-cheap. */
 object PlayerUi {
+    internal fun audioBitrateKbps(bitrate: Int): Int = ((bitrate.toLong() + 500L) / 1000L).toInt().coerceAtLeast(1)
 
     enum class PlayPauseAction(val icon: Int, val label: Int) {
         Play(R.drawable.ic_play, R.string.action_play),
@@ -33,11 +31,11 @@ object PlayerUi {
         }
     }
 
-    /** Shared by the full player, mini-player and system PiP actions. */
     fun playPauseAction(state: PlayerUiState): PlayPauseAction = when {
         state.ended -> PlayPauseAction.Replay
         state.error == null && state.notice == null && (!state.prepared || state.loading ||
-            (state.userWantsPlay && !state.firstFrameRendered && !state.hasRenderedVideoFrame && !state.casting &&
+            ((!state.isMusicPlayer || state.musicVideoView) &&
+                state.userWantsPlay && !state.firstFrameRendered && !state.hasRenderedVideoFrame && !state.casting &&
                 (state.videoWidth > 0 || state.videoItag != null || state.qualities.isNotEmpty()))) -> PlayPauseAction.Loading
         state.isPlaying -> PlayPauseAction.Pause
         else -> PlayPauseAction.Play
@@ -45,23 +43,16 @@ object PlayerUi {
 
     val YtRed = Color(0xFFFF0000)
     val Icon = Color.White.copy(alpha = 0.92f)
-    val Unplayed = Color(0x99FFFFFF)
     val Buffered = Color.White
     val HintBg = Color(0xCC000000)
     private val Author = Color.White.copy(alpha = 0.7f)
-    /** Top/bottom chrome scrim. */
     val Scrim = Color(0x80000000)
-    /**
-     * Gesture-overlay glass: light translucency instead of a heavy black slab —
-     * the video stays visible through the feedback, and the hairline keeps the
-     * pill legible on bright frames.
-     */
+    /** Gesture-overlay glass: light translucency so the video stays visible; hairline keeps the pill legible on bright frames. */
     val GlassBg = Color(0x66000000)
     val GlassStroke = Color(0x24FFFFFF)
 
-    /** Time bar: 2 dp track, 48 dp minimum accessibility hit area, 100 dp edge gradients. */
     const val TIME_BAR_HIT_DP = 48
-    const val TIME_BAR_THICKNESS_DP = 2
+    const val TIME_BAR_THICKNESS_DP = 3
     const val TIME_BAR_OVERLAP_DP = 2
     const val GRADIENT_DP = 100
     const val TOP_ACTION_DP = 48
@@ -76,13 +67,10 @@ object PlayerUi {
     private const val EMBEDDED_TOP_MARGIN_DP = 48
     /** Fullscreen chrome / lock: keep clear of rounded corners and cutouts. */
     private const val FULLSCREEN_SIDE_DP = 16
-    /** Subtitle block bottom clearance: extra when the chrome is visible. */
     const val SUBTITLE_CHROME_CLEAR_DP = 52
     const val SUBTITLE_CLEAR_DP = 12
-    /** Top hint inset; grows to clear the cast / link banner when shown. */
     const val HINT_TOP_PAD_DP = 4
     const val CAST_BANNER_CLEAR_DP = 44
-    /** Bottom-end cards (sponsor skip, zoom reset) above the bottom HUD. */
     const val ZOOM_RESET_BOTTOM_DP = 80
     const val TRACK_CHIP_GAP_DP = 8
 
@@ -123,8 +111,7 @@ object PlayerUi {
     )
 
     val CompactChromeSizing = ChromeSizing(CHROME_ICON_DP, CHROME_TEXT_SP)
-    /** Scale the visuals to the player slot, including split windows and embedded tablet players.
-     * Touch targets remain at least 48 dp and text still follows the system font scale. */
+    /** Scale visuals to the player slot; touch targets stay ≥48 dp and text follows system font scale. */
     fun chromeSizing(widthDp: Float, heightDp: Float): ChromeSizing {
         val room = minOf((widthDp - 320f) / 520f, (heightDp - 180f) / 300f).coerceIn(0f, 1f)
         fun between(small: Int, large: Int) = (small + (large - small) * room).roundToInt()
@@ -132,10 +119,7 @@ object PlayerUi {
             between(48, CENTER_SKIP_DP), (widthDp * .08f).roundToInt().coerceIn(12, 84))
     }
 
-    /**
-     * Same order for the overlay back button and system Back. The mini-player
-     * is omitted: Back navigates the browser underneath it, and playback continues.
-     */
+    /** Same order for the overlay back button and system Back; mini-player is omitted (Back navigates the browser underneath). */
     fun nextBackStep(locked: Boolean, fullscreen: Boolean): BackStep = when {
         locked -> BackStep.Unlock
         fullscreen -> BackStep.ExitFullscreen
@@ -151,14 +135,10 @@ object PlayerUi {
         return (insetTopDp + (reportedTopDp ?: EMBEDDED_TOP_MARGIN_DP)).coerceAtLeast(0)
     }
 
-    /** Inset for the seek / volume / brightness hints. */
     fun gestureSideInsetDp(widthDp: Int, insetDp: Int = 0): Int =
         maxOf((widthDp.coerceAtLeast(0) * 12 / 100).coerceAtLeast(24), insetDp.coerceAtLeast(0))
 
-    /**
-     * Extra start/end padding for a HUD already inside [chromePadDp] (fullscreen
-     * chrome inset), so the widget still sits at [gestureSideInsetDp].
-     */
+    /** Extra start/end padding so a HUD already inside [chromePadDp] still sits at [gestureSideInsetDp]. */
     fun hudSidePadDp(widthDp: Int, chromePadDp: Int = 0, insetDp: Int = 0): Int =
         (gestureSideInsetDp(widthDp, insetDp) - chromePadDp.coerceAtLeast(0)).coerceAtLeast(8)
 
@@ -171,7 +151,6 @@ object PlayerUi {
 
     data class EmbeddedBounds(val left: Int, val top: Int?, val width: Int, val height: Int)
 
-    /** Convert the page viewport (including zoom/desktop mode) into the WebView's actual width. */
     fun embeddedBounds(state: PlayerUiState, viewportWidthDp: Int): EmbeddedBounds {
         val available = viewportWidthDp.coerceAtLeast(1)
         val scale = state.pageViewportWidthDp?.takeIf { it > 0 }?.let { available.toDouble() / it } ?: 1.0
@@ -190,8 +169,7 @@ object PlayerUi {
         pageHeightDp: Int?,
     ): Boolean {
         if (viewportHeightDp <= 0 || viewportWidthDp <= viewportHeightDp) return false
-        // Use the uncollapsed slot and masthead, independent of page scrolling.
-        // Measuring the collapsed slot would immediately expand it again.
+        // Use the uncollapsed slot and masthead, independent of page scrolling; measuring the collapsed slot would expand it again.
         val remaining = viewportHeightDp - EMBEDDED_TOP_MARGIN_DP -
             embeddedHeightDp(pageHeightDp, viewportWidthDp)
         return remaining < MIN_WATCH_CONTENT_HEIGHT_DP
@@ -206,25 +184,18 @@ object PlayerUi {
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
     }
 
-    /** Double-tap / relative-seek hint: `+10s` / `-10s` / `+0s`. */
     fun offsetHint(offsetMs: Long): String {
-        // Round half-up on magnitude so a -900 ms drag is "-1s", not "+0s"
-        // (integer division truncates toward zero and loses the sign).
+        // Round half-up on magnitude so a -900 ms drag is "-1s", not "+0s" (integer division truncates toward zero).
         val sec = if (offsetMs >= 0) (offsetMs + 500) / 1000 else -((-offsetMs + 500) / 1000)
         return if (sec >= 0) "+${sec}s" else "${sec}s"
     }
 
-    /** Speed label keeps one decimal for whole speeds (`1.0x`). */
     fun speedLabel(speed: Float): String {
         val whole = speed.toInt()
         return if (speed == whole.toFloat()) "$whole.0x" else "${trimFloat(speed)}x"
     }
 
-    /**
-     * Quality actually on screen. A pinned choice stays as labeled. In auto, a
-     * decoded frame whose height disagrees with the playlist track wins, so a
-     * master-playlist RESOLUTION cannot keep advertising another quality.
-     */
+    /** Quality actually on screen: a pinned choice stays labeled; in auto, a decoded frame whose height disagrees with the playlist track wins. */
     fun playingQuality(active: String?, videoHeight: Int): String? {
         val declared = active?.takeIf { it.isNotBlank() }
         val decoded = videoHeight.takeIf { it > 0 }?.let { "${it}p" }
@@ -296,14 +267,14 @@ object PlayerUi {
     }
 
     fun loopIcon(mode: LoopMode): Int = when (mode) {
-        LoopMode.QUEUE_NEXT -> R.drawable.ic_playback_end_next
+        LoopMode.QUEUE_NEXT -> R.drawable.ic_playback_ordered
         LoopMode.LOOP_ONE -> R.drawable.ic_playback_end_loop
         LoopMode.PAUSE_AT_END -> R.drawable.ic_playback_end_pause
         LoopMode.QUEUE_RANDOM -> R.drawable.ic_playback_end_shuffle
     }
 
     fun loopLabelRes(mode: LoopMode): Int = when (mode) {
-        LoopMode.QUEUE_NEXT -> R.string.playback_end_next
+        LoopMode.QUEUE_NEXT -> R.string.playback_ordered
         LoopMode.LOOP_ONE -> R.string.playback_end_loop
         LoopMode.PAUSE_AT_END -> R.string.playback_end_pause
         LoopMode.QUEUE_RANDOM -> R.string.playback_end_shuffle
@@ -323,8 +294,8 @@ object PlayerUi {
     }
 
     /** Lock control lives on the fullscreen surface, never inside More. */
-    fun lockVisible(fullscreen: Boolean, mini: Boolean, locked: Boolean, controlsVisible: Boolean): Boolean =
-        fullscreen && !mini && (locked || controlsVisible)
+    fun lockVisible(fullscreen: Boolean, mini: Boolean, controlsVisible: Boolean): Boolean =
+        fullscreen && !mini && controlsVisible
 
     fun lockIconRes(locked: Boolean): Int =
         if (locked) R.drawable.ic_lock else R.drawable.ic_unlock
@@ -334,7 +305,6 @@ object PlayerUi {
 
     /** Grows beyond [FULLSCREEN_SIDE_DP] to cover display cutouts / gesture insets. */
     fun fullscreenSideDp(insetDp: Int): Int = maxOf(FULLSCREEN_SIDE_DP, insetDp.coerceAtLeast(0))
-
     fun sheetMaxHeightDp(screenHeightDp: Int): Int =
         (screenHeightDp.coerceAtLeast(0) * 3 / 4).coerceIn(200, 520)
 
@@ -343,8 +313,7 @@ object PlayerUi {
         if (width <= 0 || height <= 0) return 16 to 9
         val w = width.toLong()
         val h = height.toLong()
-        // Android requires 1:2.39 … 2.39:1. Use 1000:2390 so truncation of
-        // (ratio * 1000) cannot fall below the platform minimum.
+        // 1000:2390 so truncation of (ratio * 1000) cannot fall below the platform minimum.
         val minN = 1000L
         val minD = 2390L
         val maxN = 2390L

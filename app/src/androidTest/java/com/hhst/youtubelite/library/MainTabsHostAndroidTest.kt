@@ -2,29 +2,30 @@ package com.hhst.youtubelite.library
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.home.HomeActivity
 import com.hhst.youtubelite.home.data.HomeScenario
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Before
-import org.junit.After
 
 class MainTabsHostAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    @Before fun enterPhoneWindow() = com.hhst.youtubelite.core.PhoneWindow.enter()
+    @Before fun enterPhoneWindow() = PhoneWindow.enter(heightDp = 600)
 
     @After fun exitPhoneWindow() {
-        com.hhst.youtubelite.core.PhoneWindow.exit()
+        PhoneWindow.exit()
     }
 
     @Test fun homeRoundTripRetainsTheLibraryInstanceAndScrollPosition() {
@@ -45,11 +46,15 @@ class MainTabsHostAndroidTest {
                         .filterIsInstance<YouActivity>().single()
                 }
                 compose.onNodeWithTag("you-library").performTouchInput { swipeUp() }
+                // Reveal the auto-hiding tab bar while retaining a nonzero list offset.
+                compose.onNodeWithTag("you-library").performTouchInput {
+                    swipe(center, center.copy(y = center.y + 240f), durationMillis = 500)
+                }
                 compose.waitForIdle()
                 val position = compose.onNodeWithTag("you-library").fetchSemanticsNode()
                     .config[SemanticsProperties.VerticalScrollAxisRange].value()
                 assertTrue("The library must scroll before the round trip", position > 0f)
-                compose.onNodeWithTag("main-nav-Home").performClick()
+                compose.onNodeWithTag("main-nav-Home").assertIsDisplayed().performClick()
                 await("home-screen")
                 compose.onNodeWithTag("nav-Subscriptions").assertExists()
                 compose.onNodeWithTag("nav-You").performClick()

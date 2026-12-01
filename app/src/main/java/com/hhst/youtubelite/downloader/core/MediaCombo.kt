@@ -1,8 +1,10 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.core
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 
 /**
  * Media3 MP4/M4A combo matrix for the downloader mux path.

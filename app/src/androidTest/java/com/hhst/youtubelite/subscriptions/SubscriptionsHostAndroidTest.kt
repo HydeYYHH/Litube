@@ -9,14 +9,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.hhst.youtubelite.account.SignInActivity
+import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.subscriptions.data.SubscriptionsScenario
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsNavigationRequest
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Before
 
 class SubscriptionsHostAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -31,10 +32,10 @@ class SubscriptionsHostAndroidTest {
         }
     }
 
-    @Before fun enterPhoneWindow() = com.hhst.youtubelite.core.PhoneWindow.enter()
+    @Before fun enterPhoneWindow() = PhoneWindow.enter()
 
     @After fun exitPhoneWindow() {
-        com.hhst.youtubelite.core.PhoneWindow.exit()
+        PhoneWindow.exit()
     }
 
     @After fun close() {

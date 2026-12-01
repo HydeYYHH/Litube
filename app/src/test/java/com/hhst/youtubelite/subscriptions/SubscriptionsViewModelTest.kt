@@ -1,20 +1,33 @@
 package com.hhst.youtubelite.subscriptions
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.data.media.MediaException
 import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.home.domain.FeedItem
 import com.hhst.youtubelite.home.domain.FeedMenuAction
+import com.hhst.youtubelite.home.domain.FeedMenuEndpoint
 import com.hhst.youtubelite.library.data.SignedOutPrompts
 import com.hhst.youtubelite.library.domain.SignInPrompt
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.subscriptions.data.*
 import com.hhst.youtubelite.subscriptions.domain.*
 import com.hhst.youtubelite.subscriptions.presentation.SubscriptionsViewModel
 import com.hhst.youtubelite.ui.components.MainTab
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -42,8 +55,8 @@ class SubscriptionsViewModelTest {
         override suspend fun channelSubscriptions(channel: SubscribedChannel, filter: SubscriptionsFilter,
                                                  continuation: String?): SubscriptionsPage {
             reads += channel.channelId to continuation
-            if (delayBlender && channel.channelId == "blender") kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                kotlinx.coroutines.delay(200)
+            if (delayBlender && channel.channelId == "blender") withContext(NonCancellable) {
+                delay(200)
             }
             return SubscriptionsPage(listOf(video.copy(id = "${channel.channelId}-${continuation ?: "first"}",
                 channelId = channel.channelId)), emptyList(), if (continuation == null) "${channel.channelId}-next" else null)
@@ -221,7 +234,7 @@ class SubscriptionsViewModelTest {
 
     @Test fun selectingTheCurrentChipKeepsTheActiveReadAndLoadedFeed() = runTest {
         var calls = 0
-        val response = kotlinx.coroutines.CompletableDeferred<SubscriptionsPage>()
+        val response = CompletableDeferred<SubscriptionsPage>()
         val vm = SubscriptionsViewModel(repository { _, _ ->
             calls++
             response.await()
@@ -331,9 +344,9 @@ class SubscriptionsViewModelTest {
         var calls = 0
         val vm = SubscriptionsViewModel(repository { _, continuation ->
             calls++
-            if (continuation == null && calls == 1) throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION, "verification", detail = challenge))
+            if (continuation == null && calls == 1) throw MediaException(
+                RequestError(
+                    RequestFailure.VERIFICATION, "verification", detail = challenge))
             SubscriptionsPage(FixtureSubscriptionsRepository.sampleVideos(), FixtureSubscriptionsRepository.channels(), nextKey = null)
         }, SavedStateHandle(), SubscriptionsScenario.Content, signedIn = true)
         advanceUntilIdle()
@@ -355,9 +368,9 @@ class SubscriptionsViewModelTest {
         var calls = 0
         val vm = SubscriptionsViewModel(repository { _, continuation ->
             calls++
-            if (continuation == null && calls == 1) throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION, "verification", detail = challenge))
+            if (continuation == null && calls == 1) throw MediaException(
+                RequestError(
+                    RequestFailure.VERIFICATION, "verification", detail = challenge))
             SubscriptionsPage(FixtureSubscriptionsRepository.sampleVideos(), FixtureSubscriptionsRepository.channels(), nextKey = null)
         }, SavedStateHandle(), SubscriptionsScenario.Content, signedIn = true)
         advanceUntilIdle()
@@ -374,9 +387,9 @@ class SubscriptionsViewModelTest {
         var calls = 0
         val vm = SubscriptionsViewModel(repository { _, _ ->
             calls++
-            throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.HTTP, "503"))
+            throw MediaException(
+                RequestError(
+                    RequestFailure.HTTP, "503"))
         }, SavedStateHandle(), SubscriptionsScenario.Content, signedIn = true)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.content is SubscriptionsContent.Failed)
@@ -419,8 +432,8 @@ class SubscriptionsViewModelTest {
 
     @Test fun staleFilterCompletionCannotOverwriteTheNewFilter() = runTest {
         val vm = SubscriptionsViewModel(repository { filter, _ ->
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                kotlinx.coroutines.delay(if (filter == SubscriptionsFilter.All) 200 else 10)
+            withContext(NonCancellable) {
+                delay(if (filter == SubscriptionsFilter.All) 200 else 10)
             }
             SubscriptionsPage(FixtureSubscriptionsRepository.sampleVideos().take(if (filter == SubscriptionsFilter.All) 2 else 1), emptyList())
         }, SavedStateHandle(), SubscriptionsScenario.Content, true)
@@ -571,14 +584,14 @@ class SubscriptionsViewModelTest {
         assertEquals(SubscriptionsChannels.Ready(FixtureSubscriptionsRepository.channels()), vm.uiState.value.channels)
     }
 
-    private class FakeSaveRepository : com.hhst.youtubelite.saves.domain.SaveRepository {
+    private class FakeSaveRepository : SaveRepository {
         var watchLaterCalls = 0
         override suspend fun choices(videoId: String) =
-            listOf(com.hhst.youtubelite.saves.domain.SaveChoice("WL", "Watch later", false))
+            listOf(SaveChoice("WL", "Watch later", false))
         override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) = Unit
         override suspend fun saveWatchLater(videoId: String) { watchLaterCalls++ }
         override suspend fun create(title: String, description: String, videoId: String) =
-            com.hhst.youtubelite.saves.domain.SaveChoice("PLnew", title, true)
+            SaveChoice("PLnew", title, true)
         override suspend fun savePlaylistToLibrary(playlistId: String) = Unit
     }
 
@@ -607,25 +620,25 @@ class SubscriptionsViewModelTest {
     }
 
     /** Live repository with deferred-menu reads; records get_panel and feedback operations. */
-    private class MenuRepository(val cards: List<com.hhst.youtubelite.home.domain.FeedItem.Video>) : SubscriptionsRepository {
+    private class MenuRepository(val cards: List<FeedItem.Video>) : SubscriptionsRepository {
         var menuCalls = 0
         var menuError: Exception? = null
-        val feedback = mutableListOf<Pair<com.hhst.youtubelite.home.domain.FeedItem.Video, FeedMenuAction>>()
+        val feedback = mutableListOf<Pair<FeedItem.Video, FeedMenuAction>>()
         override suspend fun subscriptions(filter: SubscriptionsFilter, continuation: String?) =
             SubscriptionsPage(cards, emptyList())
-        override suspend fun menu(video: com.hhst.youtubelite.home.domain.FeedItem.Video): com.hhst.youtubelite.home.domain.FeedItem.Video {
+        override suspend fun menu(video: FeedItem.Video): FeedItem.Video {
             menuCalls++
             menuError?.let { throw it }
             return video.copy(notInterestedToken = "token-${video.id}", dontRecommendToken = "chan-${video.id}")
         }
-        override suspend fun feedback(video: com.hhst.youtubelite.home.domain.FeedItem.Video, action: FeedMenuAction) {
+        override suspend fun feedback(video: FeedItem.Video, action: FeedMenuAction) {
             feedback += video to action
         }
     }
 
-    private fun menuCard(id: String, channelId: String = "northlight") = com.hhst.youtubelite.home.domain.FeedItem.Video(
+    private fun menuCard(id: String, channelId: String = "northlight") = FeedItem.Video(
         id, "Title $id", "Author", "", "", "", channelId,
-        menuEndpoint = com.hhst.youtubelite.home.domain.FeedMenuEndpoint("menu", "params-$id"), feedbackGeneration = 2)
+        menuEndpoint = FeedMenuEndpoint("menu", "params-$id"), feedbackGeneration = 2)
 
     @Test fun liveMenuReadsTheCardsOwnEndpointAndWritesBackItsCapabilities() = runTest {
         val repository = MenuRepository(listOf(menuCard("harbour"), menuCard("studio", channelId = "other")))
@@ -646,7 +659,7 @@ class SubscriptionsViewModelTest {
     }
 
     @Test fun failedMenuReadOffersRetryAndRecoveryClearsIt() = runTest {
-        val repository = MenuRepository(listOf(menuCard("harbour"))).apply { menuError = java.io.IOException("offline") }
+        val repository = MenuRepository(listOf(menuCard("harbour"))).apply { menuError = IOException("offline") }
         val vm = SubscriptionsViewModel(repository, SavedStateHandle(), SubscriptionsScenario.Content, true, saveRepository = FakeSaveRepository())
         advanceUntilIdle()
         vm.updateSession(true, 2L)
@@ -677,7 +690,7 @@ class SubscriptionsViewModelTest {
         assertEquals(1, repository.feedback.size)
         assertEquals("harbour", repository.feedback.single().first.id)
         assertEquals(FeedMenuAction.DontRecommend, repository.feedback.single().second)
-        assertEquals(com.hhst.youtubelite.core.AppNotice.Message("Removed from recommendations"), vm.actionNotices.first())
+        assertEquals(AppNotice.Message("Removed from recommendations"), vm.actionNotices.first())
         assertEquals(SubscriptionsOverlay.None, vm.uiState.value.overlay)
     }
 
@@ -706,7 +719,7 @@ class SubscriptionsViewModelTest {
             if (cursor == null) return first
             if (cursor in failures && failed < failures.size) {
                 failed++
-                throw java.io.IOException("directory page failed")
+                throw IOException("directory page failed")
             }
             return pages.getValue(cursor)
         }

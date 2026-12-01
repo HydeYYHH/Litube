@@ -3,9 +3,6 @@ package com.hhst.youtubelite.player.surface
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,30 +12,32 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.selection.SelectionContainer
-import com.hhst.youtubelite.ui.components.AppAlertDialog as AlertDialog
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.ui.theme.AppStyle
-import com.hhst.youtubelite.ui.theme.SettingsTokens
 import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.player.engine.PlaybackDiagnostics
+import com.hhst.youtubelite.ui.components.AppAlertDialog as AlertDialog
+import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
+import kotlinx.coroutines.flow.StateFlow
+import com.hhst.youtubelite.ui.design.rememberHapticAction
+import com.hhst.youtubelite.ui.theme.AppStyle
 
 @Composable
 internal fun ResizeDialog(
@@ -66,7 +65,7 @@ internal fun <T> OptionDialog(
     fullscreen: Boolean = false,
     tag: String = "player-dialog-options",
 ) {
-    val haptic = com.hhst.youtubelite.ui.design.rememberHapticAction()
+    val haptic = rememberHapticAction()
     PlayerModalDialog(onDismiss, fullscreen, tag) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
             rows.forEach { row ->
@@ -87,7 +86,12 @@ internal fun <T> OptionDialog(
 }
 
 @Composable
-internal fun InfoDialog(state: PlayerUiState, onDismiss: () -> Unit, onCopyHint: (String) -> Unit) {
+internal fun InfoDialog(
+    state: PlayerUiState,
+    onDismiss: () -> Unit,
+    onCopyHint: (String) -> Unit,
+    diagnosticsFlow: StateFlow<PlaybackDiagnostics>? = null,
+) {
     val context = LocalContext.current
     val copiedLabel = stringResource(R.string.copied)
     fun copy(text: String) {
@@ -96,7 +100,7 @@ internal fun InfoDialog(state: PlayerUiState, onDismiss: () -> Unit, onCopyHint:
         onCopyHint(copiedLabel)
     }
     val autoLabel = stringResource(R.string.player_quality_auto)
-    val diagnostic = state.diagnostics
+    val diagnostic = if (diagnosticsFlow != null) diagnosticsFlow.collectAsState().value else state.diagnostics
     val unavailable = stringResource(R.string.info_unavailable)
     val playbackState = stringResource(when (diagnostic.playbackState) {
         "idle" -> R.string.info_state_idle

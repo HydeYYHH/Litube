@@ -1,13 +1,9 @@
 package com.hhst.youtubelite.ui.design
 
-import androidx.compose.ui.res.stringResource
-import androidx.compose.animation.core.Animatable
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -27,9 +23,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,15 +35,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import com.hhst.youtubelite.ui.components.watchSheetHost
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,27 +52,38 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Job
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.HapticsController
+import com.hhst.youtubelite.ui.components.watchSheetHost
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 
-data class MenuSheetItem(val icon: AppIcon?, val label: String, val tag: String? = null, val contentStart: Dp? = null, val iconResource: Int? = null)
+data class MenuSheetItem(
+    val icon: AppIcon?,
+    val label: String,
+    val tag: String? = null,
+    val contentStart: Dp? = null,
+    val iconResource: Int? = null,
+    val avatarUrl: String? = null,
+    val dividerBefore: Boolean = false,
+)
 
 object MenuSheetLayout {
-    const val WidthWideShort = 400f
-    const val BottomInset = 24f
-    const val Corner = 12f
-    const val RowHeight = 48f
-    const val RowStart = 22f
-    const val RowVertical = 2f
-    const val IconGap = 18f
-    const val HandleStrip = 13f
-    const val HandleWidth = 40f
-    const val HandleHeight = 4f
+    const val WIDTH_WIDE_SHORT = 400f
+    const val BOTTOM_INSET = 24f
+    const val CORNER = 12f
+    const val ROW_HEIGHT = 48f
+    const val ROW_START = 22f
+    const val ROW_VERTICAL = 2f
+    const val ICON_GAP = 18f
+    const val HANDLE_STRIP = 13f
+    const val HANDLE_WIDTH = 40f
+    const val HANDLE_HEIGHT = 4f
 
     /** Compact sheets span the window; landscape sheets keep a readable width. */
     fun sheetWidth(width: Float, height: Float): Float =
-        if (width >= 416f && width > height && (width * 9f >= height * 13f || width >= 931f)) WidthWideShort
+        if (width >= 416f && width > height && (width * 9f >= height * 13f || width >= 931f)) WIDTH_WIDE_SHORT
         else width.coerceAtLeast(0f)
 }
 
@@ -87,9 +96,9 @@ fun MenuBottomSheet(
     tag: String = "video-menu",
     paneTitle: String = stringResource(R.string.ui_video_actions),
     sheetWidth: Dp? = null,
-    bottomPadding: Dp = MenuSheetLayout.BottomInset.dp,
-    rowStart: Dp = MenuSheetLayout.RowStart.dp,
-    iconGap: Dp = MenuSheetLayout.IconGap.dp,
+    bottomPadding: Dp = MenuSheetLayout.BOTTOM_INSET.dp,
+    rowStart: Dp = MenuSheetLayout.ROW_START.dp,
+    iconGap: Dp = MenuSheetLayout.ICON_GAP.dp,
     header: (@Composable () -> Unit)? = null,
     dismissEnabled: Boolean = true,
     actionsEnabled: Boolean = true,
@@ -99,28 +108,19 @@ fun MenuBottomSheet(
     val density = LocalDensity.current.density
     val closeMenuLabel = stringResource(R.string.a11y_close_menu)
     val scope = rememberCoroutineScope()
-    val progress = remember { Animatable(0f) }
-    var drag by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    var finger by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val dismissMotion = rememberDismissMotion(MenuMotion.ENTER_MS, MenuMotion.EXIT_MS, FastOutSlowInEasing, onDismiss)
+    var drag by remember { mutableFloatStateOf(0f) }
+    var finger by remember { mutableFloatStateOf(0f) }
     val threshold = remember { GestureThreshold() }
     var settleJob by remember { mutableStateOf<Job?>(null) }
-    var closing by remember { mutableStateOf(false) }
-    val haptics = org.koin.compose.koinInject<com.hhst.youtubelite.core.HapticsController>()
+    val closing = dismissMotion.closing
+    val haptics = koinInject<HapticsController>()
     val motion = LocalMotionScale.current
 
-    LaunchedEffect(Unit) {
-        if (motion > 0f) progress.animateTo(1f, tween(motionDuration(MenuMotion.enterMs, motion), easing = FastOutSlowInEasing))
-        else progress.snapTo(1f)
-    }
     fun finish() {
         if (closing || !dismissEnabled) return
-        closing = true
         settleJob?.cancel()
-        scope.launch {
-            if (motion > 0f) progress.animateTo(0f, tween(motionDuration((MenuMotion.exitMs * progress.value).toInt(), motion), easing = androidx.compose.animation.core.FastOutLinearInEasing))
-            else progress.snapTo(0f)
-            onDismiss()
-        }
+        dismissMotion.close()
     }
     fun settle() {
         settleJob?.cancel()
@@ -129,14 +129,14 @@ fun MenuBottomSheet(
             else drag = 0f
         }
     }
-    BackHandler { finish() }
+    DismissBackHandler(dismissMotion, dismissEnabled = dismissEnabled, onStart = { settleJob?.cancel() })
     Box(
-        modifier.fillMaxSize().graphicsLayer { alpha = progress.value }
+        modifier.fillMaxSize().graphicsLayer { alpha = dismissMotion.value }
             .background(DesignTokens.MenuScrim).clickable(enabled = dismissEnabled) { finish() }
             .appDescription(R.string.a11y_close_menu),
     )
     val watchHost = LocalContext.current.watchSheetHost()
-    var containerBottom by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var containerBottom by remember { mutableFloatStateOf(0f) }
     val localDensity = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { containerBottom = it.boundsInWindow().bottom },
         contentAlignment = Alignment.BottomCenter) {
@@ -149,8 +149,8 @@ fun MenuBottomSheet(
                 .padding(bottom = bottomPadding)
                 .width(sheetWidth ?: MenuSheetLayout.sheetWidth(maxWidth.value, maxHeight.value).dp)
                 .graphicsLayer {
-                    translationY = (1f - progress.value) * (size.height + bottomPadding.toPx()) + drag
-                }.clip(RoundedCornerShape(MenuSheetLayout.Corner.dp))
+                    translationY = (1f - dismissMotion.value) * (size.height + bottomPadding.toPx()) + drag
+                }.clip(RoundedCornerShape(MenuSheetLayout.CORNER.dp))
                 .background(DesignTokens.Panel)
                 .testTag(tag).semantics {
                     this.paneTitle = paneTitle
@@ -158,7 +158,7 @@ fun MenuBottomSheet(
                 },
         ) {
             Box(
-                Modifier.fillMaxWidth().height(MenuSheetLayout.HandleStrip.dp).testTag("menu-handle")
+                Modifier.fillMaxWidth().height(MenuSheetLayout.HANDLE_STRIP.dp).testTag("menu-handle")
                     .pointerInput(closing, dismissEnabled) {
                         detectVerticalDragGestures(
                             onDragStart = {
@@ -171,15 +171,15 @@ fun MenuBottomSheet(
                                 if (!closing && dismissEnabled) {
                                     finger = (finger + amount).coerceAtLeast(0f)
                                     drag = GestureResistance.distance(finger, density)
-                                    if (threshold.crossed(finger, MenuMotion.dismissDragPx * density))
-                                        haptics.perform(com.hhst.youtubelite.core.HapticsController.Event.GESTURE_THRESHOLD)
+                                    if (threshold.crossed(finger, MenuMotion.DISMISS_DRAG_PX * density))
+                                        haptics.perform(HapticsController.Event.GESTURE_THRESHOLD)
                                 }
                             },
                             onDragCancel = {
                                 if (!closing) settle()
                             },
                             onDragEnd = {
-                                if (finger >= MenuMotion.dismissDragPx * density) {
+                                if (finger >= MenuMotion.DISMISS_DRAG_PX * density) {
                                     finish()
                                 } else if (!closing) settle()
                             },
@@ -188,23 +188,36 @@ fun MenuBottomSheet(
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Box(
-                    Modifier.padding(bottom = 1.dp).size(MenuSheetLayout.HandleWidth.dp, MenuSheetLayout.HandleHeight.dp)
+                    Modifier.padding(bottom = 1.dp).size(MenuSheetLayout.HANDLE_WIDTH.dp, MenuSheetLayout.HANDLE_HEIGHT.dp)
                         .background(DesignTokens.Ink.copy(alpha = 0.15f), CircleShape),
                 )
             }
             Column(Modifier.verticalScroll(rememberScrollState()).testTag("menu-actions")) {
                 header?.invoke()
                 items.forEachIndexed { index, item ->
+                    if (item.dividerBefore && index > 0) {
+                        HorizontalDivider(
+                            Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = DesignTokens.Border)
+                    }
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = MenuSheetLayout.RowHeight.dp)
+                        Modifier.fillMaxWidth().heightIn(min = MenuSheetLayout.ROW_HEIGHT.dp)
                             .then(if (item.tag != null) Modifier.testTag(item.tag) else Modifier)
-                            .clickable(enabled = !closing && actionsEnabled, role = Role.Button) { haptics.perform(com.hhst.youtubelite.core.HapticsController.Event.SELECTION); onSelect(index) }
-                            .padding(horizontal = item.contentStart ?: rowStart, vertical = MenuSheetLayout.RowVertical.dp),
+                            .clickable(enabled = !closing && actionsEnabled, role = Role.Button) { haptics.perform(HapticsController.Event.SELECTION); onSelect(index) }
+                            .padding(horizontal = item.contentStart ?: rowStart, vertical = MenuSheetLayout.ROW_VERTICAL.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (item.icon != null || item.iconResource != null) {
+                        if (!item.avatarUrl.isNullOrBlank()) {
+                            Box(Modifier.size(28.dp).clip(CircleShape)) {
+                                Artwork(
+                                    item.avatarUrl,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                    shape = CircleShape,
+                                )
+                            }
+                            Spacer(Modifier.width(iconGap))
+                        } else if (item.icon != null || item.iconResource != null) {
                             if (item.icon != null) AppIcon(item.icon)
-                            else androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(requireNotNull(item.iconResource)),
+                            else Icon(painterResource(requireNotNull(item.iconResource)),
                                 contentDescription = null, modifier = Modifier.size(24.dp), tint = DesignTokens.Ink)
                             Spacer(Modifier.width(iconGap))
                         }
@@ -217,7 +230,7 @@ fun MenuBottomSheet(
 }
 
 object MenuMotion {
-    const val enterMs = 180
-    const val exitMs = 120
-    const val dismissDragPx = 80f
+    const val ENTER_MS = 180
+    const val EXIT_MS = 120
+    const val DISMISS_DRAG_PX = 80f
 }

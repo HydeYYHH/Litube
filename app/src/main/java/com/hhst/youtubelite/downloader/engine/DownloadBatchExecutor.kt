@@ -16,8 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 /**
- * Runs [DownloadEngine] for a batch under the current generation. Workers and
- * UIDT must call this instead of writing Room themselves.
+ * Runs [DownloadEngine] for a batch under the current generation. Workers and UIDT must call this instead of writing Room themselves.
  */
 class DownloadBatchExecutor(
     private val engine: DownloadEngine,
@@ -68,8 +67,8 @@ class DownloadBatchExecutor(
     }
 
     /**
-     * Late arrivals (resume/retry/first transfer finishing while this run was in flight)
-     * must be picked up here: duplicate enqueues for the batch collapse to the running worker.
+     * Late arrivals (resume/retry/first transfer finishing while this run was in flight) must be picked up here:
+     * duplicate enqueues for the batch collapse to the running worker.
      */
     private suspend fun drain(
         batchId: String,

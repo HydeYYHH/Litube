@@ -7,6 +7,8 @@ import com.hhst.youtubelite.di.appModule
 import com.hhst.youtubelite.watch.domain.WatchRelated
 import com.hhst.youtubelite.watch.domain.WatchVideoMenuAction
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
@@ -30,7 +32,7 @@ import java.util.concurrent.atomic.AtomicReference
 class KoinWatchReadAndroidTest {
     @Test fun productionFactorySharesWatchAndCommentsAcrossFiveTrials() = runBlocking<Unit> {
         Loopback().use { fixture ->
-            ProductionContentGraph(fixture.client).use { graph ->
+            ProductionContentGraph(fixture.client, fixture::session).use { graph ->
                 val sources = graph.sources
                 assertSame(fixture.client, sources.client)
                 val trials = JSONArray()
@@ -63,14 +65,14 @@ class KoinWatchReadAndroidTest {
 
     @Test fun productionFactoryDoesNotShareAcrossAccountGenerationOrVisitorChanges() = runBlocking<Unit> {
         Loopback().use { fixture ->
-            fixture.context.set(RequestContext(accountId = "loopback-account-a", accessToken = "loopback-token-a",
+            fixture.context.set(RequestContext(accountId = "loopback-account-a", webSession = WebSession("SAPISID=" + "loopback-token-a"),
                 visitor = "loopback-visitor", generation = -91))
-            ProductionContentGraph(fixture.client).use { graph ->
+            ProductionContentGraph(fixture.client, fixture::session).use { graph ->
                 graph.sources.watch.watchFresh(VIDEO)
                 val comments = graph.sources.comments()
                 comments.comments(CommentTarget.Video(VIDEO), CommentSort.Top, null)
                 assertEquals(1, fixture.openings.get())
-                fixture.context.updateAndGet { it.copy(accountId = "loopback-account-b", accessToken = "loopback-token-b") }
+                fixture.context.updateAndGet { it.copy(accountId = "loopback-account-b", webSession = WebSession("SAPISID=" + "loopback-token-b")) }
                 comments.comments(CommentTarget.Video(VIDEO), CommentSort.Top, null)
                 assertEquals("Another account cannot reuse the previous opening", 2, fixture.openings.get())
                 fixture.context.updateAndGet { it.copy(generation = -90) }
@@ -85,8 +87,8 @@ class KoinWatchReadAndroidTest {
 
     @Test fun confirmedFeedbackInvalidatesBothWatchCachesButFailureKeepsTheOpening() = runBlocking<Unit> {
         Loopback().use { fixture ->
-            fixture.context.set(RequestContext(accountId = "loopback-account", accessToken = "loopback-token", generation = -92))
-            ProductionContentGraph(fixture.client).use { graph ->
+            fixture.context.set(RequestContext(accountId = "loopback-account", webSession = WebSession("SAPISID=" + "loopback-token"), generation = -92))
+            ProductionContentGraph(fixture.client, fixture::session).use { graph ->
                 val sources = graph.sources
                 sources.watch.watchFresh(VIDEO)
                 val comments = sources.comments()
@@ -147,6 +149,11 @@ class KoinWatchReadAndroidTest {
         private val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
         }.build()
+        private var activeSession = AccountSession(context.get())
+        @Synchronized fun session(): AccountSession {
+            if (activeSession.snapshot() != context.get()) activeSession = AccountSession(context.get())
+            return activeSession
+        }
         val client = MediaClient(http) { context.get() }
         override fun close() {
             http.connectionPool.evictAll()
@@ -164,9 +171,13 @@ class KoinWatchReadAndroidTest {
 }
 
 /** Uses the target APK's factories; only the transport/context dependency is replaced. */
-internal class ProductionContentGraph(client: MediaClient) : AutoCloseable {
+internal class ProductionContentGraph(client: MediaClient,
+    session: () -> AccountSession = MediaSession::coreSession) : AutoCloseable {
     private val koin = GlobalContext.get()
-    private val overrides = module { single { client } }
+    private val overrides = module {
+        single { client }
+        single { ContentRepositories(get(), get(), get(), get(), session) }
+    }
     val sources: ContentRepositories
     init {
         // Loading the same Module alone retains cached SingleInstanceFactory values.

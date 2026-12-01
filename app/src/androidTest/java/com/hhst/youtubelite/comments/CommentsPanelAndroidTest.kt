@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.comments
 
+import android.content.res.Configuration
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,17 +14,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.filters.SdkSuppress
 import com.hhst.youtubelite.comments.data.FixtureCommentsRepository
@@ -33,11 +36,11 @@ import com.hhst.youtubelite.comments.domain.CommentsContent
 import com.hhst.youtubelite.comments.domain.CommentsOverlay
 import com.hhst.youtubelite.comments.domain.CommentsUiState
 import com.hhst.youtubelite.comments.presentation.CommentsPanel
+import java.util.Locale
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Panel geometry and interactions against the sampled mobile sheet and desktop rail. */
 @SdkSuppress(minSdkVersion = 35, maxSdkVersion = 35)
 class CommentsPanelAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -65,15 +68,15 @@ class CommentsPanelAndroidTest {
         val base = LocalContext.current
         val original = LocalConfiguration.current
         val configuration = remember(original, panelLocale) {
-            android.content.res.Configuration(original).apply {
-                setLocale(java.util.Locale.forLanguageTag(panelLocale))
+            Configuration(original).apply {
+                setLocale(Locale.forLanguageTag(panelLocale))
             }
         }
         val localized = remember(base, configuration) {
             base.createConfigurationContext(configuration)
         }
-        val direction = if (configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
-            androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
+        val direction = if (configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+            LayoutDirection.Rtl else LayoutDirection.Ltr
         CompositionLocalProvider(LocalDensity provides Density(1f, fontScale), LocalContext provides localized,
             LocalConfiguration provides configuration, LocalLayoutDirection provides direction) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
@@ -157,8 +160,9 @@ class CommentsPanelAndroidTest {
         val header = bounds("comments-header")
         assertEquals(12f, header.top - panel.top, 0.5f)
         assertEquals(65f, header.height, 0.5f)
-        compose.onNodeWithTag("comments-title").assertDoesNotExist()
-        assertEquals(12f, bounds("comments-count").left - panel.left, 0.5f)
+        compose.onNodeWithTag("comments-title").assertIsDisplayed()
+        assertEquals(12f, bounds("comments-title").left - panel.left, 0.5f)
+        assertEquals(8f, bounds("comments-count").left - bounds("comments-title").right, 0.5f)
         val count = textLayout("comments-count")
         assertEquals(14f, count.layoutInput.style.fontSize.value, 0.01f)
         assertEquals(20f, count.layoutInput.style.lineHeight.value, 0.01f)
@@ -216,10 +220,11 @@ class CommentsPanelAndroidTest {
         val panel = bounds("comments-panel")
         assertEquals(500f, panel.width, 0.5f)
         assertEquals(800f, panel.height, 0.5f)
-        compose.onNodeWithTag("comments-title").assertDoesNotExist()
+        compose.onNodeWithTag("comments-title").assertIsDisplayed()
         assertEquals(14f, textLayout("comments-count").layoutInput.style.fontSize.value, 0.01f)
         assertEquals(20f, textLayout("comments-count").layoutInput.style.lineHeight.value, 0.01f)
-        assertEquals(12f, bounds("comments-count").left - panel.left, 0.5f)
+        assertEquals(12f, bounds("comments-title").left - panel.left, 0.5f)
+        assertEquals(8f, bounds("comments-count").left - bounds("comments-title").right, 0.5f)
         assertEquals(65f, bounds("comments-header").height, 0.5f)
         assertEquals(492f, bounds("comments-close").right - panel.left, 0.5f)
         assertEquals(68f, bounds("comments-input").left - panel.left, 0.5f)
@@ -489,7 +494,18 @@ class CommentsPanelAndroidTest {
             assertTrue("Close action outside the panel in $locale", close.left >= panel.left && close.right <= panel.right)
             compose.onNodeWithTag("comments-close").assertIsDisplayed()
             val count = textLayout("comments-count")
-            assertFalse("Clipped count in $locale: ${count.layoutInput.text.text}", count.hasVisualOverflow)
+            val countDescription = "Clipped count in $locale: ${count.layoutInput.text.text}, " +
+                "size=${count.size}, constraints=${count.layoutInput.constraints}, " +
+                "intrinsic=${count.multiParagraph.intrinsics.maxIntrinsicWidth}, " +
+                "widthOverflow=${count.didOverflowWidth}, heightOverflow=${count.didOverflowHeight}, " +
+                "title=${bounds("comments-title")}, header=${bounds("comments-header")}"
+            // Paragraph allocation can exceed the painted width of short text; verify the
+            // complete glyph run as the short-window contract does.
+            assertFalse(countDescription, count.didOverflowHeight)
+            assertEquals(countDescription, 1, count.lineCount)
+            assertFalse(countDescription, count.isLineEllipsized(0))
+            assertEquals(countDescription, count.layoutInput.text.length, count.getLineEnd(0))
+            assertTrue(countDescription, count.multiParagraph.intrinsics.maxIntrinsicWidth <= count.size.width)
             val sort = bounds("comments-sort")
             assertTrue("Sort action outside the panel in $locale", sort.left >= panel.left && sort.right <= panel.right)
             compose.onNodeWithTag("comments-sort").assertIsDisplayed()

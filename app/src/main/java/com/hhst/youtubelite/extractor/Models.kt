@@ -23,13 +23,11 @@ data class Format(
     val fps: Int = 0,
     val qualityLabel: String? = null,
     val codec: String? = null,
-    /** e.g. WEBM or MPEG_4. */
     @SerialName("format")
     val container: String? = null,
     val itag: Int? = null,
     val videoOnly: Boolean = false,
     val audioOnly: Boolean = false,
-    /** e.g. "video/mp4", "audio/webm". */
     val mimeType: String = "",
     val initStart: Int = -1,
     val initEnd: Int = -1,
@@ -41,7 +39,6 @@ data class Format(
     val audioLocale: String? = null,
     val audioTrackId: String? = null,
     val audioTrackName: String? = null,
-    /** `original`, `dubbed`, `descriptive`, or `secondary`. */
     val audioTrackType: String? = null,
     val audioTrackOriginal: Boolean = false,
     /** Stable identity of the format, audio track and codec. */
@@ -51,11 +48,7 @@ data class Format(
     val expiresAtMillis: Long? = null,
     @Transient val requestPlan: MediaRequestPlan? = null,
 ) {
-    /**
-     * Usable sidx range for synthetic DASH. `>= 0` alone would accept a missing
-     * (0-defaulted) range and emit a broken `indexRange="0-0"`; `indexEnd > indexStart`
-     * also rejects the 1-byte index the host does not emit.
-     */
+    /** Usable sidx range for synthetic DASH: rejects a missing (0-defaulted) range and the 1-byte index the host does not emit. */
     val hasDashRanges: Boolean
         get() = initStart >= 0 && initEnd >= initStart && indexEnd > indexStart
 }
@@ -73,7 +66,6 @@ class Metadata(
     var title: String = "",
     var author: String? = null,
     var description: String? = null,
-    /** Length in seconds. */
     var duration: Long = 0L,
     var thumbnailUrl: String? = null,
     var isLive: Boolean = false,
@@ -121,8 +113,7 @@ class Stream(
     }
 
     /** Keep the complete source context for an already extracted fallback, without another API call. */
-    fun excluding(client: StreamClient): Stream = Stream().also { result ->
-        result.copyFrom(this)
+    fun excluding(client: StreamClient): Stream = Stream().also { result ->        result.copyFrom(this)
         result.formats = formats.filter { it.requestPlan != null && it.requestPlan.client != client }
         result.manifests = manifests.filter { it.requestPlan?.client != client }
         val dash = result.manifests.firstOrNull { it.protocol == MediaProtocol.DASH }

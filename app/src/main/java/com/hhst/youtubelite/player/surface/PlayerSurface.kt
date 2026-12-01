@@ -1,33 +1,32 @@
 package com.hhst.youtubelite.player.surface
 
+import android.graphics.Bitmap
 import android.view.Gravity
 import android.view.SurfaceView
+import android.os.Build
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
-import com.hhst.youtubelite.ui.design.AppMotion
-import com.hhst.youtubelite.ui.design.LocalMotionScale
-import com.hhst.youtubelite.ui.design.motionDuration
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.absoluteOffset
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,13 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -62,25 +60,33 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.player.GestureUi
 import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.ui.design.AppMotion
+import com.hhst.youtubelite.player.engine.PlaybackDiagnostics
+import com.hhst.youtubelite.ui.design.LocalMotionScale
+import com.hhst.youtubelite.ui.design.spatialReveal
+import com.hhst.youtubelite.ui.design.motionDuration
+import com.hhst.youtubelite.ui.design.rememberHapticAction
+import com.hhst.youtubelite.ui.theme.ThemeMode
 import kotlinx.coroutines.delay
+import com.hhst.youtubelite.ui.theme.AppAppearance
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.StateFlow
 
 private const val CONTROLS_AUTO_HIDE_MS = 3_000L
 private const val HINT_AUTO_HIDE_MS = 1_200L
 private const val SEEK_ARC_HIDE_MS = 500L
 
-/**
- * Position ticks arrive as [positionState] / [bufferedPositionState] (not fields on
- * [state]) so ~4 Hz updates recompose only the time bar, not the whole surface.
- */
+/** Separate position States so ~4 Hz ticks recompose only the time bar, not the whole surface. */
 @UnstableApi
 @Composable
 fun PlayerSurface(
@@ -98,15 +104,18 @@ fun PlayerSurface(
     modifier: Modifier = Modifier,
     onRefreshCastState: () -> Unit = {},
     managedByHost: Boolean = false,
-    transitionFrame: android.graphics.Bitmap? = null,
-    chromeAlpha: () -> Float = { 1f },
+    transitionFrame: Bitmap? = null,
+    chromeReveal: () -> Float = { 1f },
     showPipLoadingIndicator: Boolean = true,
+    embeddedInMusic: Boolean = false,
+    onSwitchToCover: (() -> Unit)? = null,
+    diagnosticsFlow: StateFlow<PlaybackDiagnostics>? = null,
 ) {
     var sheet by remember { mutableStateOf<PlayerSheet?>(null) }
     var dialog by remember { mutableStateOf<PlayerDialog?>(null) }
     var menu by remember { mutableStateOf<PlayerAnchorMenu?>(null) }
     val miniTransition = LocalMiniTransitionActive.current
-    val miniChromeAlpha = LocalMiniChromeAlpha.current
+    val miniChromeReveal = LocalMiniChromeReveal.current
     state.castFailure?.let { report -> CastFailureDialog(report, callbacks::onCastFailureDismiss) }
     LaunchedEffect(state.castFailure?.id) {
         if (state.castFailure != null) { sheet = null; dialog = null; menu = null }
@@ -116,10 +125,8 @@ fun PlayerSurface(
     }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
-    // Measured track anchor (not a hardcoded bar height) shared by sponsor cards
-    // and subtitle clearance.
     var trackClearancePx by remember { mutableIntStateOf(0) }
-    // Visible height only: the 48 dp touch box is invisible and must not push subtitles up.
+    // Visible height only: the 48 dp touch box must not push subtitles up.
     var skipCardPx by remember { mutableIntStateOf(0) }
     val zoom = remember { VideoZoom() }
     val miniHandle = LocalMiniPlayerHandle.current
@@ -132,8 +139,7 @@ fun PlayerSurface(
         }
     }
     val fillsHostWindow = managedByHost || state.fullscreen || pip || state.mini
-    // Host-managed surfaces resize the same view; only system PiP swaps to a
-    // separate geometry, so it alone gets its own key.
+    // Only system PiP swaps to a separate geometry, so it alone gets its own key.
     val surfaceId = when {
         pip -> "pip"
         managedByHost -> "local"
@@ -158,8 +164,7 @@ fun PlayerSurface(
     val chromeLeft = if (state.fullscreen && !pip) PlayerUi.fullscreenSideDp(leftInsetDp) else 0
     val chromeRight = if (state.fullscreen && !pip) PlayerUi.fullscreenSideDp(rightInsetDp) else 0
     val hudTop = if (state.fullscreen && !pip) PlayerUi.fullscreenSideDp(topInsetDp) else 0
-    // Already inside the fullscreen chrome inset; add only enough to keep the
-    // countdown 12 dp from the safe edge, not the gesture rail's 12%.
+    // Already inside the fullscreen chrome inset; add only enough for a 12 dp safe edge.
     val sponsorEnd = (maxOf(12, rightInsetDp) - chromeRight).coerceAtLeast(0)
     val sidePad = if (chromeLeft > 0 || chromeRight > 0) {
         Modifier.padding(start = chromeLeft.dp, end = chromeRight.dp)
@@ -176,20 +181,17 @@ fun PlayerSurface(
     }
     LaunchedEffect(state.mini) {
         if (state.mini) {
-            // Queue survives in mini (MiniPlayerChrome has its own button);
-            // other sheets would cover the docked player.
+            // Queue survives in mini (MiniPlayerChrome has its own button).
             if (sheet != PlayerSheet.Queue) sheet = null
             dialog = null
             menu = null
         }
     }
     LaunchedEffect(state.fullscreen, state.casting, state.mini, state.videoId, pip) {
-        // PiP included: it has no controls to reset a leftover pinch-zoom and
-        // its aspect is computed from raw videoSize.
+        // PiP has no controls to reset a leftover pinch-zoom; its aspect is from raw videoSize.
         if (!state.fullscreen || state.casting || state.mini || pip) zoom.reset()
     }
-    // New video starts clean even mid-fullscreen autoplay (the effect above only
-    // covers geometry swaps); the queue sheet survives — it drives the advance.
+    // New video starts clean even mid-fullscreen autoplay; the queue sheet survives — it drives the advance.
     LaunchedEffect(state.videoId) {
         zoom.reset()
         if (sheet != PlayerSheet.Queue) sheet = null
@@ -197,8 +199,7 @@ fun PlayerSurface(
         menu = null
     }
 
-    // Boolean projection: the auto-hide timer keys on gesture presence, not on
-    // each pointer-rate gesture update.
+    // Boolean projection: the auto-hide timer keys on gesture presence, not pointer-rate updates.
     val gestureActive by remember { derivedStateOf { gestureState.value != null } }
     val seekGestureActive by remember { derivedStateOf { gestureState.value is GestureUi.Scrub } }
     val previewPosition = remember(positionState, gestureState) {
@@ -209,7 +210,14 @@ fun PlayerSurface(
         state.controlsVisible, state.isPlaying, state.locked, state.scrubbing,
         sheet, dialog, menu, state.error, state.videoId, state.fullscreen, gestureActive,
     ) {
-        if (sheet != null || dialog != null || menu != null || state.locked ||
+        if (state.locked) {
+            if (state.controlsVisible) {
+                delay(CONTROLS_AUTO_HIDE_MS)
+                callbacks.onHideControls()
+            }
+            return@LaunchedEffect
+        }
+        if (sheet != null || dialog != null || menu != null ||
             state.error != null || state.scrubbing || gestureActive
         ) {
             return@LaunchedEffect
@@ -219,8 +227,7 @@ fun PlayerSurface(
             callbacks.onHideControls()
         }
     }
-    // Read States inside snapshotFlow: reading them in composition would
-    // subscribe this whole surface to the pointer-rate writes.
+    // Read States inside snapshotFlow: reading them in composition would subscribe this surface to pointer-rate writes.
     LaunchedEffect(Unit) {
         snapshotFlow { hintState.value }.collectLatest { hint ->
             if (hint != null) {
@@ -229,8 +236,7 @@ fun PlayerSurface(
             }
         }
     }
-    // One-shot feedback: nothing else clears the arcs, so they would stick
-    // without this timer.
+    // Nothing else clears the arcs, so they would stick without this timer.
     LaunchedEffect(Unit) {
         snapshotFlow { gestureState.value }.collectLatest { gesture ->
             if (gesture is GestureUi.DoubleTapSeek) {
@@ -275,26 +281,20 @@ fun PlayerSurface(
                     zoom.heightPx = it.height.toFloat()
                 },
         ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = zoom.scale * (fullscreenSwipe?.pictureScale ?: 1f)
-                        scaleY = zoom.scale * (fullscreenSwipe?.pictureScale ?: 1f)
-                        translationX = zoom.offsetX + (fullscreenSwipe?.pictureTranslationX ?: 0f)
-                        translationY = zoom.offsetY + (fullscreenSwipe?.pictureTranslationY ?: 0f)
-                    },
-            ) {
+            PlayerPictureLayer(zoom, fullscreenSwipe) {
                 key(surfaceId) {
-                    // Attach/detach via DisposableEffect, not AndroidView
-                    // factory/onRelease: in a same-frame swap the new factory
-                    // runs before the old onRelease, so releasing there would
-                    // drop the new view. Creating the SurfaceView in composition
-                    // lets the effect attach it in the same frame the old view
-                    // is disposed; it has no side effects until attached, so a
-                    // discarded speculative composition is harmless.
+                    // Attach via DisposableEffect, not AndroidView factory/onRelease: in a same-frame
+                    // swap the new factory runs before the old onRelease, so releasing there would
+                    // drop the new view.
                     val context = LocalContext.current
-                    val surface = remember { SurfaceView(context) }
+                    val surface = remember {
+                        SurfaceView(context).apply {
+                            // Window motion can temporarily hide an attached view.
+                            if (Build.VERSION.SDK_INT >= 34) {
+                                setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+                            }
+                        }
+                    }
                     DisposableEffect(surface) {
                         onAttachSurface(surface)
                         onDispose { onDetachSurface(surface) }
@@ -319,8 +319,7 @@ fun PlayerSurface(
                             val w = state.videoWidth
                             val h = state.videoHeight
                             if (w > 0 && h > 0) {
-                                // Fixed buffer size: layout can animate without
-                                // reallocating the decoder output.
+                                // Fixed buffer size: layout can animate without reallocating decoder output.
                                 surface.holder.setFixedSize(w, h)
                                 frame.setAspectRatio(w.toFloat() / h.toFloat())
                             }
@@ -328,8 +327,7 @@ fun PlayerSurface(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                // Sits inside the transform layer so it travels with the picture
-                // instead of pinning an old frame over a translated/zoomed Surface.
+                // Inside the transform layer so it travels with the picture, not pinning an old frame.
                 if (!state.hasRenderedVideoFrame && !state.casting) {
                     Box(Modifier.fillMaxSize().background(Color.Black).testTag("player-frame-shutter"))
                 }
@@ -348,6 +346,13 @@ fun PlayerSurface(
             SubtitleCuesLayer(subtitleCuesState, showChrome = false,
                 style = state.subtitleStyle.copy(textScale = state.subtitleStyle.textScale * subtitleScale),
                 bottomClearDp = 4f)
+            if (!state.isLive && state.durationMs > 0L) {
+                MiniVideoProgressHairline(
+                    positionState = positionState,
+                    durationMs = state.durationMs,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
+                )
+            }
             MiniPlayerChrome(
                 state = state,
                 onPlayPause = callbacks::onPlayPause,
@@ -356,13 +361,13 @@ fun PlayerSurface(
                 onClose = { miniHandle?.dismiss?.invoke() ?: callbacks.onMiniClose() },
                 onRestore = callbacks::onMiniRestore,
                 onQueue = { sheet = PlayerSheet.Queue },
-                modifier = Modifier.graphicsLayer { alpha = miniChromeAlpha() },
+                modifier = Modifier.spatialReveal { miniChromeReveal() },
             )
         } else {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = if (miniTransition) 0f else chromeAlpha() }
+                    .spatialReveal { if (miniTransition) 0f else chromeReveal() }
                     .then(if (miniTransition) Modifier.clearAndSetSemantics {} else Modifier)
                     .playerGestures(
                         callbacks = rememberGestureCallbacks(
@@ -373,72 +378,98 @@ fun PlayerSurface(
                             fullscreenSwipe = fullscreenSwipe,
                         ),
                         zoneEnabled = { zone ->
-                            if (state.casting && zone == GestureMath.GestureZone.BRIGHTNESS) {
-                                false
-                            } else {
-                                zoneEnabled(zone)
+                            when {
+                                state.locked -> zone == GestureMath.GestureZone.TAP
+                                state.isMusicPlayer && zone == GestureMath.GestureZone.LONG_PRESS -> false
+                                embeddedInMusic && !state.fullscreen ->
+                                    zone == GestureMath.GestureZone.TAP || zone == GestureMath.GestureZone.DOUBLE_TAP
+                                state.casting && zone == GestureMath.GestureZone.BRIGHTNESS -> false
+                                else -> zoneEnabled(zone)
                             }
                         },
                         enabled = !pip,
                         zoomEnabled = state.fullscreen && !state.locked &&
                             !state.mini && !state.casting && !pip,
-                        restartKey = state.casting,
-                        fullscreenEntry = !state.fullscreen && !state.mini,
+                        restartKey = state.casting to embeddedInMusic,
+                        fullscreenEntry = !embeddedInMusic && !state.fullscreen && !state.mini,
                     ),
             ) {
+                val minimalMusicOverlay = embeddedInMusic && !state.fullscreen
                 val showChrome = (state.controlsVisible || seekGestureActive) && !state.locked && !pip
-                val trackClearanceDp = with(density) { trackClearancePx.toDp() }
+                val trackClearanceDp = with(density) {
+                    if (minimalMusicOverlay) 36.dp else trackClearancePx.toDp()
+                }
                 val skipCardDp = with(density) { skipCardPx.toDp() }
                 val skipCardsVisible = !pip && !state.locked &&
                     state.sponsorCountdownSec != null
                 val chipBandBottom by animateDpAsState(
                     if (showChrome) trackClearanceDp + PlayerUi.TRACK_CHIP_GAP_DP.dp else PlayerUi.SUBTITLE_CLEAR_DP.dp,
-                    tween(250),
+                    tween(motionDuration(160, LocalMotionScale.current), easing = AppMotion.Spatial),
                     label = "chipBandBottom",
                 )
-                // Subtitles clear measured bounds (controls row + visible skip
-                // cards), not a flat reserve; invisible touch boxes don't count.
+                // Subtitles clear measured bounds (controls row + visible skip cards); invisible touch boxes don't count.
                 val subtitleBottomClearDp = maxOf(
                     if (showChrome) trackClearanceDp.value + 6f else PlayerUi.SUBTITLE_CLEAR_DP.dp.value,
                     if (skipCardsVisible) chipBandBottom.value + skipCardDp.value + PlayerUi.TRACK_CHIP_GAP_DP else 0f,
                 )
                 AnimatedVisibility(
                     visible = showChrome,
-                    enter = fadeIn(tween(motionDuration(AppMotion.ChromeInMs, LocalMotionScale.current))),
-                    exit = fadeOut(tween(motionDuration(AppMotion.ChromeOutMs, LocalMotionScale.current))),
+                    enter = AppMotion.chromeEnter(LocalMotionScale.current),
+                    exit = AppMotion.chromeExit(LocalMotionScale.current),
                 ) {
-                    Box(Modifier.fillMaxSize()) {
-                        ControlScrims()
-                        Box(Modifier.fillMaxSize().then(sidePad)) {
-                            TopBar(
-                                state = state,
-                                positionState = previewPosition,
-                                menu = menu,
-                                onBack = callbacks::onBack,
-                                onMore = { sheet = PlayerSheet.More },
-                                onSubtitle = { menu = PlayerAnchorMenu.Subtitles },
-                                onSubtitleStyle = { sheet = PlayerSheet.SubtitleStyle },
-                                onDismissMenu = { menu = null },
-                                callbacks = callbacks,
-                                showAuthor = showChromeAuthor,
-                                sizing = chromeSizing,
-                                modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topBarHeightPx = it.height },
-                            )
-                            BottomBar(
-                                state = state,
-                                positionState = previewPosition,
-                                bufferedPositionState = bufferedPositionState,
-                                onSeek = callbacks::onSeek,
-                                onFullscreen = callbacks::onFullscreenToggle,
-                                chapters = state.chapters,
-                                hasSegments = state.sponsorSegments.isNotEmpty(),
-                                onOpenChapters = { sheet = PlayerSheet.Chapters },
-                                callbacks = callbacks,
-                                compact = compactChrome,
-                                sizing = chromeSizing,
-                                onTrackAnchor = { trackClearancePx = it },
-                                modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomBarHeightPx = it.height },
-                            )
+                    if (minimalMusicOverlay) {
+                        EmbeddedMusicVideoOverlay(
+                            state = state,
+                            positionState = previewPosition,
+                            onPlayPause = callbacks::onPlayPause,
+                            onSubtitle = { menu = PlayerAnchorMenu.Subtitles },
+                            onFullscreen = callbacks::onFullscreenToggle,
+                            onSwitchToCover = onSwitchToCover,
+                            menu = menu,
+                            onDismissMenu = { menu = null },
+                            callbacks = callbacks,
+                            onSubtitleStyle = { sheet = PlayerSheet.SubtitleStyle },
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize()) {
+                            ControlScrims()
+                            Box(Modifier.fillMaxSize().then(sidePad)) {
+                                TopBar(
+                                    state = state,
+                                    positionState = previewPosition,
+                                    menu = menu,
+                                    onBack = callbacks::onBack,
+                                    onMore = { sheet = PlayerSheet.More },
+                                    onSubtitle = { menu = PlayerAnchorMenu.Subtitles },
+                                    onSubtitleStyle = { sheet = PlayerSheet.SubtitleStyle },
+                                    onDismissMenu = { menu = null },
+                                    callbacks = callbacks,
+                                    showAuthor = showChromeAuthor,
+                                    sizing = chromeSizing,
+                                    onToggleAutoplay = callbacks::onToggleAutoplay,
+                                    onCast = {
+                                        onRefreshCastState()
+                                        dialog = PlayerDialog.Cast
+                                    },
+                                    modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { topBarHeightPx = it.height },
+                                )
+                                BottomBar(
+                                    state = state,
+                                    positionState = previewPosition,
+                                    bufferedPositionState = bufferedPositionState,
+                                    onSeek = callbacks::onSeek,
+                                    onFullscreen = callbacks::onFullscreenToggle,
+                                    chapters = state.chapters,
+                                    hasSegments = state.sponsorSegments.isNotEmpty(),
+                                    onOpenChapters = { sheet = PlayerSheet.Chapters },
+                                    callbacks = callbacks,
+                                    compact = compactChrome,
+                                    sizing = chromeSizing,
+                                    onTrackAnchor = { trackClearancePx = it },
+                                    onToggleMute = callbacks::onToggleMute,
+                                    modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomBarHeightPx = it.height },
+                                )
+                            }
                         }
                     }
                 }
@@ -452,11 +483,11 @@ fun PlayerSurface(
                         bottomClearDp = subtitleBottomClearDp,
                     )
 
-                    if (!gestureActive) AnimatedVisibility(
+                    if (!gestureActive && !minimalMusicOverlay) AnimatedVisibility(
                         visible = (showChrome || state.loading) && !state.locked &&
                             state.error == null && !pip,
-                        enter = fadeIn(tween(motionDuration(AppMotion.ChromeInMs, LocalMotionScale.current))),
-                        exit = fadeOut(tween(motionDuration(AppMotion.ChromeOutMs, LocalMotionScale.current))),
+                        enter = AppMotion.chromeEnter(LocalMotionScale.current),
+                        exit = AppMotion.chromeExit(LocalMotionScale.current),
                         modifier = Modifier.align(Alignment.Center),
                     ) {
                         CenterControls(
@@ -515,7 +546,7 @@ fun PlayerSurface(
                         Text(
                             text = stringResource(R.string.player_payment_required),
                             color = Color.White,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(24.dp)
                                 .testTag("player-access-notice"),
                         )
@@ -530,7 +561,7 @@ fun PlayerSurface(
                         )
                     }
 
-                    if (PlayerUi.lockVisible(state.fullscreen, state.mini, state.locked, state.controlsVisible) && !pip) {
+                    if (PlayerUi.lockVisible(state.fullscreen, state.mini, state.controlsVisible) && !pip) {
                         LockAffordance(
                             locked = state.locked,
                             onToggle = callbacks::onLockToggle,
@@ -579,7 +610,7 @@ fun PlayerSurface(
             SubtitleCuesLayer(subtitleCuesState, showChrome = false,
                 style = state.subtitleStyle.copy(textScale = state.subtitleStyle.textScale * subtitleScale), bottomClearDp = 4f)
             MiniPlayerChrome(state = state.copy(mini = true, controlsVisible = true), onPlayPause = {}, onPrevious = {}, onNext = {},
-                onClose = {}, onRestore = {}, onQueue = {}, modifier = Modifier.graphicsLayer { alpha = miniChromeAlpha() })
+                onClose = {}, onRestore = {}, onQueue = {}, modifier = Modifier.spatialReveal { miniChromeReveal() })
         }
 
         PlayerSheetHost(
@@ -599,12 +630,37 @@ fun PlayerSurface(
             onDismiss = { dialog = null },
             onCopyHint = { hint -> callbacks.onHint(hint) },
             onRefreshCastState = onRefreshCastState,
+            diagnosticsFlow = diagnosticsFlow,
         )
     }
 }
 
 @Composable
-internal fun PlayerTransitionFrame(frame: android.graphics.Bitmap, resizeMode: ResizeMode = ResizeMode.Fit) {
+private fun PlayerPictureLayer(
+    zoom: VideoZoom,
+    fullscreenSwipe: FullscreenSwipeHandle?,
+    content: @Composable () -> Unit,
+) {
+    // Capture viewport compensation in composition so a layer update can't apply it to the previous layout.
+    val pictureScale = fullscreenSwipe?.pictureScale ?: 1f
+    val pictureTranslationX = fullscreenSwipe?.pictureTranslationX ?: 0f
+    val pictureTranslationY = fullscreenSwipe?.pictureTranslationY ?: 0f
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = zoom.scale * pictureScale
+                scaleY = zoom.scale * pictureScale
+                translationX = zoom.offsetX + pictureTranslationX
+                translationY = zoom.offsetY + pictureTranslationY
+            },
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun PlayerTransitionFrame(frame: Bitmap, resizeMode: ResizeMode = ResizeMode.Fit) {
     val scale = when (resizeMode) {
         ResizeMode.Fit -> ContentScale.Fit
         ResizeMode.Fill -> ContentScale.FillBounds
@@ -612,9 +668,8 @@ internal fun PlayerTransitionFrame(frame: android.graphics.Bitmap, resizeMode: R
         ResizeMode.FixedWidth -> ContentScale.FillWidth
         ResizeMode.FixedHeight -> ContentScale.FillHeight
     }
-    // PixelCopy returns the full buffer without the parent viewport's clipping;
-    // apply the live Surface's resize policy, incl. letterbox cover.
-    androidx.compose.foundation.Image(frame.asImageBitmap(), contentDescription = null,
+    // PixelCopy returns the full buffer unclipped; apply the live Surface's resize policy.
+    Image(frame.asImageBitmap(), contentDescription = null,
         contentScale = scale,
         modifier = Modifier.fillMaxSize().clipToBounds().background(Color.Black).testTag("player-handoff-frame"))
 }
@@ -660,11 +715,11 @@ private fun rememberGestureCallbacks(
     zoom: VideoZoom,
     fullscreenSwipe: FullscreenSwipeHandle?,
 ): GestureCallbacks {
-    val haptic = com.hhst.youtubelite.ui.design.rememberHapticAction(com.hhst.youtubelite.core.HapticsController.Event.GESTURE_THRESHOLD)
+    val haptic = rememberHapticAction(HapticsController.Event.GESTURE_THRESHOLD)
     return remember(callbacks, locked, fullscreen, zoom, fullscreenSwipe, haptic) {
     if (locked) {
         object : GestureCallbacks {
-            override fun onTap() = Unit
+            override fun onTap() = callbacks.onToggleControls()
         }
     } else {
         ForwardingGestures(callbacks, fullscreen, zoom, fullscreenSwipe, haptic)
@@ -673,22 +728,22 @@ private fun rememberGestureCallbacks(
 }
 
 private class ForwardingGestures(
-    private val c: PlayerSurfaceCallbacks,
+    private val callbacks: PlayerSurfaceCallbacks,
     private val fullscreen: Boolean,
     private val zoom: VideoZoom,
     private val fullscreenSwipe: FullscreenSwipeHandle?,
     private val fullscreenHaptic: () -> Unit,
 ) : GestureCallbacks {
-    override fun onTap() = c.onToggleControls()
-    override fun onDoubleTapSeek(offsetMs: Long) = c.onDoubleTapSeek(offsetMs)
-    override fun onDoubleTapCenter() = c.onPlayPause()
-    override fun onLongPressStart() = c.onSpeedHoldStart()
-    override fun onLongPressEnd() = c.onSpeedHoldEnd()
-    override fun onSeekPreview(offsetMs: Long) = c.onScrubPreview(offsetMs)
-    override fun onSeekCommit(offsetMs: Long) = c.onScrubCommit(offsetMs)
-    override fun onBrightness(delta: Float) = c.onBrightness(delta)
-    override fun onVolume(delta: Float) = c.onVolume(delta)
-    override fun onGestureEnd() { fullscreenSwipe?.end?.invoke(false); c.onGestureEnd() }
+    override fun onTap() = callbacks.onToggleControls()
+    override fun onDoubleTapSeek(offsetMs: Long) = callbacks.onDoubleTapSeek(offsetMs)
+    override fun onDoubleTapCenter() = callbacks.onPlayPause()
+    override fun onLongPressStart() = callbacks.onSpeedHoldStart()
+    override fun onLongPressEnd() = callbacks.onSpeedHoldEnd()
+    override fun onSeekPreview(offsetMs: Long) = callbacks.onScrubPreview(offsetMs)
+    override fun onSeekCommit(offsetMs: Long) = callbacks.onScrubCommit(offsetMs)
+    override fun onBrightness(delta: Float) = callbacks.onBrightness(delta)
+    override fun onVolume(delta: Float) = callbacks.onVolume(delta)
+    override fun onGestureEnd() { fullscreenSwipe?.end?.invoke(false); callbacks.onGestureEnd() }
     override fun onFullscreenSwipeProgress(distancePx: Float) { fullscreenSwipe?.drag?.invoke(distancePx) }
     override fun onWindowSwipeProgress(dx: Float, dy: Float) {
         fullscreenSwipe?.horizontal = dx
@@ -701,15 +756,14 @@ private class ForwardingGestures(
         if (fullscreen || up) {
             fullscreenHaptic()
             if (fullscreen) {
-                if (up) c.onFullscreenSwipeExit() else c.onFullscreenSwipeRestore()
-            } else c.onFullscreenToggle()
+                if (up) callbacks.onFullscreenSwipeExit() else callbacks.onFullscreenSwipeRestore()
+            } else callbacks.onFullscreenToggle()
         }
     }
     override fun onZoomScale(factor: Float) = zoom.applyScale(factor)
     override fun onZoomPan(dx: Float, dy: Float) = zoom.applyPan(dx, dy)
 }
 
-/** Local fullscreen pinch-zoom; not persisted. */
 private class VideoZoom {
     var scale by mutableFloatStateOf(1f)
     var offsetX by mutableFloatStateOf(0f)
@@ -717,8 +771,7 @@ private class VideoZoom {
     var widthPx by mutableFloatStateOf(0f)
     var heightPx by mutableFloatStateOf(0f)
 
-    // derivedStateOf caches the boolean flip so pointer-rate scale/pan writes
-    // don't recompose the layer the reset chip reads in.
+    // derivedStateOf caches the flip so pointer-rate scale/pan writes don't recompose the reset-chip layer.
     val zoomed: Boolean by derivedStateOf { ZoomMath.isZoomed(scale, offsetX, offsetY) }
     fun reset() {
         scale = 1f
@@ -738,5 +791,28 @@ private class VideoZoom {
     private fun clamp() {
         offsetX = ZoomMath.clampTranslation(offsetX, widthPx, scale)
         offsetY = ZoomMath.clampTranslation(offsetY, heightPx, scale)
+    }
+}
+
+@Composable
+private fun MiniVideoProgressHairline(
+    positionState: State<Long>,
+    durationMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    val accent = if (AppAppearance.mode == ThemeMode.Dynamic) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        PlayerUi.YtRed
+    }
+    Canvas(modifier) {
+        val progress = (positionState.value.toFloat() / durationMs).coerceIn(0f, 1f)
+        drawRect(Color.White.copy(alpha = 0.25f))
+        if (progress > 0f) {
+            drawRect(
+                color = accent,
+                size = size.copy(width = size.width * progress),
+            )
+        }
     }
 }

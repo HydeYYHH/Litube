@@ -3,6 +3,7 @@ package com.hhst.youtubelite.comments.data
 import com.hhst.youtubelite.comments.domain.CommentAuthor
 import com.hhst.youtubelite.comments.domain.CommentReply
 import com.hhst.youtubelite.comments.domain.CommentSort
+import com.hhst.youtubelite.comments.domain.CommentTarget
 import com.hhst.youtubelite.comments.domain.CommentThread
 import com.hhst.youtubelite.comments.domain.CommentsPage
 import com.hhst.youtubelite.comments.domain.CommentsRepository
@@ -13,20 +14,20 @@ import kotlinx.coroutines.delay
 class FixtureCommentsRepository(
     private val scenario: CommentsScenario = CommentsScenario.Content,
 ) : CommentsRepository {
-    override suspend fun comments(target: com.hhst.youtubelite.comments.domain.CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
+    override suspend fun comments(target: CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
         delay(120)
         if (scenario == CommentsScenario.Error) throw IOException("Local comments error")
         if (scenario == CommentsScenario.Disabled) {
-            return CommentsPage(Total, emptyList(), nextCursor = null, turnedOff = true)
+            return CommentsPage(TOTAL_COUNT, emptyList(), nextCursor = null, turnedOff = true)
         }
-        if (scenario == CommentsScenario.Empty) return CommentsPage(Total, emptyList(), nextCursor = null)
+        if (scenario == CommentsScenario.Empty) return CommentsPage(TOTAL_COUNT, emptyList(), nextCursor = null)
         val ordered = if (sort == CommentSort.Top) samples else samples.sortedByDescending { it.recency }
         val start = cursor?.toIntOrNull() ?: 0
-        if (start >= ordered.size) return CommentsPage(Total, emptyList(), null)
+        if (start >= ordered.size) return CommentsPage(TOTAL_COUNT, emptyList(), null)
         if (scenario == CommentsScenario.LoadMoreError && start > 0) throw IOException("Local pagination error")
-        val end = minOf(start + PageSize, ordered.size)
+        val end = minOf(start + PAGE_SIZE, ordered.size)
         return CommentsPage(
-            total = Total,
+            total = TOTAL_COUNT,
             threads = ordered.subList(start, end).map { it.thread },
             nextCursor = if (end < ordered.size) end.toString() else null,
         )
@@ -35,8 +36,8 @@ class FixtureCommentsRepository(
     private data class Sample(val thread: CommentThread, val recency: Int)
 
     companion object {
-        const val PageSize = 4
-        const val Total = "5.2K"
+        const val PAGE_SIZE = 4
+        const val TOTAL_COUNT = "5.2K"
 
         private val maya = CommentAuthor("Maya K.", "@mayak", "sintel")
         private val theo = CommentAuthor("Theo Lang", "@theolang", "bunny")

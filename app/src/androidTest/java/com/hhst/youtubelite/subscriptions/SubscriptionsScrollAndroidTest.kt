@@ -57,7 +57,7 @@ class SubscriptionsScrollAndroidTest(private val width: Int, private val fontSca
         }
         val feedAfter = compose.onNodeWithTag("subscriptions-feed").fetchSemanticsNode().boundsInRoot
         assertTrue("The feed must reclaim the header space", feedAfter.top < feedBefore.top - 100f)
-        assertEquals(navBefore, compose.onNodeWithTag("main-navigation").fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithTag("main-navigation").assertIsNotDisplayed()
         // A short reverse drag reveals the controls before returning to the first row.
         compose.onNodeWithTag("subscriptions-feed").performTouchInput {
             swipe(Offset(center.x, 100f), Offset(center.x, 180f), durationMillis = 500)
@@ -65,6 +65,7 @@ class SubscriptionsScrollAndroidTest(private val width: Int, private val fontSca
         listOf("subscriptions-topbar", "subscriptions-channels", "subscriptions-chips").forEach {
             compose.onNodeWithTag(it).assertIsDisplayed()
         }
+        assertEquals(navBefore, compose.onNodeWithTag("main-navigation").assertIsDisplayed().fetchSemanticsNode().boundsInRoot)
         assertEquals(0, refreshes)
     }
 

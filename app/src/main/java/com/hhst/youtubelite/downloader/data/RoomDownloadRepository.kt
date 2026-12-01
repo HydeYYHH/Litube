@@ -2,9 +2,10 @@ package com.hhst.youtubelite.downloader.data
 
 import androidx.room.InvalidationTracker
 import androidx.room.withTransaction
+import com.hhst.youtubelite.diagnostics.*
+import com.hhst.youtubelite.downloader.core.AssetSnapshot
 import com.hhst.youtubelite.downloader.core.BatchStatsCalculator
 import com.hhst.youtubelite.downloader.core.BatchView
-import com.hhst.youtubelite.downloader.core.AssetSnapshot
 import com.hhst.youtubelite.downloader.core.ComponentSnapshot
 import com.hhst.youtubelite.downloader.core.DownloadAsset
 import com.hhst.youtubelite.downloader.core.DownloadBatch
@@ -18,14 +19,14 @@ import com.hhst.youtubelite.downloader.core.ItemSnapshot
 import com.hhst.youtubelite.downloader.core.PublishRecord
 import com.hhst.youtubelite.downloader.core.ScheduleRecord
 import com.hhst.youtubelite.downloader.core.TaskSnapshot
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.map
-import com.hhst.youtubelite.diagnostics.*
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 
 class RoomDownloadRepository(
     private val db: DownloaderDatabase,
@@ -35,7 +36,7 @@ class RoomDownloadRepository(
     override suspend fun <T> transact(block: suspend DownloadSession.() -> T): T = try {
         db.withTransaction { RoomSession(dao).block() }
     } catch (failure: Throwable) {
-        if (failure !is kotlinx.coroutines.CancellationException) AppLog.event(AppLog.Category.STORAGE, "database_transaction_failed",
+        if (failure !is CancellationException) AppLog.event(AppLog.Category.STORAGE, "database_transaction_failed",
             mapOf("database" to "downloads"), failure, context = coroutineContext[DiagnosticCoroutineContext]?.diagnostic)
         throw failure
     }
@@ -46,8 +47,7 @@ class RoomDownloadRepository(
     override fun observeBatch(batchId: String): Flow<BatchView?> =
         observeGraph { batchView(batchId) }
 
-    // One query at a time, with at most one pending refresh. Conflate before
-    // reading Room, so a slow snapshot cannot accumulate obsolete transactions.
+    // One query at a time with one pending refresh; conflate before Room so slow snapshots don't pile up.
     private fun <T> observeGraph(read: suspend DownloadSession.() -> T): Flow<T> =
         callbackFlow {
             val observer = graphObserver { trySend(Unit) }

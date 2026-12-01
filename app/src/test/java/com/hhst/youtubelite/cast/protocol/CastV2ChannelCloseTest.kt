@@ -63,8 +63,7 @@ class CastV2ChannelCloseTest {
             override fun onError(reason: String) { errors.incrementAndGet(); terminal.countDown() }
             override fun onClosed() { closed.incrementAndGet(); terminal.countDown() }
         })
-        // This isolates transport shutdown after authentication. The Android
-        // regression reaches the same gate through real TLS and DeviceAuth.
+        // This isolates transport shutdown after authentication; the Android regression reaches the same gate through real TLS and DeviceAuth.
         setField(channel, "socket", socket)
         setField(channel, "output", output)
         val fixture = Fixture(channel, socket, output, closed, errors, terminal)

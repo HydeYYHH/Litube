@@ -16,20 +16,9 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Receiver + media layer of the cast stack: launches the Default Media Receiver
- * ([DEFAULT_MEDIA_RECEIVER_APP_ID]) over a [CastV2Channel], fed a URL from the phone-side
- * proxy, and drives playback on it. [load] is only meaningful after [Listener.onConnected];
- * the first MEDIA_STATUS supplies the `mediaSessionId` every transport command must carry.
- *
- * Receivers do NOT push MEDIA_STATUS continuously - only on state transitions; a periodic
- * media-namespace GET_STATUS keeps [Listener.onMediaStatus] ticking so the phone-side overlay
- * can show live position. All times crossing this API are milliseconds; the seconds-double
- * wire format stays confined to [MediaStatus] and the JSON builders here.
- *
- * Threading: public methods are safe from any thread (they queue onto the channel's writer);
- * listener callbacks fire on the channel's reader or this session's scheduler thread - post to
- * main before touching UI. Exactly one terminal callback fires ([Listener.onLaunchError],
- * [Listener.onChannelError] or [Listener.onClosed]).
+ * Receiver + media layer. Receivers emit MEDIA_STATUS only on transitions, so a periodic GET_STATUS polls live position;
+ * times are ms here (seconds-double stays in MediaStatus). Public methods are any-thread; callbacks fire on the reader or
+ * scheduler thread — post to main for UI; exactly one terminal callback fires (onLaunchError, onChannelError or onClosed).
  */
 class CastV2Session(
     host: String,
@@ -43,22 +32,17 @@ class CastV2Session(
 ) {
 
     interface Listener {
-        /** App launched and its transport connected - [load]/transport commands are live now. */
         fun onConnected()
 
-        /** Raw Cast `playerState` ("PLAYING"/"PAUSED"/"BUFFERING"/"IDLE"); position/duration ms, -1 when unknown. */
         fun onMediaStatus(playerState: String?, positionMs: Long, durationMs: Long, idleReason: String?)
 
-        /** The receiver refused/failed to launch the app (or launch timed out). Terminal. */
         fun onLaunchError(reason: String)
 
-        /** The underlying channel died (socket error, heartbeat timeout). Terminal. */
         fun onChannelError(reason: String)
 
-        /** Session ended without error: local [close] or the receiver closed the connection. Terminal. */
         fun onClosed()
 
-        /** Receiver rejected/aborted a LOAD ("LOAD_FAILED"/"LOAD_CANCELLED" or timeout). NON-terminal: app and channel stay up. */
+        /** Receiver rejected/aborted a LOAD; non-terminal — app and channel stay up. */
         fun onLoadFailed(type: String) {
         }
     }
@@ -80,11 +64,9 @@ class CastV2Session(
     /** Ensures exactly one terminal listener callback across all the async failure paths. */
     private val terminated = AtomicBoolean()
 
-    /** Receiver app session (for receiver STOP). */
     @Volatile
     private var sessionId: String? = null
 
-    /** Media destination (assigned by RECEIVER_STATUS). */
     @Volatile
     private var transportId: String? = null
 
@@ -110,7 +92,6 @@ class CastV2Session(
         channel.setDiagnostics(diagnostics)
     }
 
-    /** Call once; [Listener.onConnected] or a terminal error follows. */
     fun start() {
         diagnostics.phase("receiver_start_requested")
         channel.open()
@@ -122,10 +103,7 @@ class CastV2Session(
         }, LAUNCH_TIMEOUT_MS)
     }
 
-    /**
-     * Tear the session down, sending a best-effort receiver STOP first: this sender owns
-     * the Default Media Receiver, so leaving it up would strand the TV on an idle splash screen.
-     */
+    /** Best-effort receiver STOP first: this sender owns the Default Media Receiver; leaving it up would strand the TV on an idle splash screen. */
     fun close() {
         val currentSessionId = sessionId
         if (currentSessionId != null && channel.isOpen()) {
@@ -321,8 +299,7 @@ class CastV2Session(
         if ("RECEIVER_STATUS" != type) {
             return
         }
-        // Both the LAUNCH response and unsolicited broadcasts arrive as RECEIVER_STATUS; requestId
-        // matching does not apply here. The app entry is the signal, wherever it appears.
+        // LAUNCH response and unsolicited broadcasts both arrive as RECEIVER_STATUS; no requestId matching — the app entry is the signal.
         val app = findApp(payload, appId)
         if (app != null) diagnostics.response(type, payload.optInt("requestId", 0))
         if (app != null && transportId == null) {
@@ -332,10 +309,9 @@ class CastV2Session(
             connectedNotified = true
             diagnostics.phase("receiver_app_ready")
             dispatch { listener.onConnected() }
-            // Safe to start now: the poll no-ops until a mediaSessionId exists.
             scheduleAtFixedDelay({ pollMediaStatus() }, MEDIA_POLL_INTERVAL_MS)
         } else if (app == null && connectedNotified && payload.optJSONObject("status") != null) {
-            // A status without this app means the receiver stopped it: close the session, not a transport error.
+            // Status without this app means the receiver stopped it: close the session, not a transport error.
             terminate { listener.onClosed() }
             channel.close()
         }
@@ -392,7 +368,6 @@ class CastV2Session(
         try {
             scheduler.schedule({ task() }, delayMs, TimeUnit.MILLISECONDS)
         } catch (e: RejectedExecutionException) {
-            // already terminated
         }
     }
 
@@ -400,7 +375,6 @@ class CastV2Session(
         try {
             scheduler.scheduleWithFixedDelay({ task() }, periodMs, periodMs, TimeUnit.MILLISECONDS)
         } catch (e: RejectedExecutionException) {
-            // already terminated
         }
     }
 
@@ -456,6 +430,5 @@ class CastV2Session(
         }
     }
 
-    /** The two ids a launched app hands back: receiver session + message transport. */
     internal class AppSession(val sessionId: String, val transportId: String)
 }

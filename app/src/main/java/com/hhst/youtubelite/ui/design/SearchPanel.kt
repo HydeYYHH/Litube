@@ -2,10 +2,6 @@ package com.hhst.youtubelite.ui.design
 
 import com.hhst.youtubelite.ui.design.appPaneTitle
 import androidx.compose.foundation.*
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,11 +14,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -40,7 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import com.hhst.youtubelite.R
-import kotlinx.coroutines.launch
+import com.hhst.youtubelite.content.KeywordFilters
 
 @Composable
 internal fun SearchPanel(
@@ -53,7 +51,11 @@ internal fun SearchPanel(
     /** Live-mode local history rows (matching entries first); empty in fixture builds. */
     history: List<String> = emptyList(),
     onRemoveHistory: ((String) -> Unit)? = null,
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    val policy by KeywordFilters.state.collectAsState()
+    val visibleHistory = remember(history, policy) { history.filterNot { policy.rules.blocks(it) } }
+    val visibleSuggestions = remember(suggestions, policy) { suggestions.filterNot { policy.rules.blocks(it) } }
     val focus = remember { FocusRequester() }
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(query, TextRange(query.length)))
@@ -63,40 +65,26 @@ internal fun SearchPanel(
     val focusManager = LocalFocusManager.current
     val fieldHeight = maxOf(32.dp, with(LocalDensity.current) { 22.sp.toDp() })
     val toolbarHeight = maxOf(48.dp, fieldHeight)
-    val motionScale = LocalMotionScale.current
-    val reveal = remember { Animatable(if (motionScale <= 0f) 1f else 0f) }
-    val scope = rememberCoroutineScope()
-    val currentOnClose by rememberUpdatedState(onClose)
-    var closing by remember { mutableStateOf(false) }
-    /**
-     * Closing only clears focus and hands the event to the host; the IME hides
-     * through [onDispose]. An explicit hide here must not be issued while the
-     * window may still be animating an earlier IME transition (recreation on
-     * older APIs): that synchronous call can wedge the main thread before
-     * [onClose] runs, leaving the overlay stuck open.
-     */
+    val motion = rememberDismissMotion(160, 100, onDismiss = onClose)
+    // Clear focus only; IME hides onDispose — explicit hide during older-API IME animation can wedge the main thread.
     val close: () -> Unit = {
-        if (!closing) {
-            closing = true
+        if (!motion.closing) {
             focusManager.clearFocus()
-            scope.launch {
-                reveal.animateTo(0f, tween(motionDuration(80, motionScale)))
-                currentOnClose()
-            }
+            motion.close()
         }
     }
-    BackHandler(onBack = close)
+    DismissBackHandler(motion, onCommit = { focusManager.clearFocus() })
     LaunchedEffect(Unit) {
-        if (!closing) { focus.requestFocus(); keyboard?.show() }
-        reveal.animateTo(1f, tween(motionDuration(100, motionScale), easing = LinearOutSlowInEasing))
+        if (!motion.closing) { focus.requestFocus(); keyboard?.show() }
     }
     DisposableEffect(Unit) { onDispose { keyboard?.hide() } }
-    Box(Modifier.fillMaxSize().padding(top = toolbarHeight).graphicsLayer { alpha = reveal.value }
+    Box(Modifier.fillMaxSize().padding(top = toolbarHeight).graphicsLayer { alpha = motion.value }
         .background(DesignTokens.Scrim)
         .clickable(onClick = close).appDescription(R.string.a11y_close_search))
     Column(Modifier.fillMaxWidth().graphicsLayer {
-        alpha = reveal.value
-        translationY = -4.dp.toPx() * (1f - reveal.value)
+        translationY = -12.dp.toPx() * (1f - motion.value)
+    }.drawWithContent {
+        clipRect(bottom = size.height * motion.value) { this@drawWithContent.drawContent() }
     }.background(DesignTokens.Background).testTag("search-overlay").appPaneTitle(R.string.a11y_search_youtube)) {
         Row(Modifier.fillMaxWidth().height(toolbarHeight).background(
             if (DesignTokens.Background == Color.White) Color(0xFFF1F1F1) else DesignTokens.Surface), verticalAlignment = Alignment.CenterVertically) {
@@ -122,7 +110,8 @@ internal fun SearchPanel(
             }
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("search-suggestions")) {
-            history.forEachIndexed { index, entry ->
+            extraContent?.invoke(this)
+            visibleHistory.forEachIndexed { index, entry ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 37.dp).clickable(role = Role.Button) {
                     keyboard?.hide(); onSubmit(entry)
                 }.testTag("history-$index"), verticalAlignment = Alignment.CenterVertically) {
@@ -136,7 +125,7 @@ internal fun SearchPanel(
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.Border.copy(alpha = 0.05f)))
             }
-            suggestions.forEachIndexed { index, suggestion ->
+            visibleSuggestions.forEachIndexed { index, suggestion ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 37.dp).clickable(role = Role.Button) {
                     keyboard?.hide(); onSubmit(suggestion)
                 }.testTag("suggestion-$index"), verticalAlignment = Alignment.CenterVertically) {
@@ -153,7 +142,7 @@ internal fun SearchPanel(
                         AppIcon(AppIcon.ArrowUpLeft, Modifier.offset(y = 2.dp))
                     }
                 }
-                if (index < suggestions.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.Border.copy(alpha = 0.05f)))
+                if (index < visibleSuggestions.lastIndex) Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.Border.copy(alpha = 0.05f)))
             }
         }
     }

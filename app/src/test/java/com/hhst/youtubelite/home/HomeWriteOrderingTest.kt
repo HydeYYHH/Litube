@@ -1,10 +1,12 @@
 package com.hhst.youtubelite.home
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.core.AppNotice
 import com.hhst.youtubelite.home.domain.*
 import com.hhst.youtubelite.home.presentation.HomeViewModel
 import com.hhst.youtubelite.saves.domain.SaveChoice
 import com.hhst.youtubelite.saves.domain.SaveRepository
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.*
@@ -114,11 +116,11 @@ class HomeWriteOrderingTest {
                 return HomePage(listOf(video("a"), video("b")))
             }
             override suspend fun feedback(video: FeedItem.Video, action: FeedMenuAction) {
-                withContext(NonCancellable) { old.await(); throw com.hhst.youtubelite.watch.domain.SignInRequiredException() }
+                withContext(NonCancellable) { old.await(); throw SignInRequiredException() }
             }
         }
         val vm = model(repo)
-        val notices = mutableListOf<com.hhst.youtubelite.core.AppNotice>()
+        val notices = mutableListOf<AppNotice>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.actionNotices.toList(notices) }
         runCurrent()
         vm.menu("a", FeedMenuAction.NotInterested)
@@ -165,11 +167,11 @@ class HomeWriteOrderingTest {
             override val filters = listOf("All", "Music")
             override suspend fun loadHome(filter: String, continuation: String?) = HomePage(listOf(video("a")))
             override suspend fun feedback(video: FeedItem.Video, action: FeedMenuAction) {
-                withContext(NonCancellable) { old.await(); throw com.hhst.youtubelite.watch.domain.SignInRequiredException() }
+                withContext(NonCancellable) { old.await(); throw SignInRequiredException() }
             }
         }
         val vm = model(repo)
-        val notices = mutableListOf<com.hhst.youtubelite.core.AppNotice>()
+        val notices = mutableListOf<AppNotice>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.actionNotices.toList(notices) }
         runCurrent()
         vm.menu("a", FeedMenuAction.NotInterested)

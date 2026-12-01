@@ -3,9 +3,17 @@ package com.hhst.youtubelite.watch.presentation
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.content.KeywordFilteredContentException
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.core.VerificationRequired
 import com.hhst.youtubelite.core.WriteFeedback
 import com.hhst.youtubelite.core.isTrafficChallenge
+import com.hhst.youtubelite.data.media.MediaAvatarDirectory
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.diagnostics.writeFailureNotice
+import com.hhst.youtubelite.saves.domain.SaveDestination
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.watch.data.WatchScenario
 import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
@@ -25,10 +33,13 @@ import com.hhst.youtubelite.watch.domain.WatchRepository
 import com.hhst.youtubelite.watch.domain.WatchUiState
 import com.hhst.youtubelite.watch.domain.WatchVideo
 import com.hhst.youtubelite.watch.domain.WatchVideoMenuAction
+import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,12 +54,16 @@ class WatchViewModel(
     scenario: WatchScenario = WatchScenario.Content,
     private val voteRepository: VoteCountRepository? = null,
     private val videoActions: VideoActions? = null,
-    private val saveRepository: com.hhst.youtubelite.saves.domain.SaveRepository? = null,
+    private val saveRepository: SaveRepository? = null,
     provisional: WatchProvisional? = null,
     loadOnStart: Boolean = true,
-    private val avatars: com.hhst.youtubelite.data.media.MediaAvatarDirectory? = null,
+    private val avatars: MediaAvatarDirectory? = null,
+    /** The host releases nonessential reads after initial media IO settles. */
+    private val deferOptionalReads: Boolean = false,
 ) : ViewModel() {
     private var loadsEnabled = loadOnStart
+    private var optionalReadsEnabled = !deferOptionalReads
+    private var requestedProvisional = provisional
 
     fun startLoading() {
         if (loadsEnabled) return
@@ -57,6 +72,15 @@ class WatchViewModel(
         voteFlags = null
         load()
         pendingVotes?.let { refreshVoteCounts(it.first, it.second) }
+    }
+
+    fun allowOptionalReads(videoId: String) {
+        if (uiState.value.videoId != videoId || optionalReadsEnabled) return
+        optionalReadsEnabled = true
+        val pendingVotes = voteFlags
+        voteFlags = null
+        pendingVotes?.let { refreshVoteCounts(it.first, it.second) }
+        fillMissingAvatars()
     }
     private val restoredId = savedState.get<String>("videoId") ?: videoId
     private val restoredOverlay = when (savedState.get<String>("overlay")) {
@@ -78,16 +102,18 @@ class WatchViewModel(
         }
         else -> WatchOverlay.None
     } ?: WatchOverlay.None
+    private val initialProvisionalBlocked = provisional?.let { KeywordFilters.blocks(it.title, it.channel) } == true
     private val _state = MutableStateFlow(
         WatchUiState(
             videoId = restoredId,
-            content = scenario.initialContent(),
+            content = if (initialProvisionalBlocked) WatchContent.Failed else scenario.initialContent(),
             descriptionExpanded = savedState["descriptionExpanded"] ?: false,
-            overlay = restoredOverlay,
+            overlay = if (initialProvisionalBlocked) WatchOverlay.None else restoredOverlay,
             draftQuery = savedState["draftQuery"] ?: "",
-            commentsOpen = savedState["commentsOpen"] ?: false,
+            commentsOpen = !initialProvisionalBlocked && (savedState["commentsOpen"] ?: false),
             live = saveRepository != null,
-            provisional = provisional,
+            provisional = provisional?.takeUnless { KeywordFilters.blocks(it.title, it.channel) },
+            filtered = initialProvisionalBlocked,
         )
     )
     val uiState = _state.asStateFlow()
@@ -96,7 +122,8 @@ class WatchViewModel(
     private val notices = Channel<AppNotice>(Channel.BUFFERED)
     val actionNotices = notices.receiveAsFlow()
     val writes = WriteFeedback()
-    private var actionJob: Job? = null
+    private var ratingWriteJob: Job? = null
+    private var subscriptionWriteJob: Job? = null
     private var feedbackJob: Job? = null
     private var loadJob: Job? = null
     private var relatedJob: Job? = null
@@ -116,21 +143,21 @@ class WatchViewModel(
     private var voteJob: Job? = null
     private var voteFlags: Pair<Boolean, Boolean>? = null
     private var counts: VoteCounts? = null
-    // Aggregate counts lag behind account writes. Keep confirmed viewer changes
-    // separate so a late count response cannot erase them or double-apply them.
+    // Aggregate counts lag behind account writes. Keep confirmed viewer changes separate so a late count response cannot erase them or double-apply them.
     private var likeCountDelta = 0L
     private var dislikeCountDelta = 0L
 
     fun refreshSession() {
         sessionGeneration++
         writes.reset()
-        actionJob?.cancel()
+        ratingWriteJob?.cancel()
+        subscriptionWriteJob?.cancel()
         feedbackJob?.cancel()
         sheetJob?.cancel()
         sheetJob = null
         backgroundWriteJob?.cancel()
         backgroundWriteJob = null
-        _state.update { it.copy(actionPending = false, pendingVideoAction = null) }
+        _state.update { it.copy(pendingRatingAction = null, subscriptionPending = false) }
         overlay(WatchOverlay.None)
         load()
     }
@@ -146,8 +173,11 @@ class WatchViewModel(
 
     fun selectVideo(id: String, provisional: WatchProvisional? = null) {
         if (id == uiState.value.videoId) return
+        optionalReadsEnabled = !deferOptionalReads
+        requestedProvisional = provisional
         voteJob?.cancel()
-        actionJob?.cancel()
+        ratingWriteJob?.cancel()
+        subscriptionWriteJob?.cancel()
         feedbackJob?.cancel()
         counts = null
         likeCountDelta = 0L
@@ -158,7 +188,9 @@ class WatchViewModel(
         savedState["commentsOpen"] = false
         savedState["descriptionExpanded"] = false
         overlay(WatchOverlay.None)
-        _state.value = WatchUiState(videoId = id, live = saveRepository != null, provisional = provisional)
+        _state.value = WatchUiState(videoId = id, live = saveRepository != null,
+            provisional = provisional?.takeUnless { KeywordFilters.blocks(it.title, it.channel) },
+            filtered = provisional?.let { KeywordFilters.blocks(it.title, it.channel) } == true)
         persistOverlay(WatchOverlay.None)
         load()
         flags?.let { refreshVoteCounts(it.first, it.second) }
@@ -171,7 +203,7 @@ class WatchViewModel(
         voteFlags = flags
         voteJob?.cancel()
         updateCounts()
-        if (!loadsEnabled || !showLikes && !showDislikes || counts != null) return
+        if (!loadsEnabled || !optionalReadsEnabled || !showLikes && !showDislikes || counts != null) return
         voteJob = viewModelScope.launch {
             val id = uiState.value.videoId
             try {
@@ -189,8 +221,8 @@ class WatchViewModel(
         val flags = voteFlags ?: return
         _state.update { state ->
             val content = state.content as? WatchContent.Ready ?: return@update state
-            val likes = counts?.likes?.takeIf { flags.first }?.let { java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format((it + likeCountDelta).coerceAtLeast(0)) }
-            val dislikes = counts?.dislikes?.takeIf { flags.second }?.let { java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format((it + dislikeCountDelta).coerceAtLeast(0)) }
+            val likes = counts?.likes?.takeIf { flags.first }?.let { NumberFormat.getIntegerInstance(Locale.US).format((it + likeCountDelta).coerceAtLeast(0)) }
+            val dislikes = counts?.dislikes?.takeIf { flags.second }?.let { NumberFormat.getIntegerInstance(Locale.US).format((it + dislikeCountDelta).coerceAtLeast(0)) }
             state.copy(content = content.copy(page = content.page.copy(video = content.page.video.copy(
                 likeCount = likes, dislikeCount = dislikes, likes = likes?.let { "$it likes" } ?: ""))))
         }
@@ -198,15 +230,26 @@ class WatchViewModel(
 
     init {
         savedState["videoId"] = _state.value.videoId
-        persistOverlay(restoredOverlay)
+        persistOverlay(_state.value.overlay)
         if (scenario.loadsContent() && _state.value.content is WatchContent.Loading) load()
         if ((_state.value.overlay as? WatchOverlay.Save)?.live == true) loadSaveChoices()
     }
 
     fun onAction(action: WatchAction) {
-        startLoading()
+        if (action != WatchAction.FilteredContent && action !is WatchAction.FilteredRelated) startLoading()
         val videoId = uiState.value.videoId
         when (action) {
+            WatchAction.FilteredContent -> hideFilteredContent()
+            is WatchAction.FilteredRelated -> {
+                _state.update { state ->
+                    val content = state.content as? WatchContent.Ready ?: return@update state
+                    state.copy(content = content.copy(page = content.page.copy(related = content.page.related.filterNot { it.id == action.videoId })))
+                }
+                val currentOverlay = _state.value.overlay
+                if ((currentOverlay as? WatchOverlay.ItemMenu)?.videoId == action.videoId ||
+                    (currentOverlay as? WatchOverlay.Save)?.videoId == action.videoId ||
+                    (currentOverlay as? WatchOverlay.Feedback)?.videoId == action.videoId) overlay(WatchOverlay.None)
+            }
             WatchAction.Retry -> load(fresh = true)
             WatchAction.LoadRelated -> loadRelated()
             WatchAction.VoiceSearch -> navigation.trySend(WatchNavigationRequest.VoiceSearch)
@@ -241,7 +284,10 @@ class WatchViewModel(
                 val repository = saveRepository ?: return
                 if (!save.live || save.pending) return
                 val target = !action.choice.contains
-                editSave(save.copy(pending = true))
+                val previous = action.choice.contains
+                editSave(save.copy(pending = true, choices = save.choices?.map {
+                    if (it.id == action.choice.id) it.copy(contains = target) else it
+                }))
                 sheetEpoch++
                 sheetJob?.cancel()
                 val owner = SaveOwner(sessionGeneration, sheetEpoch)
@@ -262,13 +308,23 @@ class WatchViewModel(
                     }
                     catch (error: UnconfirmedActionException) {
                         if (ownsSheet(owner)) {
-                            saveFailed(save.videoId, report("watch_save_toggle", error, save.videoId,
+                            editSaveOverlay(save.videoId) { current ->
+                                current.copy(pending = false, choices = current.choices?.map {
+                                    if (it.id == action.choice.id) it.copy(contains = previous) else it
+                                })
+                            }
+                            notices.trySend(report("watch_save_toggle", error, save.videoId,
                                 message = UNCONFIRMED_SAVE))
                         }
                     }
                     catch (error: Exception) {
                         if (ownsSheet(owner)) {
-                            saveFailed(save.videoId, report("watch_save_toggle", error, save.videoId,
+                            editSaveOverlay(save.videoId) { current ->
+                                current.copy(pending = false, choices = current.choices?.map {
+                                    if (it.id == action.choice.id) it.copy(contains = previous) else it
+                                })
+                            }
+                            notices.trySend(report("watch_save_toggle", error, save.videoId,
                                 message = "Couldn't update this playlist. Try again."))
                         }
                     }
@@ -285,9 +341,9 @@ class WatchViewModel(
                 val save = uiState.value.overlay as? WatchOverlay.Save ?: return
                 overlay(WatchOverlay.None)
                 when (val destination = action.destination) {
-                    com.hhst.youtubelite.saves.domain.SaveDestination.WatchLater ->
+                    SaveDestination.WatchLater ->
                         navigation.trySend(WatchNavigationRequest.SaveToWatchLater(save.videoId))
-                    is com.hhst.youtubelite.saves.domain.SaveDestination.Playlist ->
+                    is SaveDestination.Playlist ->
                         navigation.trySend(
                             WatchNavigationRequest.SaveToPlaylist(save.videoId, destination.id, destination.title),
                         )
@@ -362,8 +418,7 @@ class WatchViewModel(
             }
             is WatchAction.OpenChannel -> navigation.trySend(WatchNavigationRequest.Channel(action.channelId))
             is WatchAction.OpenComments -> {
-                // A current live stream without a chat key has no usable chat; the
-                // comments panel must not silently take its place.
+                // A current live stream without a chat key has no usable chat; the comments panel must not silently take its place.
                 val video = (uiState.value.content as? WatchContent.Ready)?.page?.video
                 if (video?.live == true && video.chatKey.isNullOrBlank()) return
                 overlay(WatchOverlay.None)
@@ -409,6 +464,16 @@ class WatchViewModel(
                 }
             }
         }
+    }
+
+    private fun hideFilteredContent() {
+        generation++
+        listOf(loadJob, relatedJob, avatarJob, menuJob, ratingWriteJob, subscriptionWriteJob, feedbackJob, voteJob,
+            sheetJob, backgroundWriteJob).forEach { it?.cancel() }
+        writes.reset()
+        overlay(WatchOverlay.None)
+        _state.update { it.copy(content = WatchContent.Failed, filtered = true, provisional = null,
+            commentsOpen = false, verification = null, pendingRatingAction = null, subscriptionPending = false) }
     }
 
     private fun sendFeedback(id: String, action: WatchVideoMenuAction) {
@@ -532,11 +597,10 @@ class WatchViewModel(
 
     private fun report(operation: String, error: Exception, videoId: String? = null,
         message: String? = null): AppNotice =
-        com.hhst.youtubelite.diagnostics.writeFailureNotice(operation, error,
+        writeFailureNotice(operation, error,
             videoId?.let { mapOf("video_id" to it) } ?: emptyMap(), message)
 
-    /** Edits the live Save overlay only while it still belongs to [videoId]; dismissals and
-     *  video switches make in-flight writes no-ops instead of resurrecting a stale sheet. */
+    /** Edits the live Save overlay only while it still belongs to [videoId]; dismissals and video switches make in-flight writes no-ops instead of resurrecting a stale sheet. */
     private fun editSaveOverlay(videoId: String, edit: (WatchOverlay.Save) -> WatchOverlay.Save) {
         _state.update { state ->
             val save = state.overlay as? WatchOverlay.Save
@@ -550,34 +614,79 @@ class WatchViewModel(
         persistOverlay(save)
     }
 
-    private fun performVideoAction(operation: String, pending: WatchAction, action: suspend (WatchVideo) -> WatchVideo) {
-        if (actionJob?.isActive == true) return
+    private fun performVideoAction(operation: String, pendingAction: WatchAction, action: suspend (WatchVideo) -> WatchVideo) {
+        val subscription = pendingAction == WatchAction.Subscribe
+        if ((if (subscription) subscriptionWriteJob else ratingWriteJob)?.isActive == true) return
         val ready = _state.value.content as? WatchContent.Ready ?: return
         val id = _state.value.videoId
         val requestGeneration = generation
-        fun isCurrent() = generation == requestGeneration && _state.value.videoId == id
-        _state.update { it.copy(actionPending = true, pendingVideoAction = pending) }
-        actionJob = viewModelScope.launch {
+        val requestSession = sessionGeneration
+        val baseline = ready.page.video
+        val optimisticRating = when (pendingAction) {
+            WatchAction.Like -> if (baseline.rating == VideoRating.Like) VideoRating.None else VideoRating.Like
+            WatchAction.Dislike -> if (baseline.rating == VideoRating.Dislike) VideoRating.None else VideoRating.Dislike
+            else -> baseline.rating
+        }
+        val optimisticSubscribed = if (subscription) !baseline.subscribed else baseline.subscribed
+        val likeDelta = if (subscription) 0L else (if (optimisticRating == VideoRating.Like) 1L else 0L) - (if (baseline.rating == VideoRating.Like) 1L else 0L)
+        val dislikeDelta = if (subscription) 0L else (if (optimisticRating == VideoRating.Dislike) 1L else 0L) - (if (baseline.rating == VideoRating.Dislike) 1L else 0L)
+        fun isCurrent() = generation == requestGeneration && sessionGeneration == requestSession && _state.value.videoId == id
+        fun rollback() {
+            if (!isCurrent()) return
+            if (!subscription) {
+                likeCountDelta -= likeDelta
+                dislikeCountDelta -= dislikeDelta
+            }
+            _state.update { state ->
+                val content = state.content as? WatchContent.Ready ?: return@update state
+                val current = content.page.video
+                val restored = if (subscription) current.copy(subscribed = baseline.subscribed) else current.copy(rating = baseline.rating)
+                state.copy(content = content.copy(page = content.page.copy(video = restored)))
+            }
+            if (!subscription) updateCounts()
+        }
+        // Apply optimistic UI immediately for 0 ms perceived response; roll back atomically on failure.
+        if (!subscription) {
+            likeCountDelta += likeDelta
+            dislikeCountDelta += dislikeDelta
+        }
+        _state.update { state ->
+            val content = state.content as? WatchContent.Ready
+            val updatedState = if (content != null) {
+                val current = content.page.video
+                val updated = if (subscription) current.copy(subscribed = optimisticSubscribed) else current.copy(rating = optimisticRating)
+                state.copy(content = content.copy(page = content.page.copy(video = updated)))
+            } else state
+            if (subscription) updatedState.copy(subscriptionPending = true) else updatedState.copy(pendingRatingAction = pendingAction)
+        }
+        if (!subscription) updateCounts()
+        val job = viewModelScope.launch {
             try {
-                val video = action(ready.page.video)
+                val video = action(baseline)
                 currentCoroutineContext().ensureActive()
                 if (isCurrent()) {
-                    val previous = ready.page.video.rating
-                    likeCountDelta += (if (video.rating == VideoRating.Like) 1L else 0L) - (if (previous == VideoRating.Like) 1L else 0L)
-                    dislikeCountDelta += (if (video.rating == VideoRating.Dislike) 1L else 0L) - (if (previous == VideoRating.Dislike) 1L else 0L)
                     _state.update { state ->
                         val content = state.content as? WatchContent.Ready ?: return@update state
-                        state.copy(content = content.copy(page = content.page.copy(video = content.page.video.copy(
-                            rating = video.rating, subscribed = video.subscribed))))
+                        val current = content.page.video
+                        val confirmed = if (subscription) current.copy(subscribed = video.subscribed) else current.copy(rating = video.rating)
+                        state.copy(content = content.copy(page = content.page.copy(video = confirmed)))
                     }
-                    updateCounts()
+                    if (!subscription) updateCounts()
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: SignInRequiredException) { if (isCurrent()) notices.trySend(AppNotice.SignIn) }
-            catch (error: UnconfirmedActionException) { if (isCurrent()) notices.trySend(report(operation, error, id, message = UNCONFIRMED_SAVE)) }
-            catch (error: Exception) { if (isCurrent()) notices.trySend(report(operation, error, id, message = "Couldn't update this video. Try again.")) }
-            finally { if (isCurrent()) _state.update { it.copy(actionPending = false, pendingVideoAction = null) } }
+            } catch (cancelled: CancellationException) {
+                rollback()
+                throw cancelled
+            }
+            catch (_: SignInRequiredException) { rollback(); if (isCurrent()) notices.trySend(AppNotice.SignIn) }
+            catch (error: UnconfirmedActionException) { rollback(); if (isCurrent()) notices.trySend(report(operation, error, id, message = UNCONFIRMED_SAVE)) }
+            catch (error: Exception) { rollback(); if (isCurrent()) notices.trySend(report(operation, error, id, message = "Couldn't update this video. Try again.")) }
+            finally {
+                if (isCurrent()) _state.update {
+                    if (subscription) it.copy(subscriptionPending = false) else it.copy(pendingRatingAction = null)
+                }
+            }
         }
+        if (subscription) subscriptionWriteJob = job else ratingWriteJob = job
     }
 
     private fun editSearch(open: Boolean, query: String, reopen: Boolean = true) {
@@ -670,6 +779,7 @@ class WatchViewModel(
                             duration = known.duration.ifBlank { item.duration },
                             artwork = known.artwork.ifBlank { item.artwork },
                             avatar = known.avatar?.takeIf { it.isNotBlank() } ?: item.avatar,
+                            live = item.live,
                         )
                     }
                     state.copy(content = loaded.copy(page = loaded.page.copy(
@@ -687,13 +797,14 @@ class WatchViewModel(
 
     /** Optional avatar IO never holds up the page or its continuations. */
     private fun fillMissingAvatars() {
+        if (!optionalReadsEnabled) return
         val directory = avatars ?: return
         avatarJob?.cancel()
         val requestGeneration = generation
         val requestSession = sessionGeneration
         avatarJob = viewModelScope.launch {
             repeat(3) { attempt ->
-                if (attempt > 0) kotlinx.coroutines.delay(if (attempt == 1) 5_100 else 10_100)
+                if (attempt > 0) delay(if (attempt == 1) 5_100 else 10_100)
                 if (requestGeneration != generation || requestSession != sessionGeneration) return@launch
                 val page = (_state.value.content as? WatchContent.Ready)?.page ?: return@launch
                 val ids = buildSet {
@@ -720,6 +831,15 @@ class WatchViewModel(
 
     private fun load(fresh: Boolean = false) {
         if (!loadsEnabled) return
+        if (requestedProvisional?.let { KeywordFilters.blocks(it.title, it.channel) } == true) {
+            generation++
+            loadJob?.cancel()
+            relatedJob?.cancel()
+            avatarJob?.cancel()
+            _state.update { it.copy(content = WatchContent.Failed, filtered = true, provisional = null,
+                overlay = WatchOverlay.None, commentsOpen = false, verification = null) }
+            return
+        }
         val videoId = uiState.value.videoId
         val previous = (uiState.value.content as? WatchContent.Ready)?.page?.video
             ?.takeIf { it.id == videoId }
@@ -730,7 +850,9 @@ class WatchViewModel(
         avatarJob?.cancel()
         consumedCursors.clear()
         val requestGeneration = ++generation
-        _state.update { it.copy(content = WatchContent.Loading, verification = null, relatedLoading = false, relatedFailed = false,
+        _state.update { it.copy(content = WatchContent.Loading, verification = null, filtered = false,
+            provisional = it.provisional?.takeUnless { item -> KeywordFilters.blocks(item.title, item.channel) },
+            relatedLoading = false, relatedFailed = false,
             menuLoading = false, menuFailed = false) }
         loadJob = viewModelScope.launch {
             try {
@@ -739,9 +861,7 @@ class WatchViewModel(
                 _state.update { state ->
                     val known = state.provisional?.takeIf { it.videoId == page.video.id }
                     val video = page.video
-                    // Thin responses must not erase fields the tapped card or a
-                    // previous read already resolved. Viewer state and endpoints
-                    // always come from the new response.
+                    // Thin responses must not erase fields the tapped card or a previous read already resolved. Viewer state and endpoints always come from the new response.
                     val filled = video.copy(
                         title = video.title.ifBlank { previous?.title.orEmpty().ifBlank { known?.title.orEmpty() } },
                         channel = video.channel.ifBlank { previous?.channel.orEmpty().ifBlank { known?.channel.orEmpty() } },
@@ -753,18 +873,25 @@ class WatchViewModel(
                         avatar = video.avatar?.takeIf { it.isNotBlank() }
                             ?: previous?.avatar?.takeIf { it.isNotBlank() } ?: known?.avatar?.takeIf { it.isNotBlank() },
                     )
+                    if (KeywordFilters.blocks(filled.title, filled.channel, filled.handle, filled.description))
+                        throw KeywordFilteredContentException()
                     state.copy(content = WatchContent.Ready(page.copy(video = filled)))
                 }
                 fillMissingAvatars()
                 updateCounts()
+                if (page.related.isEmpty() && page.nextKey != null) loadRelated()
                 (uiState.value.overlay as? WatchOverlay.ItemMenu)?.let { loadMenu(it.videoId) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: com.hhst.youtubelite.data.media.MediaException) {
+            } catch (_: KeywordFilteredContentException) {
+                if (requestGeneration != generation) return@launch
+                _state.update { it.copy(content = WatchContent.Failed, filtered = true, provisional = null,
+                    overlay = WatchOverlay.None, commentsOpen = false, verification = null) }
+            } catch (error: MediaException) {
                 if (requestGeneration != generation) return@launch
                 if (error.failure.isTrafficChallenge()) {
                     _state.update { it.copy(content = WatchContent.Failed,
-                        verification = com.hhst.youtubelite.core.VerificationRequired(error.failure.detail!!)) }
+                        verification = VerificationRequired(error.failure.detail!!)) }
                 } else {
                     _state.update { it.copy(content = WatchContent.Failed) }
                 }
@@ -776,9 +903,7 @@ class WatchViewModel(
     }
 
     /**
-     * The host reports the verification screen finished with RESULT_OK. The read
-     * retries once with the current identity — never automatically on another
-     * failure, so no request loop can form.
+     * The host reports the verification screen finished with RESULT_OK. The read retries once with the current identity — never automatically on another failure, so no request loop can form.
      */
     fun verificationCompleted(challengeUrl: String? = uiState.value.verification?.challengeUrl) {
         if (challengeUrl == null || uiState.value.verification?.challengeUrl != challengeUrl) return

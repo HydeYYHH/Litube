@@ -193,6 +193,8 @@ class ChannelCommunityHostAndroidTest {
         }
         awaitNode("comments-panel")
         composerBack()
+        compose.waitUntil(15_000) { nodeCount("comments-panel") == 0 }
+        compose.onNodeWithTag("post-detail-page").assertIsDisplayed()
         composerBack()
         awaitNode("channel-posts-list")
 

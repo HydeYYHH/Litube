@@ -1,8 +1,8 @@
 package com.hhst.youtubelite.player.surface
 
+import android.graphics.Color as AndroidColor
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -11,8 +11,10 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,12 +32,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import com.hhst.youtubelite.ui.components.AppSlider as Slider
 import androidx.compose.material3.SliderColors
 import androidx.compose.material3.SliderDefaults
-import com.hhst.youtubelite.ui.components.AppSwitch as Switch
 import androidx.compose.material3.Text
-import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,7 +49,6 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import android.graphics.Color as AndroidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -68,9 +66,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.ui.theme.SettingsTokens
-import com.hhst.youtubelite.ui.theme.AppStyle
 import com.hhst.youtubelite.ui.YoutubeThumb
+import com.hhst.youtubelite.ui.components.AppSlider as Slider
+import com.hhst.youtubelite.ui.components.AppSwitch as Switch
+import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
+import com.hhst.youtubelite.ui.theme.AppStyle
+import com.hhst.youtubelite.ui.theme.SettingsTokens
 
 /** Coalescing window for style pushes while the user drags a control. */
 private const val STYLE_PUSH_INTERVAL_MS = 500L
@@ -109,7 +110,7 @@ internal fun ColumnScope.SubtitleStyleEditor(
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             PlayerIconButton(R.drawable.ic_arrow_back, stringResource(R.string.a11y_back), onBack,
                 tint = MaterialTheme.colorScheme.onSurface)
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+            Spacer(Modifier.weight(1f))
             PlayerIconButton(R.drawable.ic_close, stringResource(R.string.close), onDismiss,
                 modifier = Modifier.testTag("subtitle-style-close"), tint = MaterialTheme.colorScheme.onSurface)
         }
@@ -159,7 +160,7 @@ internal fun ColumnScope.SubtitleStyleEditor(
             ) {
                 Text(
                     text = stringResource(R.string.subtitle_style_bold),
-                    fontSize = SettingsTokens.DetailSize.sp,
+                    fontSize = SettingsTokens.DETAIL_SIZE.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
@@ -257,7 +258,7 @@ private fun StyleSlider(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = label,
-                fontSize = SettingsTokens.DetailSize.sp,
+                fontSize = SettingsTokens.DETAIL_SIZE.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
@@ -296,7 +297,7 @@ private fun ColorPicker(
     Column(Modifier.padding(top = 10.dp)) {
         Text(
             text = label,
-            fontSize = SettingsTokens.DetailSize.sp,
+            fontSize = SettingsTokens.DETAIL_SIZE.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         SaturationValueBox(
@@ -410,7 +411,6 @@ private fun HueBar(
     modifier: Modifier = Modifier,
 ) {
     var sizePx by remember { mutableStateOf(IntSize.Zero) }
-    // Keep the callback current while the gesture remains active.
     val latestOnChange = rememberUpdatedState(onChange)
     val rainbow = remember {
         (0..6).map { Color(AndroidColor.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }
@@ -462,7 +462,7 @@ private fun <T> StyleOptionRow(
     Column(Modifier.padding(top = 10.dp)) {
         Text(
             text = label,
-            fontSize = SettingsTokens.DetailSize.sp,
+            fontSize = SettingsTokens.DETAIL_SIZE.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(

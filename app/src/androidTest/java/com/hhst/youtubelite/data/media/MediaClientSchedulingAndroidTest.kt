@@ -1,11 +1,11 @@
 package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.watch.chat.MediaLiveChatGateway
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -14,7 +14,6 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Controlled scheduling fixtures; no public service or account is needed. */
 class MediaClientSchedulingAndroidTest {
     @Test fun anIdempotentReadDoesNotRejoinTheQueueBehindLaterSlowReads() = runBlocking<Unit> {
         val entered = CountDownLatch(3)
@@ -63,8 +62,9 @@ class MediaClientSchedulingAndroidTest {
 
     private fun pollingLeavesWorkersAvailable(replay: Boolean) = runBlocking<Unit> {
         val calls = AtomicInteger()
-        val client = chatClient(calls, waitMs = 60_000)
-        val gateway = MediaLiveChatGateway(client)
+        val account = AccountSession()
+        val client = chatClient(calls, waitMs = 60_000, context = account::snapshot)
+        val gateway = MediaLiveChatGateway(client) { account }
         val firstPage = CompletableDeferred<Unit>()
         val listener = launch {
             if (replay) gateway.replay("first", { 0L }) { firstPage.complete(Unit) }
@@ -96,7 +96,8 @@ class MediaClientSchedulingAndroidTest {
 
     @Test fun cancellingThePollDelayPreventsTheNextRequest() = runBlocking<Unit> {
         val calls = AtomicInteger()
-        val gateway = MediaLiveChatGateway(chatClient(calls, waitMs = 100))
+        val account = AccountSession()
+        val gateway = MediaLiveChatGateway(chatClient(calls, waitMs = 100, context = account::snapshot)) { account }
         val firstPage = CompletableDeferred<Unit>()
         val listener = launch { gateway.listen("first") { firstPage.complete(Unit) } }
         try {
@@ -109,27 +110,28 @@ class MediaClientSchedulingAndroidTest {
 
     @Test fun aSessionChangeBetweenPollsPreventsTheNextRequest() = runBlocking<Unit> {
         val calls = AtomicInteger()
-        val generation = AtomicLong(1)
-        val gateway = MediaLiveChatGateway(chatClient(calls, waitMs = 100) { generation.get() })
+        val account = AccountSession(RequestContext(generation = 1))
+        val gateway = MediaLiveChatGateway(chatClient(calls, waitMs = 100, context = account::snapshot)) { account }
         val firstPage = CompletableDeferred<Unit>()
         val listener = async {
             runCatching { gateway.listen("first") { firstPage.complete(Unit) } }
         }
         try {
             withTimeout(5_000) { firstPage.await() }
-            generation.set(2)
-            assertTrue(withTimeout(5_000) { listener.await() }.exceptionOrNull() is CancellationException)
+            account.invalidate()
+            val failure = withTimeout(5_000) { listener.await() }.exceptionOrNull() as? MediaException
+            assertEquals("session_changed", failure?.failure?.code)
             assertEquals(1, calls.get())
         } finally { listener.cancelAndJoin() }
     }
 
-    private fun chatClient(calls: AtomicInteger, waitMs: Long, generation: () -> Long = { 1 }): MediaClient {
+    private fun chatClient(calls: AtomicInteger, waitMs: Long, context: () -> RequestContext = { RequestContext() }): MediaClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             calls.incrementAndGet()
             val body = """{"continuationContents":{"liveChatContinuation":{"continuations":[{"timedContinuationData":{"continuation":"next","timeoutMs":$waitMs}}]}}}"""
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                 .body(body.toResponseBody()).build()
         }.build()
-        return MediaClient(http) { RequestContext(generation = generation()) }
+        return MediaClient(http, context)
     }
 }

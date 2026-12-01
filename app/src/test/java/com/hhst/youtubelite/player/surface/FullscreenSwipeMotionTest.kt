@@ -31,6 +31,20 @@ class FullscreenSwipeMotionTest {
         assertTrue(FullscreenSwipeMotion.progress(700f, 240f, 1f) > FullscreenSwipeMotion.progress(600f, 240f, 1f))
     }
 
+    @Test fun containerFeedbackResistsBothDirectionsWithoutRaisingTheCommitDistance() {
+        for (density in listOf(1f, 2.75f, 4f)) {
+            val travel = 240f * density
+            for (finger in listOf(60f, 120f, 240f)) {
+                val offset = FullscreenSwipeMotion.progress(finger * density, travel, density) * travel
+                assertTrue("The container must give visible feedback", offset > 0f)
+                assertTrue("Live expansion and contraction follow less than a quarter of finger travel",
+                    offset < finger * density * .25f)
+            }
+            assertTrue("The original intentional player swipe still commits despite smaller visual feedback",
+                FullscreenSwipeMotion.commitsEntry(60f * density, 0f, 180f * density, density))
+        }
+    }
+
     @Test fun releaseMatchesFingerVelocityAndEndsAtRestWithoutOvershoot() {
         val speed = FullscreenSwipeMotion.progressVelocity(120f, 600f, 240f, 1f)
         assertTrue(speed > 0f)
@@ -55,10 +69,10 @@ class FullscreenSwipeMotionTest {
             val height = 180f * density
             assertEquals(0f, FullscreenSwipeMotion.pictureZoom(-10f * density, height, density), 0f)
             val zoom = FullscreenSwipeMotion.pictureZoom(60f * density, height, density)
-            assertTrue("A short entry swipe visibly magnifies the picture", zoom > .1f)
+            assertTrue("A short entry swipe shows the requested stronger magnification", zoom > .10f && zoom < .13f)
             assertEquals(FullscreenSwipeMotion.pictureZoom(60f, 180f, 1f), zoom, .00001f)
             val offset = FullscreenSwipeMotion.pictureTranslation(120f * density, density)
-            assertTrue("An intentional downward swipe meets visible resistance", offset > 30f * density && offset < 60f * density)
+            assertTrue("An intentional downward swipe shows the requested stronger drop", offset > 30f * density && offset < 38f * density)
             assertEquals(0f, FullscreenSwipeMotion.pictureTranslation(-10f * density, density), 0f)
             assertTrue(FullscreenSwipeMotion.pictureTranslation(60f * density, density) < offset)
             assertTrue(FullscreenSwipeMotion.pictureTranslationVelocity(120f * density, 600f * density, density) > 0f)
@@ -95,8 +109,8 @@ class FullscreenSwipeMotionTest {
         assertTrue(reverse < 0f)
         assertTrue(FullscreenSwipeMotion.settleProgress(.02f, reverse) < 0f)
         assertTrue(FullscreenSwipeMotion.settleDuration(.05f) < FullscreenSwipeMotion.settleDuration(.8f))
-        assertEquals(120, FullscreenSwipeMotion.settleDuration(0f))
-        assertEquals(240, FullscreenSwipeMotion.settleDuration(10f))
+        assertEquals(140, FullscreenSwipeMotion.settleDuration(0f))
+        assertEquals(280, FullscreenSwipeMotion.settleDuration(10f))
         assertEquals(0f, FullscreenSwipeMotion.progressVelocity(0f, 10_000f, 240f, 1f), 0f)
     }
 }

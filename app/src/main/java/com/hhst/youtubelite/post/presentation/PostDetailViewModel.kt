@@ -3,6 +3,7 @@ package com.hhst.youtubelite.post.presentation
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.content.KeywordFilteredContentException
 import com.hhst.youtubelite.core.AppNotice
 import com.hhst.youtubelite.diagnostics.writeFailureNotice
 import com.hhst.youtubelite.post.data.PostScenario
@@ -171,6 +172,10 @@ class PostDetailViewModel(
                 currentCoroutineContext().ensureActive()
                 if (epoch == actionGeneration) _state.update { it.copy(content = PostDetailContent.Ready(post), identity = post.identity) }
             } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: KeywordFilteredContentException) {
+                if (epoch == actionGeneration) _state.update { it.copy(content = PostDetailContent.Failed, filtered = true,
+                    overlay = PostDetailOverlay.None, commentsOpen = false, selectedImage = 0) }
+            }
             catch (_: PostAuthorizationRequiredException) { if (epoch == actionGeneration) authorizations.send(Unit) }
             catch (_: SignInRequiredException) {
                 if (epoch == actionGeneration) notices.send(AppNotice.SignIn)
@@ -187,7 +192,7 @@ class PostDetailViewModel(
         val requestGeneration = ++generation
         val retained = preserveContent && _state.value.post != null
         refreshFailed = false
-        _state.update { it.copy(content = if (retained) it.content else PostDetailContent.Loading, refreshing = retained) }
+        _state.update { it.copy(content = if (retained) it.content else PostDetailContent.Loading, filtered = false, refreshing = retained) }
         loadJob = viewModelScope.launch {
             try {
                 val post = repository.post(_state.value.identity)
@@ -200,6 +205,9 @@ class PostDetailViewModel(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: KeywordFilteredContentException) {
+                if (requestGeneration == generation) _state.update { it.copy(content = PostDetailContent.Failed, filtered = true,
+                    overlay = PostDetailOverlay.None, commentsOpen = false, selectedImage = 0) }
             } catch (error: Exception) {
                 if (requestGeneration == generation) {
                     refreshFailed = retained

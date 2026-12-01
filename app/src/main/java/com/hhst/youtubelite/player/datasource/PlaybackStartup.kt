@@ -1,39 +1,39 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
-import android.net.Uri
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParserFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
-import androidx.media3.exoplayer.RendererCapabilities
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.chunk.MediaChunkIterator
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.TrackSelector
-import androidx.media3.exoplayer.source.chunk.MediaChunkIterator
-import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.exoplayer.upstream.ParsingLoadable
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import java.io.InputStream
 
 /**
- * First-chunk policy shared by HLS variant order and track selection. Both must name the same
- * variant: Media3 loads the first listed variant's playlist before selecting tracks, so a
- * different initial pick costs one more serial playlist read.
+ * First-chunk policy shared by HLS variant order and track selection. Both must name the same variant: Media3 loads the first listed variant's playlist before selecting tracks, so a different initial pick costs one more serial playlist read.
  */
 internal object PlaybackStartup {
     private const val FRACTION = AdaptiveTrackSelection.DEFAULT_BANDWIDTH_FRACTION
@@ -67,9 +67,7 @@ internal object PlaybackStartup {
             override fun addEventListener(handler: Handler, listener: BandwidthMeter.EventListener) = Unit
             override fun removeEventListener(listener: BandwidthMeter.EventListener) = Unit
         }
-        // Standalone selection with explicit parameters: the context-free selector
-        // constructor is the supported path; a null context is never dereferenced
-        // unless parameters fall back to context-derived defaults.
+        // Standalone selection with explicit parameters: the context-free selector constructor is the supported path; a null context is never dereferenced unless parameters fall back to context-derived defaults.
         @Suppress("DEPRECATION")
         val selector = DefaultTrackSelector(parameters, AdaptiveTrackSelection.Factory())
         selector.init(TrackSelector.InvalidationListener { }, meter)
@@ -86,8 +84,7 @@ internal object PlaybackStartup {
     }
 
     /**
-     * Fallback without a decoder-capability selector: highest bitrate the estimate affords,
-     * else cheapest, within the most common video MIME type. Production HLS uses [selectFormat].
+     * Fallback without a decoder-capability selector: highest bitrate the estimate affords, else cheapest, within the most common video MIME type. Production HLS uses [selectFormat].
      */
     fun startFormat(formats: List<Format>, estimate: Long): Format? {
         val video = formats.filter { it.bitrate > 0 && it.height > 0 }

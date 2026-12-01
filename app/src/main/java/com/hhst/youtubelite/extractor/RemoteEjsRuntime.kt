@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.extractor
 
-import com.google.common.util.concurrent.SettableFuture
 import android.app.Application
 import android.app.Service
 import android.content.ComponentName
@@ -10,29 +9,31 @@ import android.content.ServiceConnection
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
 import android.webkit.WebView
 import androidx.webkit.ProcessGlobalConfig
 import androidx.webkit.WebViewFeature
-import kotlinx.serialization.json.JsonObject
+import com.google.common.util.concurrent.SettableFuture
+import com.hhst.youtubelite.core.WebViewTimerOccupancy
+import com.hhst.youtubelite.core.WebViewTimerOwner
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.diagnostics.DiagnosticJson
 import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
-import com.hhst.youtubelite.core.WebViewTimerOccupancy
-import com.hhst.youtubelite.core.WebViewTimerOwner
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.serialization.json.JsonObject
 
 /** The fallback owns a separate browser process/data directory; terminating it cannot kill the account WebView. */
 internal object EjsRuntimeProcess {
@@ -67,7 +68,7 @@ internal class RemoteEjsRuntime(private val app: Context, private val userAgent:
     @Volatile private var servicePid = 0
     @Volatile private var closed = false
     private var actualVersion = "webview-process"
-    private val diagnosticPeer = "youtube_ejs-" + java.util.UUID.randomUUID().toString().take(8)
+    private val diagnosticPeer = "youtube_ejs-" + UUID.randomUUID().toString().take(8)
     override val version: String get() = actualVersion
     private val replies = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(message: Message) {
@@ -89,8 +90,7 @@ internal class RemoteEjsRuntime(private val app: Context, private val userAgent:
         remote?.let { return it }
         val startup = context.withTimeLimit(5_000)
         try {
-            // Android can briefly retain the old ServiceRecord after a deliberate
-            // termination; retry only that race with the same deadline.
+            // Android can briefly retain the old ServiceRecord after a deliberate termination; retry only that race with the same deadline.
             repeat(3) { attempt ->
                 val connected = SettableFuture.create<Messenger>()
                 val candidate = object : ServiceConnection {
@@ -177,8 +177,7 @@ internal class RemoteEjsRuntime(private val app: Context, private val userAgent:
         connection?.let { runCatching { app.unbindService(it) } }
         connection = null
         remote = null
-        // Remove AUTO_CREATE before termination; otherwise a concurrent binding can
-        // attach to the dying service record or trigger an unwanted restart.
+        // Remove AUTO_CREATE before termination; otherwise a concurrent binding can attach to the dying service record or trigger an unwanted restart.
         val pid = servicePid
         servicePid = 0
         if (pid > 0 && pid != Process.myPid()) {

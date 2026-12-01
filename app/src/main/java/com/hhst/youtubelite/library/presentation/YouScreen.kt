@@ -1,58 +1,69 @@
 package com.hhst.youtubelite.library.presentation
 
-import com.hhst.youtubelite.ui.design.CollapsingAppBar
-import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.VerificationRequired
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.home.presentation.LoadingSpinner
 import com.hhst.youtubelite.home.presentation.PillButton
 import com.hhst.youtubelite.library.domain.*
 import com.hhst.youtubelite.ui.components.MainNavigationBar
 import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.design.*
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
+import com.hhst.youtubelite.ui.design.CollapsingAppBar
+import com.hhst.youtubelite.ui.design.LitubeBrand
+import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
 
 @Composable
-fun YouScreen(state: LibraryUiState, onAction: (LibraryAction) -> Unit, modifier: Modifier = Modifier) {
+fun YouScreen(state: LibraryUiState, onAction: (LibraryAction) -> Unit, modifier: Modifier = Modifier,
+    notificationCount: Long? = null, onNotifications: (() -> Unit)? = null) {
     val appBar = rememberAppBarCollapseState(enabled = state.overlay == LibraryOverlay.None && state.content is LibraryContent.Ready)
-    BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("you-screen").nestedScroll(appBar.connection)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("you-screen")
+        .mainTabSwipe(MainTab.You, state.signedIn, enabled = state.overlay == LibraryOverlay.None) {
+            onAction(LibraryAction.Destination(it))
+        }.nestedScroll(appBar.connection)) {
         val width = maxWidth.value
         val listState = rememberLibraryListState()
         Column(Modifier.fillMaxSize().then(if (state.overlay != LibraryOverlay.None) Modifier.clearAndSetSemantics {} else Modifier)) {
             CollapsingAppBar(appBar) {
-                YouTopBar(state.signedIn, onAction)
+                YouTopBar(state.signedIn, onAction, notificationCount, onNotifications)
 
             }
-            RefreshableContent(value = state, refreshing = state.content == LibraryContent.Loading,
+            RefreshableContent(value = state, refreshing = state.refreshing,
                     onRefresh = { onAction(LibraryAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    enabled = state.overlay == LibraryOverlay.None && state.content !is LibraryContent.SignedOut, contentKey = state.signedIn, tag = "you-refresh",
-                    canPull = { !listState.canScrollBackward }) { state ->
+                    enabled = state.overlay == LibraryOverlay.None && state.content !is LibraryContent.SignedOut && state.content != LibraryContent.Loading,
+                    contentKey = state.signedIn, tag = "you-refresh", retainContentInState = true, canPull = { !listState.canScrollBackward }) { state ->
                 when (val content = state.content) {
-                    LibraryContent.Loading -> LibrarySkeleton("you-skeleton")
+                    LibraryContent.Loading -> YouSkeleton("you-skeleton")
                     LibraryContent.Failed -> if (state.verification != null) VerificationCard(
                         state.verification,
                         onVerify = { onAction(LibraryAction.OpenVerification(state.verification!!.challengeUrl)) },
@@ -65,6 +76,7 @@ fun YouScreen(state: LibraryUiState, onAction: (LibraryAction) -> Unit, modifier
                     is LibraryContent.Ready -> LibraryList(listState, content, width, state.signedIn,
                         state.historyRetrying, state.playlistsRetrying, onAction)
                 }
+                LibraryRefreshFailure(state.refreshFailed, state.verification, onAction)
             }
             MainNavigationBar("main", state.signedIn, accountAvatar(state)) { tab ->
                 onAction(LibraryAction.Destination(tab))
@@ -72,7 +84,10 @@ fun YouScreen(state: LibraryUiState, onAction: (LibraryAction) -> Unit, modifier
         }
         state.undo?.let { removed ->
             HistoryUndoBanner(removed,
-                Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = DesignTokens.BottomBarHeight + 12.dp),
                 onUndo = { onAction(LibraryAction.UndoHistoryRemove) },
                 onDismiss = { onAction(LibraryAction.DismissUndo) })
         }
@@ -84,17 +99,29 @@ private fun accountAvatar(state: LibraryUiState): String? =
 
 @Composable
 private fun rememberLibraryListState(): LazyListState {
-    val state = androidx.compose.runtime.saveable.rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val state = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     return state
 }
 
 @Composable
-private fun YouTopBar(signedIn: Boolean, onAction: (LibraryAction) -> Unit) {
+private fun YouTopBar(signedIn: Boolean, onAction: (LibraryAction) -> Unit, notificationCount: Long?, onNotifications: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth().heightIn(min = DesignTokens.TopBarHeight).testTag("you-topbar"), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(117.dp).height(DesignTokens.TopBarHeight), contentAlignment = Alignment.CenterStart) {
-            com.hhst.youtubelite.ui.design.LitubeBrand(Modifier.padding(start = 12.dp))
+            LitubeBrand(Modifier.padding(start = 12.dp))
         }
         Spacer(Modifier.weight(1f))
+        if (onNotifications != null) Box {
+            val title = stringResource(R.string.settings_notifications)
+            AppIconButton(AppIcon.Bell, if (notificationCount != null && notificationCount > 0) "$title: $notificationCount" else title,
+                modifier = Modifier.testTag("you-notifications"),
+                onClick = onNotifications)
+            if (notificationCount != null && notificationCount > 0) Box(
+                Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 2.dp).background(DesignTokens.Red, CircleShape)
+                    .padding(horizontal = 4.dp).testTag("you-notifications-count"), contentAlignment = Alignment.Center) {
+                AppText(if (notificationCount > 99) "99+" else notificationCount.toString(), size = 10, line = 14,
+                    color = Color.White)
+            }
+        }
         AppIconButton(AppIcon.Search, stringResource(R.string.a11y_search_youtube)) { onAction(LibraryAction.OpenSearch) }
         if (!signedIn) AppIconButton(AppIcon.More, stringResource(R.string.a11y_more)) { onAction(LibraryAction.OpenAccountMenu) }
     }
@@ -115,29 +142,27 @@ private fun LibraryList(listState: LazyListState, content: LibraryContent.Ready,
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    AppText(page.account.name, size = 16, line = 22, weight = FontWeight.Medium)
-                    AppText(page.account.handle, size = 14, line = 20, color = DesignTokens.Secondary)
+                    AppText(page.account.nameLabel(), size = 16, line = 22, weight = FontWeight.Medium)
+                    AppText(page.account.handleLabel(), size = 14, line = 20, color = DesignTokens.Secondary)
                 }
             }
         }
         item(key = "rows") {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                LibraryRowItem(LibraryRow.History, AppIcon.Clock) { onAction(LibraryAction.OpenHistory) }
+                LibraryRowItem(LibraryRow.History, AppIcon.History) { onAction(LibraryAction.OpenHistory) }
                 LibraryRowItem(LibraryRow.Playlists, AppIcon.Playlist) { onAction(LibraryAction.OpenPlaylists) }
-                LibraryRowItem(LibraryRow.WatchLater, AppIcon.Bookmark) { onAction(LibraryAction.OpenWatchLater) }
+                LibraryRowItem(LibraryRow.WatchLater, AppIcon.Clock) { onAction(LibraryAction.OpenWatchLater) }
                 if (signedIn) LibraryRowItem(LibraryRow.LikedVideos, AppIcon.Like) { onAction(LibraryAction.OpenLiked) }
                 LibraryRowItem(LibraryRow.Queue, AppIcon.Queue) { onAction(LibraryAction.OpenQueue) }
                 LibraryRowItem(LibraryRow.Downloads, AppIcon.Download) { onAction(LibraryAction.OpenDownloads) }
             }
         }
-        when {
-            page.historyFailed -> item(key = "history-failed") {
-                ShelfRetry(stringResource(R.string.ui_couldn_t_load_history), historyRetrying) { onAction(LibraryAction.RetryHistoryShelf) }
-            }
-            page.history.isNotEmpty() -> {
-                item(key = "history-header") { ShelfHeader(stringResource(R.string.download_history)) { onAction(LibraryAction.OpenHistory) } }
-                item(key = "history-shelf") { HistoryShelf(page.history) { onAction(LibraryAction.OpenVideo(it)) } }
-            }
+        if (page.history.isNotEmpty()) {
+            item(key = "history-header") { ShelfHeader(stringResource(R.string.download_history)) { onAction(LibraryAction.OpenHistory) } }
+            item(key = "history-shelf") { HistoryShelf(page.history) { onAction(LibraryAction.OpenVideo(it)) } }
+        }
+        if (page.historyFailed) item(key = "history-failed") {
+            ShelfRetry(stringResource(R.string.ui_couldn_t_load_history), historyRetrying) { onAction(LibraryAction.RetryHistoryShelf) }
         }
         when {
             page.playlistsFailed -> item(key = "playlists-failed") {
@@ -156,15 +181,30 @@ private fun LibraryList(listState: LazyListState, content: LibraryContent.Ready,
 private fun ShelfRetry(message: String, loading: Boolean, onRetry: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         AppText(message, Modifier.weight(1f), size = 14, line = 20, color = DesignTokens.Secondary)
-        if (loading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         else PillButton(stringResource(R.string.retry), onRetry)
     }
 }
 
+@Composable
+private fun BoxScope.LibraryRefreshFailure(failed: Boolean, verification: VerificationRequired?, onAction: (LibraryAction) -> Unit) {
+    if (!failed) return
+    val modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
+    if (verification != null) {
+        VerificationBanner(verification,
+            onVerify = { onAction(LibraryAction.OpenVerification(verification.challengeUrl)) },
+            onDismiss = { onAction(LibraryAction.DismissVerification) }, modifier = modifier)
+    } else {
+        Surface(modifier, shape = RoundedCornerShape(8.dp), color = DesignTokens.Background) {
+            ShelfRetry(stringResource(R.string.ui_something_went_wrong_please_try_again), loading = false) {
+                onAction(LibraryAction.Retry)
+            }
+        }
+    }
+}
+
 /**
- * Transient prompt after a device-history removal: undo restores that one
- * entry, dismiss drops the record. Anchor-based restore happens in the store,
- * so entries the user changed after the delete are never overwritten.
+ * Transient prompt after a device-history removal: undo restores that one entry, dismiss drops the record. Anchor-based restore happens in the store, so entries the user changed after the delete are never overwritten.
  */
 @Composable
 fun HistoryUndoBanner(removed: RemovedHistoryEntry, modifier: Modifier = Modifier,
@@ -195,7 +235,7 @@ private fun ShelfHeader(label: String, onSeeAll: () -> Unit) {
 @Composable
 fun HistoryScreen(state: HistoryUiState, onAction: (LibraryAction) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val appBar = rememberAppBarCollapseState(enabled = state.overlay == LibraryOverlay.None && state.content is HistoryContent.Ready)
-    val listState = androidx.compose.runtime.saveable.rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("history-screen").nestedScroll(appBar.connection)) {
         val width = maxWidth.value
         Column(Modifier.fillMaxSize()) {
@@ -206,12 +246,12 @@ fun HistoryScreen(state: HistoryUiState, onAction: (LibraryAction) -> Unit, onBa
         }))
 
             }
-            RefreshableContent(value = state, refreshing = state.content == HistoryContent.Loading,
+            RefreshableContent(value = state, refreshing = state.refreshing,
                     onRefresh = { onAction(LibraryAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    enabled = state.overlay == LibraryOverlay.None && state.content !is HistoryContent.SignedOut, contentKey = Unit, tag = "history-refresh",
-                    canPull = { !listState.canScrollBackward }) { state ->
+                    enabled = state.overlay == LibraryOverlay.None && state.content !is HistoryContent.SignedOut && state.content != HistoryContent.Loading,
+                    contentKey = Unit, tag = "history-refresh", retainContentInState = true, canPull = { !listState.canScrollBackward }) { state ->
             when (val content = state.content) {
-                HistoryContent.Loading -> LibrarySkeleton("history-skeleton")
+                HistoryContent.Loading -> HistorySkeleton("history-skeleton")
                 HistoryContent.Failed -> if (state.verification != null) VerificationCard(
                     state.verification,
                     onVerify = { onAction(LibraryAction.OpenVerification(state.verification!!.challengeUrl)) },
@@ -229,16 +269,15 @@ fun HistoryScreen(state: HistoryUiState, onAction: (LibraryAction) -> Unit, onBa
                     val nearEnd by remember(content) { derivedStateOf {
                         (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= entryCount - 2
                     } }
-                    androidx.compose.runtime.LaunchedEffect(nearEnd, content.page.nextKey, state.append) {
+                    LaunchedEffect(nearEnd, content.page.nextKey, state.append, state.refreshing) {
                         if (nearEnd && content.page.nextKey != null &&
-                            state.append == com.hhst.youtubelite.home.domain.AppendState.Idle) {
+                            state.append == AppendState.Idle && !state.refreshing) {
                             onAction(LibraryAction.LoadHistoryNext)
                         }
                     }
                     LazyColumn(Modifier.fillMaxSize().testTag("history-list"), state = listState,
                         contentPadding = PaddingValues(top = if (wide) 16.dp else 8.dp, bottom = 24.dp)) {
-                        // The top bar already reads "History"; the body adds only the
-                        // section groups, not a second large title.
+                        // The top bar already reads "History"; the body adds only the section groups, not a second large title.
                         grouped.forEach { (section, entries) ->
                             if (section.isNotBlank() && !section.trim().equals("History", ignoreCase = true) && section.trim() !in setOf("历史记录", "历史", "觀看記錄", "观看记录")) item(key = "section-$section") {
                                 AppText(section, Modifier.padding(start = 12.dp, end = 12.dp,
@@ -257,11 +296,15 @@ fun HistoryScreen(state: HistoryUiState, onAction: (LibraryAction) -> Unit, onBa
                     }
                 }
             }
+            LibraryRefreshFailure(state.refreshFailed, state.verification, onAction)
         }
         }
         state.undo?.let { removed ->
             HistoryUndoBanner(removed,
-                Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 onUndo = { onAction(LibraryAction.UndoHistoryRemove) },
                 onDismiss = { onAction(LibraryAction.DismissUndo) })
         }
@@ -272,18 +315,18 @@ fun HistoryScreen(state: HistoryUiState, onAction: (LibraryAction) -> Unit, onBa
 fun CollectionScreen(state: CollectionUiState,
                      onAction: (LibraryAction) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val appBar = rememberAppBarCollapseState(enabled = state.overlay == LibraryOverlay.None && state.content is CollectionContent.Ready)
-    val listState = androidx.compose.runtime.saveable.rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     Column(modifier.fillMaxSize().background(DesignTokens.Background).testTag("playlists-screen").nestedScroll(appBar.connection)) {
         CollapsingAppBar(appBar) {
             LibrarySubPageBar(stringResource(R.string.ui_playlists), onBack, onAction)
 
             }
-            RefreshableContent(value = state, refreshing = state.content == CollectionContent.Loading,
+            RefreshableContent(value = state, refreshing = state.refreshing,
                     onRefresh = { onAction(LibraryAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    enabled = state.overlay == LibraryOverlay.None && state.content !is CollectionContent.SignedOut, contentKey = Unit, tag = "playlists-refresh",
-                    canPull = { !listState.canScrollBackward }) { state ->
+                    enabled = state.overlay == LibraryOverlay.None && state.content !is CollectionContent.SignedOut && state.content != CollectionContent.Loading,
+                    contentKey = Unit, tag = "playlists-refresh", retainContentInState = true, canPull = { !listState.canScrollBackward }) { state ->
             when (val content = state.content) {
-                CollectionContent.Loading -> LibrarySkeleton("playlists-skeleton")
+                CollectionContent.Loading -> PlaylistsCollectionSkeleton("playlists-skeleton")
                 CollectionContent.Failed -> if (state.verification != null) VerificationCard(
                     state.verification,
                     onVerify = { onAction(LibraryAction.OpenVerification(state.verification!!.challengeUrl)) },
@@ -298,9 +341,9 @@ fun CollectionScreen(state: CollectionUiState,
                     val nearEnd by remember(content) { derivedStateOf {
                         (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= content.playlists.size - 2
                     } }
-                    androidx.compose.runtime.LaunchedEffect(nearEnd, content.nextKey, state.append) {
+                    LaunchedEffect(nearEnd, content.nextKey, state.append, state.refreshing) {
                         if (nearEnd && content.nextKey != null &&
-                            state.append == com.hhst.youtubelite.home.domain.AppendState.Idle) {
+                            state.append == AppendState.Idle && !state.refreshing) {
                             onAction(LibraryAction.LoadCollectionNext)
                         }
                     }
@@ -317,13 +360,13 @@ fun CollectionScreen(state: CollectionUiState,
                                         .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                                         AppIcon(AppIcon.Playlist, Modifier.size(12.dp), color = Color.White)
                                         Spacer(Modifier.width(4.dp))
-                                        AppText(playlist.videoCount?.toString() ?: playlist.countLabel.orEmpty(), size = 12, line = 18, color = Color.White, maxLines = 1)
+                                        AppText(playlist.videoCount?.let { contentNumber(it.toLong()) } ?: playlist.countLabel().orEmpty(), size = 12, line = 18, color = Color.White, maxLines = 1)
                                     }
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    AppText(playlist.title, size = 16, line = 22, weight = FontWeight.Medium, maxLines = 2)
-                                    AppText(listOfNotNull(playlist.owner.takeIf(String::isNotBlank), playlist.countLabel).joinToString(" · "), Modifier.padding(top = 2.dp),
+                                    AppText(playlist.titleLabel(), size = 16, line = 22, weight = FontWeight.Medium, maxLines = 2)
+                                    AppText(listOfNotNull(playlist.ownerLabel().takeIf(String::isNotBlank), playlist.countLabel()).joinToString(" · "), Modifier.padding(top = 2.dp),
                                         size = 12, line = 18, color = DesignTokens.Secondary, maxLines = 1)
                                 }
                             }
@@ -333,26 +376,27 @@ fun CollectionScreen(state: CollectionUiState,
                     }
                 }
             }
+            LibraryRefreshFailure(state.refreshFailed, state.verification, onAction)
         }
     }
 }
 
 @Composable
-internal fun LibraryAppendRow(append: com.hhst.youtubelite.home.domain.AppendState, onRetry: () -> Unit) {
+internal fun LibraryAppendRow(append: AppendState, onRetry: () -> Unit) {
     when (append) {
-        com.hhst.youtubelite.home.domain.AppendState.Loading -> Row(
+        AppendState.Loading -> Row(
             Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("library-append-loading"),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            com.hhst.youtubelite.home.presentation.LoadingSpinner()
+            LoadingSpinner()
         }
-        com.hhst.youtubelite.home.domain.AppendState.Failed -> Row(
+        AppendState.Failed -> Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag("library-append-failed"),
             verticalAlignment = Alignment.CenterVertically) {
             AppText(stringResource(R.string.ui_couldn_t_load_more_entries), Modifier.weight(1f), size = 14, line = 20, color = DesignTokens.Secondary)
             AppText(stringResource(R.string.retry), Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onRetry)
                 .padding(horizontal = 12.dp, vertical = 6.dp), size = 14, line = 20, weight = FontWeight.Medium)
         }
-        com.hhst.youtubelite.home.domain.AppendState.Idle -> Spacer(Modifier.height(1.dp))
+        AppendState.Idle -> Spacer(Modifier.height(1.dp))
     }
 }
 

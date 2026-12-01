@@ -1,16 +1,10 @@
 package com.hhst.youtubelite.channel.presentation
-import androidx.compose.ui.res.pluralStringResource
-import com.hhst.youtubelite.ui.design.labelResource
-import com.hhst.youtubelite.ui.design.CollapsingAppBar
-import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ScrollState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,73 +17,88 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.semantics.selected
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.channel.domain.ChannelDestination
 import com.hhst.youtubelite.channel.domain.ChannelAction
 import com.hhst.youtubelite.channel.domain.ChannelContent
+import com.hhst.youtubelite.channel.domain.ChannelDestination
+import com.hhst.youtubelite.channel.domain.ChannelHomeShelf
 import com.hhst.youtubelite.channel.domain.ChannelLayout
+import com.hhst.youtubelite.channel.domain.ChannelOverlay
 import com.hhst.youtubelite.channel.domain.ChannelPage
+import com.hhst.youtubelite.channel.domain.ChannelPlaylistSort
 import com.hhst.youtubelite.channel.domain.ChannelProfile
+import com.hhst.youtubelite.channel.domain.ChannelSection
 import com.hhst.youtubelite.channel.domain.ChannelTab
 import com.hhst.youtubelite.channel.domain.ChannelUiState
 import com.hhst.youtubelite.channel.domain.ChannelVideo
-import com.hhst.youtubelite.channel.domain.ChannelOverlay
-import com.hhst.youtubelite.channel.domain.ChannelPlaylistSort
-import com.hhst.youtubelite.channel.domain.ChannelSection
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import com.hhst.youtubelite.ui.design.*
-import com.hhst.youtubelite.ui.design.appDescription
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
 import com.hhst.youtubelite.dearrow.VideoArtwork
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import com.hhst.youtubelite.playlist.presentation.ChannelPlaylistRow
+import com.hhst.youtubelite.playlist.presentation.PlaylistShareSheet
+import com.hhst.youtubelite.post.presentation.PostCardInteractions
+import com.hhst.youtubelite.ui.design.*
+import com.hhst.youtubelite.ui.design.ActionProgress
+import com.hhst.youtubelite.ui.design.Artwork
+import com.hhst.youtubelite.ui.design.CollapsingAppBar
+import com.hhst.youtubelite.ui.design.appDescription
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
+import com.hhst.youtubelite.ui.design.rememberSubscriptionAction
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import com.hhst.youtubelite.ui.components.MainNavigationBar
+import com.hhst.youtubelite.ui.components.SwipeTabs
 
 private val SubscribeForeground = Color(0xFFF1F1F1)
 
@@ -101,7 +110,7 @@ fun ChannelScreen(
     onAction: (ChannelAction) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    postInteractions: com.hhst.youtubelite.post.presentation.PostCardInteractions? = null,
+    postInteractions: PostCardInteractions? = null,
 ) {
     val appBar = rememberAppBarCollapseState(state.channelId, enabled = state.overlay == ChannelOverlay.None && state.content is ChannelContent.Ready)
     AppTheme {
@@ -121,7 +130,6 @@ fun ChannelScreen(
             val liveState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
             val postsState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
             val postState = rememberSaveableStateHolder()
-            // Every tab has its own list, but the tab strip is one continuous control.
             val tabBarState = rememberChannelTabBarState()
             fun listFor(tab: ChannelTab) = when (tab) {
                 ChannelTab.Search -> searchState
@@ -133,13 +141,11 @@ fun ChannelScreen(
                 else -> videosState
             }
             var previousTab by rememberSaveable { mutableStateOf(state.selectedTab) }
-            // A tab keeps its exact index/offset once visited; only a FIRST visit
-            // inherits the outgoing tab's header collapse. The channel is fixed
-            // per activity instance, so these sets never leak across channels.
+            // A tab keeps its index/offset once visited; only a first visit inherits the outgoing tab's header collapse. Channel is fixed per activity, so these sets never leak.
             val visitedTabs = rememberSaveable(
-                saver = androidx.compose.runtime.saveable.listSaver<MutableList<ChannelTab>, ChannelTab>(
+                saver = listSaver<MutableList<ChannelTab>, ChannelTab>(
                     save = { it.toList() }, restore = { it.toMutableList() }),
-            ) { androidx.compose.runtime.mutableStateListOf<ChannelTab>() }
+            ) { mutableStateListOf<ChannelTab>() }
             LaunchedEffect(state.selectedTab, state.content is ChannelContent.Ready) {
                 if (state.content !is ChannelContent.Ready || state.selectedTab == previousTab) return@LaunchedEffect
                 val source = listFor(previousTab)
@@ -160,71 +166,92 @@ fun ChannelScreen(
                     ChannelTopBar(state, onBack, onAction)
 
                 }
-                val sectionLoading = when (state.selectedTab) {
-                    ChannelTab.Videos -> state.videosTab is ChannelSection.Loading
-                    ChannelTab.Playlists -> state.playlists is ChannelSection.Loading
-                    ChannelTab.Shorts -> state.shorts is ChannelSection.Loading
-                    ChannelTab.Live -> state.live is ChannelSection.Loading
-                    ChannelTab.Posts -> state.posts is ChannelSection.Loading
-                    ChannelTab.Search -> state.searchResults is ChannelSection.Loading
-                    else -> false
-                }
                 CompositionLocalProvider(LocalChannelTabBarState provides tabBarState) {
-                    RefreshableContent(value = state,
-                        refreshing = state.content == ChannelContent.Loading || state.content is ChannelContent.Ready && sectionLoading,
-                        onRefresh = {
-                            onAction(when {
-                                state.content !is ChannelContent.Ready -> ChannelAction.Retry
-                                state.selectedTab == ChannelTab.Home -> ChannelAction.Retry
-                                state.selectedTab == ChannelTab.Search -> if (state.searchResults != null && state.submittedQuery.isNotBlank())
-                                    ChannelAction.RetrySearch else ChannelAction.Retry
-                                else -> ChannelAction.RetrySection(state.selectedTab)
-                            })
-                        }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                        enabled = state.overlay == ChannelOverlay.None,
-                        contentKey = listOf(state.channelId, state.selectedTab, state.submittedQuery, state.shortsSort, state.liveSort, state.playlistSort),
-                        tag = "channel-refresh",
-                        canPull = { !listFor(state.selectedTab).canScrollBackward }) { state ->
-                        when (val content = state.content) {
-                            ChannelContent.Loading -> ChannelSkeleton(width)
-                            ChannelContent.Failed -> if (state.verification != null) VerificationCard(
-                                state.verification,
-                                onVerify = { onAction(ChannelAction.OpenVerification(state.verification!!.challengeUrl)) },
-                                onDismiss = { onAction(ChannelAction.DismissVerification) },
-                                modifier = Modifier.testTag("channel-verification"),
-                            ) else ChannelFailed(onAction)
-                            is ChannelContent.Ready -> when (state.selectedTab) {
-                                ChannelTab.Search -> ChannelSearchTab(content.page, width, height, searchState, state.searchQuery, state.submittedQuery, onAction,
-                                    state.searchResults, canPage = state.searchNextKey != null, append = state.searchAppend, subscribePending = state.subscribePending)
-                                ChannelTab.Home -> ChannelHomeTab(content.page, width, homeState, onAction, state.subscribePending)
-                                ChannelTab.Playlists -> ChannelPlaylistsTab(content.page, width, height, playlistsState, state.playlistSort, state.playlists, onAction,
-                                    canPage = state.playlistsNextKey != null, append = state.playlistsAppend, subscribePending = state.subscribePending)
-                                ChannelTab.Shorts -> ChannelShortsTab(content.page, state.shorts, state.shortsSort, width, shortsState, onAction,
-                                    production = state.production, canPage = state.shortsNextKey != null, append = state.shortsAppend, subscribePending = state.subscribePending)
-                                ChannelTab.Live -> ChannelLiveTab(content.page, state.live, state.liveSort, width, liveState, onAction,
-                                    canPage = state.liveNextKey != null, append = state.liveAppend, subscribePending = state.subscribePending)
-                                ChannelTab.Posts -> postState.SaveableStateProvider(state.channelId) {
-                                    ChannelPostsTab(content.page, state.posts, width, postsState, state.expandedPosts, onAction,
-                                        production = state.production, canPage = state.postsNextKey != null, append = state.postsAppend, subscribePending = state.subscribePending,
-                                        postInteractions = postInteractions)
+                    SwipeTabs(
+                        tabs = ChannelTab.entries.filterNot { hideShorts && it == ChannelTab.Shorts },
+                        selected = state.selectedTab,
+                        onSelect = { onAction(ChannelAction.SelectTab(it)) },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        enabled = state.overlay == ChannelOverlay.None && state.content is ChannelContent.Ready,
+                    ) { tab, selectTab ->
+                        val selected = state.selectedTab
+                        val state = state.copy(selectedTab = tab)
+                        val pageAction: (ChannelAction) -> Unit = { action ->
+                            if (action is ChannelAction.SelectTab) selectTab(action.tab)
+                            else if (selected == tab) onAction(action)
+                        }
+                        val sectionLoading = when (state.selectedTab) {
+                            ChannelTab.Videos -> state.videosTab is ChannelSection.Loading
+                            ChannelTab.Playlists -> state.playlists is ChannelSection.Loading
+                            ChannelTab.Shorts -> state.shorts is ChannelSection.Loading
+                            ChannelTab.Live -> state.live is ChannelSection.Loading
+                            ChannelTab.Posts -> state.posts is ChannelSection.Loading
+                            ChannelTab.Search -> state.searchResults is ChannelSection.Loading
+                            else -> false
+                        }
+                        CompositionLocalProvider(LocalChannelTabBarState provides rememberChannelTabBarState()) {
+                        RefreshableContent(value = state,
+                            refreshing = state.refreshing || state.content == ChannelContent.Loading || state.content is ChannelContent.Ready && sectionLoading,
+                            onRefresh = {
+                                pageAction(when {
+                                    state.content !is ChannelContent.Ready -> ChannelAction.Retry
+                                    state.selectedTab == ChannelTab.Home -> ChannelAction.Retry
+                                    state.selectedTab == ChannelTab.Search -> if (state.searchResults != null && state.submittedQuery.isNotBlank())
+                                        ChannelAction.RetrySearch else ChannelAction.Retry
+                                    else -> ChannelAction.RetrySection(state.selectedTab)
+                                })
+                            }, modifier = Modifier.fillMaxSize().then(if (tab == selected) Modifier else Modifier.clearAndSetSemantics {}),
+                            enabled = state.overlay == ChannelOverlay.None,
+                            contentKey = listOf(state.channelId, state.selectedTab, state.submittedQuery, state.shortsSort, state.liveSort, state.playlistSort),
+                            tag = "channel-refresh",
+                            retainContentInState = state.refreshing,
+                            canPull = { !listFor(state.selectedTab).canScrollBackward }) { state ->
+                            when (val content = state.content) {
+                                ChannelContent.Loading -> ChannelSkeleton(width)
+                                ChannelContent.Failed -> if (state.verification != null) VerificationCard(
+                                    state.verification,
+                                    onVerify = { pageAction(ChannelAction.OpenVerification(state.verification!!.challengeUrl)) },
+                                    onDismiss = { pageAction(ChannelAction.DismissVerification) },
+                                    modifier = Modifier.testTag("channel-verification"),
+                                ) else ChannelFailed(pageAction, state.filtered)
+                                is ChannelContent.Ready -> when (state.selectedTab) {
+                                    ChannelTab.Search -> ChannelSearchTab(content.page, width, height, searchState, state.searchQuery, state.submittedQuery, pageAction,
+                                        state.searchResults, serverPlaylists = state.searchPlaylists, musicResults = state.searchMusic,
+                                        canPage = state.searchNextKey != null, append = state.searchAppend, subscribePending = state.subscribePending)
+                                    ChannelTab.Home -> ChannelHomeTab(content.page, width, homeState, pageAction, state.subscribePending)
+                                    ChannelTab.Playlists -> ChannelPlaylistsTab(content.page, width, height, playlistsState, state.playlistSort, state.playlists, pageAction,
+                                        canPage = !state.refreshing && state.playlistsNextKey != null, append = state.playlistsAppend, subscribePending = state.subscribePending)
+                                    ChannelTab.Shorts -> ChannelShortsTab(content.page, state.shorts, state.shortsSort, width, shortsState, pageAction,
+                                        production = state.production, canPage = !state.refreshing && state.shortsNextKey != null, append = state.shortsAppend, subscribePending = state.subscribePending)
+                                    ChannelTab.Live -> ChannelLiveTab(content.page, state.live, state.liveSort, width, liveState, pageAction,
+                                        canPage = !state.refreshing && state.liveNextKey != null, append = state.liveAppend, subscribePending = state.subscribePending)
+                                    ChannelTab.Posts -> postState.SaveableStateProvider(state.channelId) {
+                                        ChannelPostsTab(content.page, state.posts, width, postsState, state.expandedPosts, pageAction,
+                                            production = state.production, canPage = !state.refreshing && state.postsNextKey != null, append = state.postsAppend, subscribePending = state.subscribePending,
+                                            postInteractions = postInteractions)
+                                    }
+                                    else -> ChannelVideosTab(if (state.refreshing) content.page.copy(videosNextKey = null) else content.page,
+                                        width, videosState, pageAction, state.videosAppend, state.videosTab, state.subscribePending)
                                 }
-                                else -> ChannelVideosTab(content.page, width, videosState, onAction, state.videosAppend, state.videosTab, state.subscribePending)
+                            }
+                            state.verification?.let { challenge ->
+                                VerificationBanner(challenge,
+                                    onVerify = { pageAction(ChannelAction.OpenVerification(challenge.challengeUrl)) },
+                                    onDismiss = { pageAction(ChannelAction.DismissVerification) },
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("channel-verification-banner"))
                             }
                         }
-                        state.verification?.let { challenge ->
-                            VerificationBanner(challenge,
-                                onVerify = { onAction(ChannelAction.OpenVerification(challenge.challengeUrl)) },
-                                onDismiss = { onAction(ChannelAction.DismissVerification) },
-                                modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .testTag("channel-verification-banner"))
                         }
                     }
                 }
-                ChannelNavigationBar(state.signedIn, onAction)
+                MainNavigationBar("channel", state.signedIn, null, selected = null) { destination ->
+                    onAction(ChannelAction.SelectDestination(ChannelDestination.valueOf(destination.name)))
+                }
             }
             if (state.overlay == ChannelOverlay.About && state.content is ChannelContent.Ready)
                 ChannelAboutPanel(state.content.page.profile, width, height, onAction, aboutScroll)
-            if (state.overlay is ChannelOverlay.PlaylistMenu) com.hhst.youtubelite.playlist.presentation.PlaylistShareSheet(
+            if (state.overlay is ChannelOverlay.PlaylistMenu) PlaylistShareSheet(
                 { onAction(ChannelAction.CloseOverlay) }, { onAction(ChannelAction.SharePlaylist) })
             ChannelCommunityMenuSheets(state.overlay, onAction)
         }
@@ -233,14 +260,13 @@ fun ChannelScreen(
 
 @Composable
 private fun ChannelPlaylistsTab(page: ChannelPage, width: Float, height: Float, state: LazyListState,
-    sort: ChannelPlaylistSort, playlists: ChannelSection<List<com.hhst.youtubelite.playlist.domain.PlaylistSummary>>,
+    sort: ChannelPlaylistSort, playlists: ChannelSection<List<PlaylistSummary>>,
     onAction: (ChannelAction) -> Unit,
-    canPage: Boolean = false, append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    canPage: Boolean = false, append: AppendState = AppendState.Idle,
     subscribePending: Boolean = false,
 ) {
     val viewport = rememberUpdatedState(width)
-    // "Last video added" only exists when the source carries update dates;
-    // otherwise the control would present server order as a sort it cannot perform.
+    // "Last video added" only exists when the source carries update dates; otherwise the control would present server order as a sort it cannot perform.
     val rows = (playlists as? ChannelSection.Ready)?.value.orEmpty()
     val canSortByUpdate = remember(rows) { rows.any { it.updatedDays != null } }
     val sorted = remember(rows, sort) {
@@ -251,7 +277,7 @@ private fun ChannelPlaylistsTab(page: ChannelPage, width: Float, height: Float, 
         item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
         stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Playlists, onAction) }
         if (canSortByUpdate) item {
-            val fieldHeight = maxOf(50.dp, with(androidx.compose.ui.platform.LocalDensity.current) { 14.sp.toDp() } + 28.dp)
+            val fieldHeight = maxOf(50.dp, with(LocalDensity.current) { 14.sp.toDp() } + 28.dp)
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp).horizontalScroll(rememberScrollState())) {
                 SelectField("channel-playlist-sort", sort, ChannelPlaylistSort.entries, { stringResource(it.labelResource) }, 176f, fieldHeight) {
                     onAction(ChannelAction.SortPlaylists(it))
@@ -266,7 +292,7 @@ private fun ChannelPlaylistsTab(page: ChannelPage, width: Float, height: Float, 
                     AppText(stringResource(R.string.ui_this_channel_has_no_playlists), Modifier.fillMaxWidth().padding(24.dp).testTag("channel-playlists-empty"), color = DesignTokens.Secondary)
                 }
                 items(sorted, key = { it.id }, contentType = { "playlist" }) { playlist ->
-                    com.hhst.youtubelite.playlist.presentation.ChannelPlaylistRow(playlist,
+                    ChannelPlaylistRow(playlist,
                         { onAction(ChannelAction.OpenPlaylist(playlist.id)) }, { onAction(ChannelAction.OpenPlaylistMenu(playlist.id)) },
                         if (width >= 931f || width >= 550f && width <= height) 40f else 48f)
                 }
@@ -276,28 +302,28 @@ private fun ChannelPlaylistsTab(page: ChannelPage, width: Float, height: Float, 
             }
             else -> item { ChannelTabStatus(ChannelTab.Playlists, playlists, onAction) }
         }
-        if (canPage || append != com.hhst.youtubelite.home.domain.AppendState.Idle) item(key = "channel-playlists-append") {
+        if (canPage || append != AppendState.Idle) item(key = "channel-playlists-append") {
             Box(Modifier.fillMaxWidth().padding(16.dp).testTag("channel-playlists-append"), contentAlignment = Alignment.Center) {
                 when (append) {
-                    com.hhst.youtubelite.home.domain.AppendState.Loading ->
+                    AppendState.Loading ->
                         AppText(stringResource(R.string.ui_loading), color = DesignTokens.Secondary)
-                    com.hhst.youtubelite.home.domain.AppendState.Failed ->
+                    AppendState.Failed ->
                         AppText(stringResource(R.string.ui_couldn_t_load_more_playlists_tap_to_retry),
                             Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAction(ChannelAction.LoadPlaylistsNext) }.padding(8.dp),
                             color = DesignTokens.Secondary)
-                    else -> Unit
+                    else -> if (canPage) AppText(stringResource(R.string.load_more),
+                        Modifier.clickable { onAction(ChannelAction.LoadPlaylistsNext) }.padding(8.dp))
                 }
             }
         }
     }
 }
 
-/** A deferred tab's own loading/failure status; the header above stays interactive. */
 @Composable
 private fun ChannelTabStatus(tab: ChannelTab, section: ChannelSection<*>, onAction: (ChannelAction) -> Unit) {
     val key = tab.name.lowercase()
-    Box(Modifier.fillMaxWidth().height(240.dp).testTag("channel-$key-${if (section is ChannelSection.Failed) "failed" else "loading"}"),
-        contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 240.dp).testTag("channel-$key-${if (section is ChannelSection.Failed) "failed" else "loading"}"),
+        contentAlignment = if (section is ChannelSection.Failed) Alignment.Center else Alignment.TopStart) {
         if (section is ChannelSection.Failed) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AppText(stringResource(R.string.ui_couldn_t_load_this_tab), color = DesignTokens.Secondary)
@@ -308,21 +334,14 @@ private fun ChannelTabStatus(tab: ChannelTab, section: ChannelSection<*>, onActi
                     AppText(stringResource(R.string.retry), weight = FontWeight.Medium)
                 }
             }
-        } else CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 2.5.dp, color = DesignTokens.Secondary)
-    }
-}
-
-@Composable
-private fun ChannelNavigationBar(signedIn: Boolean, onAction: (ChannelAction) -> Unit) {
-    BrowseNavigationBar("channel", signedIn) { destination ->
-        onAction(ChannelAction.SelectDestination(ChannelDestination.valueOf(destination.name)))
+        } else ChannelSectionSkeleton(tab, Modifier.fillMaxWidth())
     }
 }
 
 @Composable
 private fun ChannelTopBar(state: ChannelUiState, onBack: () -> Unit, onAction: (ChannelAction) -> Unit) {
     val title = (state.content as? ChannelContent.Ready)?.page?.profile?.name ?: ""
-    Row(Modifier.fillMaxWidth().height(ChannelLayout.ToolbarHeight.dp).background(DesignTokens.Background)
+    Row(Modifier.fillMaxWidth().height(ChannelLayout.TOOLBAR_HEIGHT.dp).background(DesignTokens.Background)
         .testTag("channel-topbar"), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(53.dp), contentAlignment = Alignment.CenterStart) {
             AppIconButton(AppIcon.Back, stringResource(R.string.a11y_close_channel_page), diameter = 48.dp) { onBack() }
@@ -386,19 +405,19 @@ internal fun ChannelTabBar(selected: ChannelTab, onAction: (ChannelAction) -> Un
     }
     val ink = DesignTokens.Ink
     Column(Modifier.fillMaxWidth().background(DesignTokens.Background).testTag("channel-tabbar")) {
-        Box(Modifier.fillMaxWidth().height(ChannelLayout.TabBarHeight.dp)
+        Box(Modifier.fillMaxWidth().height(ChannelLayout.TAB_BAR_HEIGHT.dp)
             .onSizeChanged { strip.viewport = it.width }
             .horizontalScroll(scroll).testTag("channel-tabs-row")) {
             Canvas(Modifier.matchParentSize()) {
-                drawRect(ink, topLeft = Offset(strip.indicatorLeft.value, size.height - ChannelLayout.TabUnderlineHeight.dp.toPx()),
-                    size = Size(strip.indicatorWidth.value, ChannelLayout.TabUnderlineHeight.dp.toPx()))
+                drawRect(ink, topLeft = Offset(strip.indicatorLeft.value, size.height - ChannelLayout.TAB_UNDERLINE_HEIGHT.dp.toPx()),
+                    size = Size(strip.indicatorWidth.value, ChannelLayout.TAB_UNDERLINE_HEIGHT.dp.toPx()))
             }
-            Row(Modifier.height(ChannelLayout.TabBarHeight.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(ChannelLayout.TabsStartInset.dp))
+            Row(Modifier.height(ChannelLayout.TAB_BAR_HEIGHT.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(ChannelLayout.TABS_START_INSET.dp))
                 ChannelTab.entries.filterNot { LocalHideShorts.current && it == ChannelTab.Shorts }.forEach { tab ->
                     val isSelected = tab == selected
-                    Box(Modifier.height(ChannelLayout.TabBarHeight.dp)
-                        .widthIn(min = ChannelLayout.TabMinWidth.dp)
+                    Box(Modifier.height(ChannelLayout.TAB_BAR_HEIGHT.dp)
+                        .widthIn(min = ChannelLayout.TAB_MIN_WIDTH.dp)
                         .onGloballyPositioned {
                             val left = it.positionInParent().x.toInt()
                             bounds[tab] = left to left + it.size.width
@@ -408,17 +427,12 @@ internal fun ChannelTabBar(selected: ChannelTab, onAction: (ChannelAction) -> Un
                         AppText(stringResource(tab.labelResource), size = 16, line = 22, weight = FontWeight.Medium, maxLines = 1,
                             color = if (isSelected) DesignTokens.Ink else DesignTokens.Secondary)
                     }
-                    Spacer(Modifier.width(ChannelLayout.TabsGap.dp))
+                    Spacer(Modifier.width(ChannelLayout.TABS_GAP.dp))
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().height(ChannelLayout.TabBarBorder.dp).background(DesignTokens.Ghost))
+        Box(Modifier.fillMaxWidth().height(ChannelLayout.TAB_BAR_BORDER.dp).background(DesignTokens.Ghost))
     }
-}
-
-@Composable
-private fun Artwork(asset: String, modifier: Modifier = Modifier) {
-    com.hhst.youtubelite.ui.design.Artwork(asset, modifier)
 }
 
 @Composable
@@ -432,7 +446,7 @@ private fun ChannelHomeTab(
     val shelves = remember(page.homeShelves, page.videos) {
         page.homeShelves.ifEmpty {
             page.videos.filter { it.homeShelf }.takeIf { it.isNotEmpty() }
-                ?.let { listOf(com.hhst.youtubelite.channel.domain.ChannelHomeShelf("", videos = it)) }.orEmpty()
+                ?.let { listOf(ChannelHomeShelf("", videos = it)) }.orEmpty()
         }
     }
     val viewport = rememberUpdatedState(width)
@@ -442,14 +456,13 @@ private fun ChannelHomeTab(
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
         item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        // The sampled page scrolls the tab row with the channel header and pins it once
-        // the header is gone, so tabs stay reachable from every scroll depth.
+        // The sampled page scrolls the tab row with the channel header and pins it once the header is gone, so tabs stay reachable at every scroll depth.
         stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Home, onAction) }
         if (shelves.isEmpty()) {
             item { ChannelNoVideos() }
         } else shelves.forEachIndexed { index, shelf ->
             if (shelf.title.isNotBlank() || shelf.description.isNotBlank()) item("shelf-$index") {
-                Column(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)) {
+                Column(Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp)) {
                     Spacer(Modifier.height(12.dp))
                     if (shelf.title.isNotBlank()) AppText(shelf.title, size = 16, line = 22, weight = FontWeight.Bold, maxLines = 1)
                     if (shelf.description.isNotBlank()) AppText(shelf.description, Modifier.padding(top = 2.dp),
@@ -458,12 +471,12 @@ private fun ChannelHomeTab(
                 }
             }
             items(shelf.videos, key = { "$index:${it.id}" }) { video ->
-                Box(Modifier.padding(horizontal = ChannelLayout.ListRowInset.dp)) {
+                Box(Modifier.padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp)) {
                     ChannelVideoRow(video, ChannelLayout.menuSize(viewport.value).dp, onAction)
                 }
             }
             items(shelf.playlists, key = { "$index:playlist:${it.id}" }) { playlist ->
-                com.hhst.youtubelite.playlist.presentation.ChannelPlaylistRow(playlist,
+                ChannelPlaylistRow(playlist,
                     { onAction(ChannelAction.OpenPlaylist(playlist.id)) },
                     { onAction(ChannelAction.OpenPlaylistMenu(playlist.id)) }, ChannelLayout.menuSize(viewport.value))
             }
@@ -477,7 +490,7 @@ private fun ChannelVideosTab(
     width: Float,
     state: LazyListState,
     onAction: (ChannelAction) -> Unit,
-    append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    append: AppendState = AppendState.Idle,
     videosTab: ChannelSection<Unit> = ChannelSection.Ready(Unit),
     subscribePending: Boolean = false,
 ) {
@@ -494,14 +507,13 @@ private fun ChannelVideosTab(
         item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
         stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Videos, onAction) }
         if (videosTab !is ChannelSection.Ready) {
-            // A deferred first read reports here; the header above is already usable.
             item { ChannelTabStatus(ChannelTab.Videos, videosTab, onAction) }
         } else if (page.videos.isEmpty()) {
             item { ChannelNoVideos() }
         } else {
             if (columns == 1) {
                 items(page.videos, key = { it.id }, contentType = { "video" }) { video ->
-                    Box(Modifier.padding(horizontal = ChannelLayout.ListRowInset.dp)) {
+                    Box(Modifier.padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp)) {
                         ChannelVideoRow(video, ChannelLayout.menuSize(viewport.value).dp, onAction)
                     }
                 }
@@ -511,8 +523,8 @@ private fun ChannelVideosTab(
                     key = { row -> row.first().id },
                     contentType = { "video-row" },
                 ) { row ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = ChannelLayout.PageInset.dp),
-                        horizontalArrangement = Arrangement.spacedBy(ChannelLayout.PageInset.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = ChannelLayout.PAGE_INSET.dp),
+                        horizontalArrangement = Arrangement.spacedBy(ChannelLayout.PAGE_INSET.dp)) {
                         row.forEach { video ->
                             ChannelVideoRow(video, ChannelLayout.menuSize(viewport.value).dp, onAction, ChannelLayout.cardWidth(viewport.value))
                         }
@@ -520,17 +532,18 @@ private fun ChannelVideosTab(
                     }
                 }
             }
-            if (canPage || append != com.hhst.youtubelite.home.domain.AppendState.Idle) item {
-                Box(Modifier.fillMaxWidth().padding(16.dp).testTag("channel-videos-append"), contentAlignment = Alignment.Center) {
-                    when (append) {
-                        com.hhst.youtubelite.home.domain.AppendState.Loading ->
-                            AppText(stringResource(R.string.ui_loading), color = DesignTokens.Secondary)
-                        com.hhst.youtubelite.home.domain.AppendState.Failed ->
-                            AppText(stringResource(R.string.ui_couldn_t_load_more_videos_tap_to_retry),
-                                Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAction(ChannelAction.LoadVideosNext) }.padding(8.dp),
-                                color = DesignTokens.Secondary)
-                        else -> Unit
-                    }
+        }
+        if (canPage || append != AppendState.Idle) item {
+            Box(Modifier.fillMaxWidth().padding(16.dp).testTag("channel-videos-append"), contentAlignment = Alignment.Center) {
+                when (append) {
+                    AppendState.Loading ->
+                        AppText(stringResource(R.string.ui_loading), color = DesignTokens.Secondary)
+                    AppendState.Failed ->
+                        AppText(stringResource(R.string.ui_couldn_t_load_more_videos_tap_to_retry),
+                            Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAction(ChannelAction.LoadVideosNext) }.padding(8.dp),
+                            color = DesignTokens.Secondary)
+                    else -> if (canPage) AppText(stringResource(R.string.load_more),
+                        Modifier.clickable { onAction(ChannelAction.LoadVideosNext) }.padding(8.dp))
                 }
             }
         }
@@ -544,17 +557,20 @@ private fun ChannelVideoRow(
     onAction: (ChannelAction) -> Unit,
     cellWidth: Float? = null,
 ) {
+    val displayTitle = rememberDeArrowTitle(video.id, video.title)
+    val policy by KeywordFilters.state.collectAsState()
+    if (policy.rules.blocks(displayTitle)) return
     Row(Modifier
         .then(if (cellWidth != null) Modifier.width(cellWidth.dp) else Modifier.fillMaxWidth())
-        .heightIn(min = ChannelLayout.VideoRowHeight.dp)
+        .heightIn(min = ChannelLayout.VIDEO_ROW_HEIGHT.dp)
         .testTag("channel-video-${video.id}")) {
-        Box(Modifier.padding(top = 12.dp).size(ChannelLayout.ThumbnailWidth.dp, ChannelLayout.ThumbnailHeight.dp)
-            .clip(RoundedCornerShape(ChannelLayout.ThumbnailRadius.dp))
+        Box(Modifier.padding(top = 12.dp).size(ChannelLayout.THUMBNAIL_WIDTH.dp, ChannelLayout.THUMBNAIL_HEIGHT.dp)
+            .clip(RoundedCornerShape(ChannelLayout.THUMBNAIL_RADIUS.dp))
             .clickable(role = Role.Button) { onAction(ChannelAction.OpenVideo(video.id)) }
             .appDescription(R.string.a11y_title_duration, video.title, video.duration)
             .testTag("channel-thumb-${video.id}")) {
             VideoArtwork(video.id, video.artwork, Modifier.fillMaxSize())
-            if (video.duration.isNotBlank() || video.live) Box(Modifier.align(Alignment.BottomEnd).padding(ChannelLayout.DurationBadgeInset.dp)
+            if (video.duration.isNotBlank() || video.live) Box(Modifier.align(Alignment.BottomEnd).padding(ChannelLayout.DURATION_BADGE_INSET.dp)
                 .background(if (video.live) DesignTokens.Red else Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
                 .padding(horizontal = 4.dp, vertical = 1.dp)) {
                 AppText(if (video.live) "LIVE" else video.duration, size = 12, line = 18, weight = FontWeight.Medium, color = Color.White, maxLines = 1)
@@ -563,7 +579,7 @@ private fun ChannelVideoRow(
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f).padding(top = 14.dp)
             .clickable(role = Role.Button) { onAction(ChannelAction.OpenVideo(video.id)) }) {
-            AppText(rememberDeArrowTitle(video.id, video.title), Modifier.fillMaxWidth(), size = 14, line = 18, maxLines = 2, exactLineHeight = 17.sp)
+            AppText(displayTitle, Modifier.fillMaxWidth(), size = 14, line = 18, maxLines = 2, exactLineHeight = 17.sp)
             Spacer(Modifier.height(2.dp))
             if (video.age.isNotBlank() && video.views.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -588,9 +604,9 @@ private fun ChannelVideoRow(
 @Composable
 private fun ChannelBanner(asset: String?, width: Float) {
     if (asset != null) {
-        Box(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)
+        Box(Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp)
             .fillMaxWidth()
-            .height(((width - ChannelLayout.PageInset * 2f) / ChannelLayout.BannerAspect).dp)
+            .height(((width - ChannelLayout.PAGE_INSET * 2f) / ChannelLayout.BANNER_ASPECT).dp)
             .clip(RoundedCornerShape(12.dp))
             .testTag("channel-banner")) { Artwork(asset, Modifier.fillMaxSize()) }
     }
@@ -623,14 +639,14 @@ internal fun ChannelHeader(page: ChannelPage, width: Float, onAction: (ChannelAc
     val wide = ChannelLayout.wide(width)
     val compact = width < 600f
     Column(Modifier.fillMaxWidth().testTag("channel-header")) {
-        Spacer(Modifier.height(ChannelLayout.HeaderTopGap.dp))
+        Spacer(Modifier.height(ChannelLayout.HEADER_TOP_GAP.dp))
         ChannelBanner(profile.banner, width)
-        Spacer(Modifier.height(ChannelLayout.HeaderTopGap.dp))
-        Row(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)) {
+        Spacer(Modifier.height(ChannelLayout.HEADER_TOP_GAP.dp))
+        Row(Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp)) {
             Box(Modifier.padding(top = if (wide) (if (width >= 1148f) 18.dp else 15.dp) else 0.dp)) {
                 ChannelIdentityAvatar(profile.avatar, ChannelLayout.avatarSize(width))
             }
-            Spacer(Modifier.width(ChannelLayout.PageInset.dp))
+            Spacer(Modifier.width(ChannelLayout.PAGE_INSET.dp))
             Column(Modifier.weight(1f).padding(top = if (!compact && !wide) 10.dp else 0.dp)) {
                 ChannelIdentity(page, width)
                 if (!compact) {
@@ -644,14 +660,14 @@ internal fun ChannelHeader(page: ChannelPage, width: Float, onAction: (ChannelAc
             }
         }
         if (compact) {
-            Spacer(Modifier.height(ChannelLayout.IdentityDescriptionGap.dp))
-            Column(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)) {
+            Spacer(Modifier.height(ChannelLayout.IDENTITY_DESCRIPTION_GAP.dp))
+            Column(Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp)) {
                 ChannelDetails(profile, width, onAction)
                 Spacer(Modifier.height(ChannelLayout.linksSubscribeGap(width).dp))
                 ChannelSubscribe(false, onAction, profile.subscribed == true, subscribePending, profile.channelId)
             }
         } else if (!wide) {
-            Column(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)) {
+            Column(Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp)) {
                 if (profile.links.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     ChannelLinks(profile, width, onAction)
@@ -669,6 +685,8 @@ private fun ChannelIdentity(page: ChannelPage, width: Float) {
     val profile = page.profile
     val fontSize = ChannelLayout.identityFontSize(width).toInt()
     Column(Modifier.fillMaxWidth().testTag("channel-identity")) {
+        ChannelName(profile.name, width)
+        Spacer(Modifier.height(ChannelLayout.identityNameGap(width).dp))
         val stats = listOf(profile.subscribers, profile.videoCount).filter { it.isNotBlank() }
         if (ChannelLayout.mergesIdentityRows(width)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -702,12 +720,10 @@ private fun ChannelIdentity(page: ChannelPage, width: Float) {
 
 @Composable
 private fun ChannelName(name: String, width: Float) {
-    val size = ChannelLayout.nameFontSize(width)
-    // Barlow Semi Condensed SemiBold (SIL OFL 1.1) ships as a static cut: no
-    // variation settings, no width-axis squeeze from the old font.
-    val family = remember(size) { FontFamily(Font(R.font.barlow_semicondensed, FontWeight.SemiBold)) }
+    val family = remember { FontFamily(Font(R.font.barlow_semicondensed, FontWeight.SemiBold)) }
     BasicText(name, Modifier.fillMaxWidth().testTag("channel-name"),
-        style = DesignTokens.text(size.toInt(), ChannelLayout.nameLineHeight(width).toInt(), FontWeight.SemiBold).copy(fontFamily = family),
+        style = DesignTokens.text(ChannelLayout.nameFontSize(width).toInt(),
+            ChannelLayout.nameLineHeight(width).toInt(), FontWeight.SemiBold).copy(fontFamily = family),
         maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
@@ -744,7 +760,7 @@ private fun ChannelDescription(description: String, width: Float, onAction: (Cha
             while (low < high) {
                 val middle = (low + high + 1) / 2
                 val result = measurer.measure(summary(middle), style, maxLines = limit,
-                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxWidth))
+                    constraints = Constraints(maxWidth = constraints.maxWidth))
                 if (result.hasVisualOverflow) high = middle - 1 else low = middle
             }
             summary(low)
@@ -773,21 +789,21 @@ private fun ChannelLinks(profile: ChannelProfile, width: Float, onAction: (Chann
 
 @Composable
 private fun ChannelSubscribe(wide: Boolean, onAction: (ChannelAction) -> Unit, subscribed: Boolean = false, pending: Boolean = false, channelId: String = "") {
-    val subscriptionAction = com.hhst.youtubelite.ui.design.rememberSubscriptionAction(subscribed, !pending, channelId) {
+    val subscriptionAction = rememberSubscriptionAction(subscribed, !pending, channelId) {
         onAction(ChannelAction.Subscribe)
     }
     val foreground = if (DesignTokens.Background == Color.White) SubscribeForeground else DesignTokens.Background
     val subscribedBackground = if (DesignTokens.Background == Color.White) SubscribeForeground else DesignTokens.Surface
     Box(Modifier
         .then(if (wide) Modifier.wrapContentSize(align = Alignment.TopStart, unbounded = false) else Modifier.fillMaxWidth(1f))
-        .height(ChannelLayout.SubscribeHeight.dp)
-        .clip(RoundedCornerShape(ChannelLayout.SubscribeRadius.dp))
+        .height(ChannelLayout.SUBSCRIBE_HEIGHT.dp)
+        .clip(RoundedCornerShape(ChannelLayout.SUBSCRIBE_RADIUS.dp))
         .background(if (subscribed) subscribedBackground else DesignTokens.Ink)
         .clickable(enabled = !pending, role = Role.Button) { subscriptionAction() }
         .testTag("channel-subscribe"),
         contentAlignment = Alignment.Center) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (pending) com.hhst.youtubelite.ui.design.ActionProgress(color = if (subscribed) DesignTokens.Ink else foreground)
+            if (pending) ActionProgress(color = if (subscribed) DesignTokens.Ink else foreground)
             else AppText(stringResource(if (subscribed) R.string.subscribed else R.string.subscribe), size = 14, line = 18, weight = FontWeight.Medium,
                 color = if (subscribed) DesignTokens.Ink else foreground)
         }
@@ -804,36 +820,83 @@ private fun ChannelNoVideos() {
 
 @Composable
 private fun ChannelSkeleton(width: Float) {
-    val bannerHeight = ((width - ChannelLayout.PageInset * 2f) / ChannelLayout.BannerAspect).dp
+    val brush = rememberShimmerBrush()
+    val bannerHeight = ((width - ChannelLayout.PAGE_INSET * 2f) / ChannelLayout.BANNER_ASPECT).dp
+    val wide = width >= 600f
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("channel-skeleton").clearAndSetSemantics {}) {
-        Spacer(Modifier.height(ChannelLayout.HeaderTopGap.dp))
-        Box(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)
-            .fillMaxWidth().height(bannerHeight).background(DesignTokens.Ghost))
-        Spacer(Modifier.height(ChannelLayout.HeaderTopGap.dp + 8.dp))
-        Row(Modifier.padding(horizontal = ChannelLayout.PageInset.dp)) {
-            Box(Modifier.size(ChannelLayout.avatarSize(width).dp).background(DesignTokens.Ghost, CircleShape))
-            Spacer(Modifier.width(ChannelLayout.PageInset.dp))
-            Column(Modifier.weight(1f).padding(top = 8.dp)) {
-                Box(Modifier.widthIn(max = 180.dp).fillMaxWidth().height(24.dp).background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.height(ChannelLayout.HEADER_TOP_GAP.dp))
+        SkeletonBox(
+            Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp).fillMaxWidth().height(bannerHeight),
+            SkeletonRadius.CARD,
+            brush,
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp), verticalAlignment = Alignment.CenterVertically) {
+            SkeletonCircle(ChannelLayout.avatarSize(width).dp, brush)
+            Spacer(Modifier.width(ChannelLayout.PAGE_INSET.dp))
+            Column(Modifier.weight(1f)) {
+                SkeletonBox(Modifier.widthIn(max = 180.dp).fillMaxWidth().height(22.dp), SkeletonRadius.TITLE, brush)
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth(0.85f).height(18.dp).background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
+                SkeletonTextLine(0.75f, 14.dp, SkeletonRadius.SUBTITLE, brush)
                 Spacer(Modifier.height(6.dp))
-                Box(Modifier.fillMaxWidth(0.7f).height(18.dp).background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
+                SkeletonTextLine(0.55f, 14.dp, SkeletonRadius.SUBTITLE, brush)
             }
         }
-        repeat(3) { index ->
-            Row(Modifier.height(ChannelLayout.VideoRowHeight.dp).padding(horizontal = ChannelLayout.ListRowInset.dp)) {
-                Box(Modifier.padding(top = 12.dp)
-                    .size(ChannelLayout.ThumbnailWidth.dp, ChannelLayout.ThumbnailHeight.dp)
-                    .background(DesignTokens.Ghost, RoundedCornerShape(ChannelLayout.ThumbnailRadius.dp))
-                    .testTag("skeleton-thumb-$index"))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f).padding(top = 14.dp)) {
-                    Box(Modifier.fillMaxWidth(0.8f).height(16.dp)
-                        .background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
-                    Spacer(Modifier.height(8.dp))
-                    Box(Modifier.width(120.dp).height(16.dp)
-                        .background(DesignTokens.Ghost, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.height(14.dp))
+        SkeletonPill(
+            width = 120.dp,
+            height = 40.dp,
+            brush = brush,
+            modifier = Modifier.padding(horizontal = ChannelLayout.PAGE_INSET.dp).fillMaxWidth(),
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = ChannelLayout.PAGE_INSET.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(54.dp, 64.dp, 58.dp, 72.dp).forEach { tabWidth ->
+                SkeletonBox(Modifier.width(tabWidth).height(16.dp), SkeletonRadius.SUBTITLE, brush)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.NavigationDivider))
+        Spacer(Modifier.height(4.dp))
+        if (wide) {
+            val cols = if (width >= 900f) 3 else 2
+            repeat(2) { rowIdx ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.GridGap),
+                ) {
+                    repeat(cols) { col ->
+                        val index = rowIdx * cols + col
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SkeletonBox(
+                                Modifier.fillMaxWidth().aspectRatio(16f / 9f).testTag("skeleton-thumb-$index"),
+                                ChannelLayout.THUMBNAIL_RADIUS.toInt(),
+                                brush,
+                            )
+                            SkeletonTextLine(0.84f, 15.dp, SkeletonRadius.SUBTITLE, brush)
+                            SkeletonTextLine(0.52f, 12.dp, SkeletonRadius.SUBTITLE, brush)
+                        }
+                    }
+                }
+            }
+        } else {
+            repeat(4) { index ->
+                Row(Modifier.height(ChannelLayout.VIDEO_ROW_HEIGHT.dp).padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp)) {
+                    SkeletonBox(
+                        Modifier.padding(top = 12.dp)
+                            .size(ChannelLayout.THUMBNAIL_WIDTH.dp, ChannelLayout.THUMBNAIL_HEIGHT.dp)
+                            .testTag("skeleton-thumb-$index"),
+                        ChannelLayout.THUMBNAIL_RADIUS.toInt(),
+                        brush,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f).padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SkeletonTextLine(0.84f, 15.dp, SkeletonRadius.SUBTITLE, brush)
+                        SkeletonBox(Modifier.width(120.dp).height(13.dp), SkeletonRadius.SUBTITLE, brush)
+                    }
                 }
             }
         }
@@ -841,13 +904,14 @@ private fun ChannelSkeleton(width: Float) {
 }
 
 @Composable
-private fun ChannelFailed(onAction: (ChannelAction) -> Unit) {
+private fun ChannelFailed(onAction: (ChannelAction) -> Unit, filtered: Boolean = false) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .heightIn(min = maxHeight).padding(24.dp).testTag("channel-error"),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
-            AppText(stringResource(R.string.ui_something_went_wrong), size = 20, line = 28, weight = FontWeight.Bold)
+            AppText(stringResource(if (filtered) R.string.keyword_filter_hidden else R.string.ui_something_went_wrong), size = 20, line = 28, weight = FontWeight.Bold)
+            if (filtered) return@Column
             AppText(stringResource(R.string.ui_please_try_again), Modifier.padding(top = 8.dp, bottom = 20.dp), color = DesignTokens.Secondary)
             Box(Modifier.clip(CircleShape).background(DesignTokens.Surface)
                 .clickable(role = Role.Button) { onAction(ChannelAction.Retry) }

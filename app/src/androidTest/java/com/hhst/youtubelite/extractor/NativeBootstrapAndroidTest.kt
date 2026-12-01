@@ -3,23 +3,33 @@ package com.hhst.youtubelite.extractor
 import android.webkit.CookieManager
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.MemoryAuthStore
 import com.hhst.youtubelite.data.media.PreferencesAuthStore
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
+import com.hhst.youtubelite.extension.ExtensionManager
+import com.hhst.youtubelite.extension.PreferenceKeys
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
-import kotlinx.serialization.json.JsonObject
-import okhttp3.*
-import okhttp3.ResponseBody.Companion.toResponseBody
-import org.junit.Assert.*
-import org.junit.After
-import org.junit.Before
-import org.junit.Rule
-import org.junit.Test
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
+import java.io.EOFException
 import java.io.IOException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.serialization.json.JsonObject
+import okhttp3.*
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.koin.core.context.GlobalContext
 
 /** Controlled identities and real MSC client queues; no public network or media fixtures. */
 class NativeBootstrapAndroidTest {
@@ -28,16 +38,22 @@ class NativeBootstrapAndroidTest {
     private val domains = listOf(YoutubeSessionProvider.ORIGIN, "https://youtube.com", "https://m.youtube.com", "https://music.youtube.com")
     private val store = MemoryAuthStore()
     private var persisted = emptyMap<String, String?>()
-    private val preferences get() = com.hhst.youtubelite.core.PreferenceStore.app(app)
+    private var browserCookies = emptyMap<String, String>()
+    private val preferences get() = PreferenceStore.app(app)
     @Before fun knownAnonymousIdentity() {
         persisted = preferences.keys().filter { it.startsWith("youtube-session:config:") }.associateWith(preferences::readString)
-        assertTrue(domains.all { YoutubeSessionProvider.authCookies(CookieManager.getInstance().getCookie(it).orEmpty()).isEmpty() })
+        browserCookies = domains.associateWith { CookieManager.getInstance().getCookie(it).orEmpty() }
         store.write(MediaSession.KEY_VISITOR, "native-bootstrap-fixture")
         MediaSession.initialize(store)
     }
     @After fun restoreIdentity() {
-        domains.forEach { CookieManager.getInstance().setCookie(it, "SAPISID=; Max-Age=0; Path=/") }
-        MediaSession.initialize(PreferencesAuthStore(app))
+        browserCookies.forEach { (origin, cookies) ->
+            val previous = cookies.split(';').map(String::trim).firstOrNull { it.startsWith("SAPISID=") }
+            CookieManager.getInstance().setCookie(origin, (previous ?: "SAPISID=; Max-Age=0") + "; Path=/; Secure")
+        }
+        MediaSession.initialize(PreferencesAuthStore(app)) {
+            GlobalContext.get().get<ExtensionManager>().isEnabled(PreferenceKeys.PRIVATE_BROWSING)
+        }
         preferences.keys().filter { it.startsWith("youtube-session:config:") }.forEach(preferences::remove)
         persisted.forEach { (key, value) -> if (value != null) preferences.putString(key, value) }
     }
@@ -54,10 +70,10 @@ class NativeBootstrapAndroidTest {
         val permit = sessions.javaClass.getDeclaredField("capturePermit").apply { isAccessible = true }.get(sessions) as Semaphore
         permit.acquire()
         try {
-            val started = System.nanoTime(); val value = native(sessions)
-            assertTrue(value.nativeBootstrap); assertTrue(sessions.isCurrent(value))
-            assertEquals("native-bootstrap-fixture", value.visitorData)
-            assertNull(value.playerUrl); assertTrue(calls.isEmpty())
+            val started = System.nanoTime(); val snapshot = native(sessions)
+            assertTrue(snapshot.nativeBootstrap); assertTrue(sessions.isCurrent(snapshot))
+            assertEquals("native-bootstrap-fixture", snapshot.visitorData)
+            assertNull(snapshot.playerUrl); assertTrue(calls.isEmpty())
             assertTrue((System.nanoTime() - started) / 1_000_000 < 1_000)
         } finally { permit.release() }
     }
@@ -65,19 +81,30 @@ class NativeBootstrapAndroidTest {
         MediaSession.initialize(MemoryAuthStore())
         assertNull(sessions().captureNative(deadline()) { true })
     }
-    @Test fun browserAuthenticationDisablesNativeCaptureAndInvalidatesAnOlderCapture() {
+    @Test fun unverifiedBrowserAuthenticationCannotReplaceTheDeviceIdentity() {
         val sessions = sessions(); val snapshot = native(sessions)
-        CookieManager.getInstance().setCookie("https://m.youtube.com", "SAPISID=fixture; Path=/; Secure")
-        assertNull(sessions.captureNative(deadline()) { true })
-        assertFalse(sessions.isCurrent(snapshot))
+        CookieManager.getInstance().setCookie("https://m.youtube.com", "SAPISID=unverified; Path=/; Secure")
+        val unchanged = native(sessions)
+        assertEquals(snapshot.key, unchanged.key)
+        assertTrue(sessions.isCurrent(snapshot))
+        assertEquals("", unchanged.cookies(YoutubeSessionProvider.ORIGIN))
+        assertEquals(WebAccount.ANONYMOUS, unchanged.account)
     }
-    @Test fun nativeAuthenticationKeepsTheFullBootstrap() {
-        store.write(MediaSession.KEY_CLIENT_ID, "fixture"); store.write(MediaSession.KEY_CLIENT_SECRET, "fixture")
-        store.write(MediaSession.KEY_DEVICE_ID, "fixture"); store.write(MediaSession.KEY_REFRESH_TOKEN, "fixture")
-        store.write(MediaSession.KEY_ACCESS_TOKEN, "fixture"); store.write(MediaSession.KEY_ACCESS_EXPIRES, "9999999999999")
-        MediaSession.initialize(store)
-        assertTrue(MediaSession.snapshot().signedIn)
-        assertNull(sessions().captureNative(deadline()) { true })
+    @Test fun validatedWebAuthenticationStartsWithoutAPageAndLogoutInvalidatesIt() {
+        val profiles = """{"accountItem":{"accountId":"fixture","accountName":{"simpleText":"Fixture"},"isSelected":true}}"""
+        MediaSession.completeSignIn(WebSession("SAPISID=verified", 1), object : HttpClient {
+            override fun execute(request: HttpRequest) = HttpReply(200, profiles)
+        })
+        val calls = mutableListOf<String>(); val sessions = sessions(calls)
+        val captured = native(sessions)
+        assertEquals(WebAccount.AUTHENTICATED, captured.account)
+        assertEquals(1, captured.accountIndex)
+        assertEquals("SAPISID=verified", captured.cookies(YoutubeSessionProvider.ORIGIN))
+        assertTrue(calls.isEmpty())
+        assertTrue(sessions.isCurrent(captured))
+        MediaSession.signOut()
+        assertFalse(sessions.isCurrent(captured))
+        assertEquals("account_session_changed", sessions.mediaInvalidationReason(captured))
     }
     @Test fun explicitRefreshAndRouteChangesInvalidateNativeResults() {
         val sessions = sessions(); val before = native(sessions)
@@ -107,7 +134,7 @@ class NativeBootstrapAndroidTest {
         val transport = object : ExtractionTransport {
             override fun get(context: ExtractionContext, url: String, headers: Map<String, List<String>>): PageResponse = error("Unexpected GET")
             override fun post(context: ExtractionContext, url: String, headers: Map<String, List<String>>, body: ByteArray): PageResponse {
-                if (++calls != 2) throw java.io.EOFException()
+                if (++calls != 2) throw EOFException()
                 return PageResponse(200, emptyMap(), "{}", url)
             }
         }
@@ -116,7 +143,7 @@ class NativeBootstrapAndroidTest {
         val url = "https://www.youtube.com/youtubei/v1/player"
         original.withWebConfiguration().post(url, emptyMap(), byteArrayOf())
         assertEquals(2, calls)
-        assertTrue(runCatching { original.post(url, emptyMap(), byteArrayOf()) }.exceptionOrNull() is java.io.EOFException)
+        assertTrue(runCatching { original.post(url, emptyMap(), byteArrayOf()) }.exceptionOrNull() is EOFException)
         assertEquals(3, calls)
     }
     private class Fixture {
@@ -144,7 +171,7 @@ class NativeBootstrapAndroidTest {
         val transport = object : ExtractionTransport {
             override fun get(context: ExtractionContext, url: String, headers: Map<String, List<String>>): PageResponse = error("Unexpected GET")
             override fun post(context: ExtractionContext, url: String, headers: Map<String, List<String>>, body: ByteArray): PageResponse {
-                val name = org.json.JSONObject(body.toString(Charsets.UTF_8)).getJSONObject("context").getJSONObject("client").getString("clientName")
+                val name = JSONObject(body.toString(Charsets.UTF_8)).getJSONObject("context").getJSONObject("client").getString("clientName")
                 requests += name
                 val rejected = directRejected && name == "VISIONOS"
                 return PageResponse(if (rejected) 500 else 200, emptyMap(), if (rejected) "{}" else """{"playabilityStatus":{"status":"OK"},

@@ -4,4 +4,12 @@
         <item quantity="one">மேலும் %1$d இணைப்பு</item>
         <item quantity="other">மேலும் %1$d இணைப்புகள்</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s பார்வை</item>
+        <item quantity="other">%1$s பார்வைகள்</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s வீடியோ</item>
+        <item quantity="other">%1$s வீடியோக்கள்</item>
+    </plurals>
 </resources>

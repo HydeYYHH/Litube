@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
@@ -142,7 +143,7 @@ class PlaylistScreenAndroidTest {
         assertEquals(270.375f, menu.top, 1f)
         assertEquals(48f, menu.height, 1f)
         compose.onNodeWithContentDescription("More actions for ${summary.title}").performTouchInput {
-            click(androidx.compose.ui.geometry.Offset(center.x, 2f))
+            click(Offset(center.x, 2f))
         }
         assertEquals(SearchAction.OpenPlaylistMenu(summary.id), actions.last())
         val first = bounds("playlist-search-${summary.id}")

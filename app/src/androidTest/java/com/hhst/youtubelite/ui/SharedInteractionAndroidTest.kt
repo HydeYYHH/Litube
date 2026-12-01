@@ -1,52 +1,68 @@
 package com.hhst.youtubelite.ui
 
 import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.*
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import com.hhst.youtubelite.ui.design.*
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.R as LitubeR
+import com.hhst.youtubelite.home.data.HomeScenario
+import com.hhst.youtubelite.home.domain.HomeOverlay
+import com.hhst.youtubelite.home.domain.HomeUiState
+import com.hhst.youtubelite.home.presentation.HomeScreen
 import com.hhst.youtubelite.ui.components.WatchSheetHost
+import com.hhst.youtubelite.ui.design.*
+import com.hhst.youtubelite.ui.theme.AppAppearance
+import com.hhst.youtubelite.ui.theme.ThemeMode
+import com.hhst.youtubelite.watch.data.FixtureWatchRepository
+import com.hhst.youtubelite.watch.domain.WatchContent
+import com.hhst.youtubelite.watch.domain.WatchUiState
+import com.hhst.youtubelite.watch.presentation.WatchScreen
+import java.io.File
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import org.junit.After
 
 class SharedInteractionAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val appearance = com.hhst.youtubelite.ui.theme.AppAppearance.mode
-    @After fun restore() { com.hhst.youtubelite.ui.theme.AppAppearance.update(appearance) }
+    private val appearance = AppAppearance.mode
+    @After fun restore() { AppAppearance.update(appearance) }
 
     @Test fun darkSelectedControlsAndSearchStayReadable() {
-        com.hhst.youtubelite.ui.theme.ThemeMode.Dark.let { com.hhst.youtubelite.ui.theme.AppAppearance.update(it) }
+        ThemeMode.Dark.let { AppAppearance.update(it) }
         var screen by mutableIntStateOf(0)
         compose.setContent {
-            androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1f)) {
                 Box(Modifier.requiredSize(390.dp, 844.dp).testTag("dark-root")) {
                     when (screen) {
-                        0 -> com.hhst.youtubelite.home.presentation.HomeScreen(
-                            com.hhst.youtubelite.home.domain.HomeUiState(content = com.hhst.youtubelite.home.data.HomeScenario.Feed.initialContent()), {})
-                        1 -> com.hhst.youtubelite.watch.presentation.WatchScreen(
-                            com.hhst.youtubelite.watch.domain.WatchUiState(content = com.hhst.youtubelite.watch.domain.WatchContent.Ready(
-                                com.hhst.youtubelite.watch.data.FixtureWatchRepository.samplePage("bunny"))), {}, {}, playerSlot = {})
-                        else -> com.hhst.youtubelite.home.presentation.HomeScreen(
-                            com.hhst.youtubelite.home.domain.HomeUiState(overlay = com.hhst.youtubelite.home.domain.HomeOverlay.Search), {})
+                        0 -> HomeScreen(
+                            HomeUiState(content = HomeScenario.Feed.initialContent()), {})
+                        1 -> WatchScreen(
+                            WatchUiState(content = WatchContent.Ready(
+                                FixtureWatchRepository.samplePage("bunny"))), {}, {}, playerSlot = {})
+                        else -> HomeScreen(
+                            HomeUiState(overlay = HomeOverlay.Search), {})
                     }
                 }
             }
@@ -61,10 +77,10 @@ class SharedInteractionAndroidTest {
         assertDarkText("Subscribe")
         compose.runOnIdle { screen = 2 }
         val search = compose.onNodeWithTag("search-overlay").captureToImage().asAndroidBitmap()
-        assertTrue("Search toolbar must follow dark appearance", android.graphics.Color.red(search.getPixel(1, 1)) < 80)
-        val directory = java.io.File(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        assertTrue("Search toolbar must follow dark appearance", AndroidColor.red(search.getPixel(1, 1)) < 80)
+        val directory = File(InstrumentationRegistry.getInstrumentation()
             .targetContext.getExternalFilesDir(null), "review-acceptance").apply { mkdirs() }
-        java.io.File(directory, "dark-search.png").outputStream().use { search.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        File(directory, "dark-search.png").outputStream().use { search.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test fun dismissalMovesTheSheetAndFadesBeforeRemovingIt() {
@@ -82,7 +98,7 @@ class SharedInteractionAndroidTest {
         val initialTop = compose.onNodeWithTag("video-menu").fetchSemanticsNode().boundsInRoot.top
         val initialPixel = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(10, 10)
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithContentDescription(compose.activity.getString(com.hhst.youtubelite.R.string.a11y_close_menu)).performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(LitubeR.string.a11y_close_menu)).performClick()
         compose.mainClock.advanceTimeBy(80)
         compose.waitForIdle()
         assertEquals(if (motion > 0f) 0 else 1, dismissed)
@@ -90,7 +106,7 @@ class SharedInteractionAndroidTest {
             compose.onNodeWithTag("share-row").assertIsNotEnabled()
             assertTrue(compose.onNodeWithTag("video-menu").fetchSemanticsNode().boundsInRoot.top > initialTop + 1)
             val halfway = compose.onRoot().captureToImage().asAndroidBitmap().getPixel(10, 10)
-            assertTrue(android.graphics.Color.red(halfway) > android.graphics.Color.red(initialPixel))
+            assertTrue(AndroidColor.red(halfway) > AndroidColor.red(initialPixel))
         }
         compose.mainClock.advanceTimeBy(240)
         compose.runOnIdle { assertEquals(1, dismissed) }
@@ -132,14 +148,12 @@ class SharedInteractionAndroidTest {
         }
         assertCompact(6)
 
-        // A shorter viewport must keep the player clear and remaining actions reachable.
         compose.runOnIdle { availableHeight = 160; rowCount = 20 }
         val viewport = compose.onNodeWithTag("menu-viewport").fetchSemanticsNode().boundsInRoot
         val sheet = compose.onNodeWithTag("video-menu").fetchSemanticsNode().boundsInRoot
         assertEquals("Long menus stop at the player boundary", viewport.bottom - 160f, sheet.top, 1f)
         compose.onNodeWithTag("action-19").performScrollTo().assertIsDisplayed()
 
-        // Replacing a long menu must not retain its expanded height or scroll position.
         compose.runOnIdle { availableHeight = 420; rowCount = 1 }
         compose.onNodeWithTag("action-0").assertIsDisplayed()
         assertCompact(0)

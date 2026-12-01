@@ -4,13 +4,15 @@ import com.hhst.youtubelite.explore.domain.ExploreCategory
 import com.hhst.youtubelite.explore.domain.ExplorePage
 import com.hhst.youtubelite.explore.domain.ExploreSection
 import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.subscriptions.data.FixtureSubscriptionsRepository
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 /** All artwork and metadata are packaged locally. This class has no network dependency. */
 class FixtureExploreRepository(private val scenario: ExploreScenario = ExploreScenario.Content) : ExploreRepository {
     override suspend fun explore(category: ExploreCategory): ExplorePage {
         delay(140)
-        if (scenario == ExploreScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ExploreScenario.Error) throw IOException("Local error scenario")
         if (scenario == ExploreScenario.Sections) {
             // Two shelves with live cursors, so shelf and page appends are exercisable offline.
             val shelves = (0..1).map { shelf ->
@@ -25,10 +27,9 @@ class FixtureExploreRepository(private val scenario: ExploreScenario = ExploreSc
         return ExplorePage(category, sample(category))
     }
 
-    /** One canned second page per category, then the list ends. */
     override suspend fun exploreNext(category: ExploreCategory, key: String): ExplorePage {
         delay(120)
-        if (scenario == ExploreScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ExploreScenario.Error) throw IOException("Local error scenario")
         val more = sample(category).map { it.copy(id = "${it.id}-p2") }
         if (scenario == ExploreScenario.Sections) {
             return ExplorePage(category, more.take(2), listOf(ExploreSection("More ${category.label}", more.take(2))), nextKey = null)
@@ -36,10 +37,9 @@ class FixtureExploreRepository(private val scenario: ExploreScenario = ExploreSc
         return ExplorePage(category, more, nextKey = null)
     }
 
-    /** One canned shelf page per shelf cursor, then the shelf ends. */
     override suspend fun exploreShelf(category: ExploreCategory, key: String): ExploreSection {
         delay(120)
-        if (scenario == ExploreScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ExploreScenario.Error) throw IOException("Local error scenario")
         // Ids carry the shelf segment so two shelves never mint colliding identities.
         val shelf = "${key.substringBeforeLast(':').substringAfterLast('-')}-${key.substringAfterLast(':')}"
         val more = sample(category).take(2).map { it.copy(id = "${it.id}-s$shelf") }
@@ -56,7 +56,7 @@ class FixtureExploreRepository(private val scenario: ExploreScenario = ExploreSc
         }
 
         private fun videos(prefix: String, views: String, age: String): List<FeedItem.Video> =
-            com.hhst.youtubelite.subscriptions.data.FixtureSubscriptionsRepository.sampleVideos()
+            FixtureSubscriptionsRepository.sampleVideos()
                 .take(4)
                 .mapIndexed { index, video ->
                     val isLive = prefix == "news" && index == 0

@@ -7,6 +7,7 @@ import com.hhst.youtubelite.data.media.MediaExploreRepository
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.explore.domain.ExploreCategory
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -25,7 +26,7 @@ class ExplorePaginationNetworkAndroidTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val generation = MediaSession.snapshot().generation
         val repository = MediaExploreRepository(GlobalContext.get().get<MediaClient>())
-        val output = JSONObject().put("timeUtc", java.time.Instant.now().toString())
+        val output = JSONObject().put("timeUtc", Instant.now().toString())
         val reads = JSONArray()
         output.put("reads", reads)
         var growingShelves = 0

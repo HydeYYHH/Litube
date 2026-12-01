@@ -1,11 +1,14 @@
 package com.hhst.youtubelite.downloader.ui
 
-import androidx.compose.foundation.basicMarquee
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import com.hhst.youtubelite.ui.components.AppCheckbox
-import androidx.compose.ui.semantics.selected
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,8 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -30,7 +34,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import com.hhst.youtubelite.ui.components.AppLinearProgressIndicator as LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,35 +44,69 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.ui.theme.AppStyle
-import com.hhst.youtubelite.ui.theme.SettingsTokens
 import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.downloader.core.DownloadPhase
 import com.hhst.youtubelite.downloader.core.DownloadStatus
 import com.hhst.youtubelite.downloader.resolve.DownloadUnavailableReason
 import com.hhst.youtubelite.ui.YoutubeThumb
+import com.hhst.youtubelite.ui.components.AppCheckbox
+import com.hhst.youtubelite.ui.components.AppLinearProgressIndicator as LinearProgressIndicator
+import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.AppText
+import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.LocalMotionScale
+import com.hhst.youtubelite.ui.design.appStateLayer
+import com.hhst.youtubelite.ui.design.motionDuration
+import com.hhst.youtubelite.ui.design.rememberAppInteractions
+import com.hhst.youtubelite.ui.design.rememberHapticAction
+import com.hhst.youtubelite.ui.theme.AppStyle
+import com.hhst.youtubelite.ui.theme.SettingsTokens
 import org.koin.compose.koinInject
 
-/** Real thumbnail with the placeholder box as the load-failure fallback. */
 @Composable
-fun DownloadThumbnail(url: String?, modifier: Modifier = Modifier) {
-    YoutubeThumb(
-        url = url,
+fun DownloadThumbnail(
+    url: String?,
+    modifier: Modifier = Modifier,
+    audioOnly: Boolean = false,
+) {
+    Box(
         modifier = modifier
             .aspectRatio(DownloadTokens.ThumbAspect)
-            .clip(RoundedCornerShape(12.dp)),
-    )
+            .clip(RoundedCornerShape(8.dp))
+            .background(DesignTokens.Surface),
+    ) {
+        YoutubeThumb(
+            url = url,
+            placeholderColor = DesignTokens.Surface,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (audioOnly) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AppIcon(AppIcon.Music, Modifier.size(12.dp), color = Color.White)
+            }
+        }
+    }
 }
 
 @Composable
@@ -82,19 +119,22 @@ fun DownloadCapsuleButton(
     iconRes: Int = 0,
 ) {
     val desc = contentDescription ?: text
+    val haptic = rememberHapticAction()
     Button(
-        onClick = onClick,
+        onClick = { haptic(); onClick() },
         enabled = enabled,
         modifier = modifier
             .heightIn(min = DownloadTokens.MinTouch)
             .semantics { this.contentDescription = desc },
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.onSurface,
-            contentColor = MaterialTheme.colorScheme.surface,
+            containerColor = AppStyle.Action,
+            contentColor = AppStyle.OnAction,
+            disabledContainerColor = DesignTokens.Ghost,
+            disabledContentColor = DesignTokens.Secondary.copy(alpha = 0.6f),
         ),
         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
     ) {
         if (iconRes != 0) {
             Icon(
@@ -104,7 +144,7 @@ fun DownloadCapsuleButton(
             )
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp)
+        Text(text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp)
     }
 }
 
@@ -117,18 +157,53 @@ fun DownloadFilterChip(
     onClick: () -> Unit,
 ) {
     val haptics: HapticsController = koinInject()
+    val motionScale = LocalMotionScale.current
+    val interactions = rememberAppInteractions()
+    val selectedBg = AppStyle.Action
+    val selectedFg = AppStyle.OnAction
+    val bg by animateColorAsState(
+        targetValue = if (selected) selectedBg else DesignTokens.Surface,
+        animationSpec = tween(motionDuration(140, motionScale)),
+        label = "download-chip-bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) selectedFg else DesignTokens.Ink,
+        animationSpec = tween(motionDuration(140, motionScale)),
+        label = "download-chip-fg",
+    )
+    val shape = if (capsule) CircleShape else RoundedCornerShape(8.dp)
     Box(
-        Modifier.heightIn(min = DownloadTokens.MinTouch).selectable(selected = selected, role = Role.Tab,
-            onClick = { if (!selected) haptics.perform(HapticsController.Event.SELECTION); onClick() }),
+        Modifier
+            .heightIn(min = DownloadTokens.MinTouch)
+            .hoverable(interactions)
+            .selectable(
+                selected = selected,
+                interactionSource = interactions,
+                indication = null,
+                role = Role.Tab,
+                onClick = { if (!selected) haptics.perform(HapticsController.Event.SELECTION); onClick() },
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.heightIn(min = if (compact) 32.dp else 36.dp)
-            .background(if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceVariant,
-                if (capsule) CircleShape else RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-            Text(label, fontSize = 14.sp, lineHeight = 20.sp,
-                color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Medium)
+        Box(
+            Modifier
+                .widthIn(min = 48.dp)
+                .heightIn(min = if (compact) 32.dp else 34.dp)
+                .clip(shape)
+                .background(bg)
+                .border(0.5.dp, if (selected) Color.Transparent else DesignTokens.Border.copy(alpha = 0.45f), shape)
+                .appStateLayer(interactions, if (capsule) 18.dp else 8.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AppText(
+                text = label,
+                size = 14,
+                line = 20,
+                weight = FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -137,7 +212,7 @@ fun DownloadFilterChip(
 fun DownloadHairline() {
     HorizontalDivider(
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outline.copy(alpha = DownloadTokens.DIVIDER_ALPHA),
+        color = DesignTokens.Border,
     )
 }
 
@@ -151,42 +226,54 @@ fun DownloadItemRow(
     selected: Boolean = false,
 ) {
     var moreExpanded by remember(item.itemId ?: item.taskId) { mutableStateOf(false) }
-    val haptic = com.hhst.youtubelite.ui.design.rememberHapticAction()
+    val haptic = rememberHapticAction()
+    val interactions = rememberAppInteractions()
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = DownloadTokens.MinTouch)
-            .combinedClickable(onClick = { if (selectionMode) haptic(); onOpen() }, onLongClick = onLongClick)
+            .background(if (selected) AppStyle.TonalContainer.copy(alpha = 0.45f) else Color.Transparent)
+            .appStateLayer(interactions, 0.dp)
+            .hoverable(interactions)
+            .combinedClickable(
+                interactionSource = interactions,
+                indication = null,
+                onClick = { if (selectionMode) haptic(); onOpen() },
+                onLongClick = onLongClick,
+            )
             .semantics { if (selectionMode) this.selected = selected }
-            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)
-            .padding(horizontal = DownloadTokens.PageInset, vertical = 8.dp),
+            .padding(start = DownloadTokens.PageInset, end = 4.dp, top = 8.dp, bottom = 8.dp),
     ) {
         val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.3f
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DownloadThumbnail(item.thumbnailUrl, Modifier.width(if (stacked) 96.dp else 112.dp))
-                Spacer(Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                DownloadThumbnail(
+                    url = item.thumbnailUrl,
+                    modifier = Modifier.width(if (stacked) 96.dp else 132.dp),
+                    audioOnly = item.audioOnly,
+                )
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = item.title,
                         minLines = 1,
-                        modifier = overflowMarquee(),
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = SettingsTokens.BodySize.sp,
-                        lineHeight = SettingsTokens.BodyLine.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = SettingsTokens.BODY_SIZE.sp,
+                        lineHeight = SettingsTokens.BODY_LINE.sp,
+                        color = DesignTokens.Ink,
                     )
                     Text(
                         text = item.author.orEmpty(),
-                        modifier = overflowMarquee(),
+                        modifier = Modifier.fillMaxWidth(),
                         minLines = 1,
                         maxLines = 1,
-                        overflow = TextOverflow.Clip,
+                        overflow = TextOverflow.Ellipsis,
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = DesignTokens.Secondary,
                     )
                     if (!stacked) DownloadRowDetails(item, stacked = false)
                 }
@@ -203,7 +290,7 @@ fun DownloadItemRow(
                         Icon(
                             painter = painterResource(R.drawable.ic_more),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = DesignTokens.Ink,
                             modifier = Modifier.size(DownloadTokens.Icon),
                         )
                     }
@@ -211,18 +298,19 @@ fun DownloadItemRow(
                         expanded = moreExpanded,
                         onDismissRequest = { moreExpanded = false },
                         modifier = Modifier.widthIn(min = 200.dp, max = 280.dp).heightIn(max = 360.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        containerColor = AppStyle.Panel,
-                        shadowElevation = 4.dp,
+                        shape = RoundedCornerShape(DownloadTokens.PanelCorner),
+                        containerColor = AppStyle.SheetPanel,
+                        shadowElevation = 6.dp,
                         tonalElevation = 0.dp,
                     ) {
                         actions.forEach { action ->
                             val label = actionLabel(action)
+                            val tint = if (action == DownloadRowAction.DELETE) DesignTokens.Red else DesignTokens.Ink
                             DropdownMenuItem(
-                                text = { Text(label) },
+                                text = { AppText(label, size = 14, line = 20, color = tint, maxLines = 1) },
                                 leadingIcon = {
                                     Icon(painterResource(actionIcon(action)), contentDescription = null,
-                                        modifier = Modifier.size(DownloadTokens.Icon), tint = MaterialTheme.colorScheme.onSurface)
+                                        modifier = Modifier.size(20.dp), tint = tint)
                                 },
                                 onClick = {
                                     moreExpanded = false
@@ -290,20 +378,25 @@ private fun DownloadRowDetails(item: DownloadItemUiState, stacked: Boolean) {
                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             lineHeight = 16.sp,
         )
-        Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(2.dp)) {
+        Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp)) {
             if (DownloadPresentation.isActivePhase(item.phase) &&
                 item.status != DownloadStatus.FAILED && item.status != DownloadStatus.CANCELLED &&
                 (item.status == DownloadStatus.RUNNING || item.progressBytes > 0L)) {
                 val fraction = if (item.phase == DownloadPhase.TRANSFER) {
                     DownloadPresentation.progressFraction(item.progressBytes, item.expectedBytes)
                 } else null
-                val barModifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp))
+                val barModifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape)
                 if (fraction != null) {
-                    LinearProgressIndicator(progress = { fraction }, modifier = barModifier,
-                        trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f))
+                    val smoothFraction by animateFloatAsState(
+                        targetValue = fraction.coerceIn(0f, 1f),
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 300f),
+                        label = "download-row-progress",
+                    )
+                    LinearProgressIndicator(progress = { smoothFraction }, modifier = barModifier,
+                        color = AppStyle.Action, trackColor = DesignTokens.Surface)
                 } else if (item.status == DownloadStatus.RUNNING) {
                     LinearProgressIndicator(modifier = barModifier,
-                        trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.16f))
+                        color = AppStyle.Action, trackColor = DesignTokens.Surface)
                 }
             }
         }
@@ -311,7 +404,7 @@ private fun DownloadRowDetails(item: DownloadItemUiState, stacked: Boolean) {
 }
 
 @Composable
-private fun overflowMarquee(): Modifier = if (com.hhst.youtubelite.ui.design.LocalMotionScale.current > 0f) {
+private fun overflowMarquee(): Modifier = if (LocalMotionScale.current > 0f) {
     Modifier.fillMaxWidth().basicMarquee(iterations = 3, initialDelayMillis = 1_500, velocity = 24.dp)
 } else Modifier.fillMaxWidth()
 

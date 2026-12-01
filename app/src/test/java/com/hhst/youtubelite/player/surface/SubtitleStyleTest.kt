@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.player.surface
 
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -120,15 +121,15 @@ class SubtitleStyleTest {
 
     @Test
     fun encode_usesDotDecimalRegardlessOfDefaultLocale() {
-        val previous = java.util.Locale.getDefault()
+        val previous = Locale.getDefault()
         try {
-            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            Locale.setDefault(Locale.GERMANY)
             val encoded = SubtitleStyle(textScale = 1.5f).encode()
             assertTrue(encoded.contains("1.50"))
             assertTrue(!encoded.contains("1,50"))
             assertEquals(1.5f, SubtitleStyle.decode(encoded).textScale, 0.001f)
         } finally {
-            java.util.Locale.setDefault(previous)
+            Locale.setDefault(previous)
         }
     }
 }

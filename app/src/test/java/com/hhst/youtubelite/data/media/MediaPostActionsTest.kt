@@ -1,8 +1,11 @@
 package com.hhst.youtubelite.data.media
 
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+
 import com.hhst.youtubelite.comments.domain.*
 import com.hhst.youtubelite.post.domain.*
 import com.hhst.youtubelite.watch.domain.VideoRating
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.runBlocking
@@ -21,10 +24,28 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class MediaPostActionsTest {
+    @Test fun refreshingPostCommentsRevokesAnOmittedCreationCapability() = runBlocking {
+        var canCreate = true
+        var writes = 0
+        val repository = MediaCommentsRepository(client { path, _ ->
+            when {
+                path.startsWith("/post/") -> html()
+                path.endsWith("browse") -> DiscussionFixture.page(DiscussionFixture.comment(), canCreate = canCreate)
+                else -> { writes++; """{"status":"STATUS_SUCCEEDED"}""" }
+            }
+        })
+        val target = CommentTarget.Post(identity)
+        repository.comments(target, CommentSort.Top, null)
+        canCreate = false
+        repository.comments(target, CommentSort.Top, null)
+        assertTrue(runCatching { repository.perform(CommentNavigationRequest.SubmitComment(target, "Message")) }.isFailure)
+        assertEquals(0, writes)
+    }
+
     private val identity = PostIdentity("UCauthor", "Ugkx_post")
-    private val native = RequestContext(accountId = "account", accessToken = "oauth", generation = 7)
-    private val web = native.copy(accessToken = null, webSession = WebSession("SAPISID=fixture; SID=fixture"))
-    private fun html(status: String = "INDIFFERENT", id: String = identity.postId, prefix: String = "") = """<script>var ytInitialData = {
+    private val native = RequestContext(accountId = "account", webSession = WebSession("SAPISID=fixture; SID=fixture"), generation = 7)
+    private val web = native
+    private fun html(status: String = "INDIFFERENT", id: String = identity.postId, prefix: String = "") = """<script>var ytInitialData = {"contents":[{
       "backstagePostRenderer":{"postId":"$id","authorEndpoint":{"browseEndpoint":{"browseId":"UCauthor"}},
         "contentText":{"simpleText":"Post"},"voteCount":{"simpleText":"10"},"voteStatus":"$status",
         "actionButtons":{"commentActionButtonsRenderer":{
@@ -36,9 +57,9 @@ class MediaPostActionsTest {
           {"text":{"simpleText":"First"},"votePercentageIfSelected":{"simpleText":"51%"},
            "selectServiceEndpoint":{"commandMetadata":{"webCommandMetadata":{"apiUrl":"/youtubei/v1/feedback"}},"feedbackEndpoint":{"feedbackToken":"FIRST"}},
            "deselectServiceEndpoint":{"commandMetadata":{"webCommandMetadata":{"apiUrl":"/youtubei/v1/feedback"}},"feedbackEndpoint":{"feedbackToken":"REMOVE_FIRST"}}},
-          {"text":{"simpleText":"Second"}}]}}},
-      "itemSectionRenderer":{"sectionIdentifier":"comment-item-section","contents":[
-        {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"comments"}}}}]}};</script>"""
+          {"text":{"simpleText":"Second"}}]}}}
+      },{"itemSectionRenderer":{"sectionIdentifier":"comment-item-section","contents":[
+        {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"comments"}}}} ]}}]};</script>"""
 
     private fun client(context: () -> RequestContext = { native }, respond: (String, String) -> String) = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
@@ -58,7 +79,7 @@ class MediaPostActionsTest {
                 writes += body
                 """{"status":"STATUS_SUCCEEDED"}"""
             }
-        }) { web }
+        }) { AccountSession(web) }
         assertEquals(VideoRating.Like, repository.rate(identity, VideoRating.Like, VideoRating.None).rating)
         assertEquals(VideoRating.None, repository.rate(identity, VideoRating.None, VideoRating.Like).rating)
         val voted = repository.vote(identity, 0, true).poll!!
@@ -77,7 +98,7 @@ class MediaPostActionsTest {
                 writes += body
                 """{"status":"STATUS_SUCCEEDED"}"""
             }
-        }) { web }
+        }) { AccountSession(web) }
         assertEquals(VideoRating.Like, repository.rate(identity, VideoRating.Like, VideoRating.None).rating)
         assertEquals(VideoRating.None, repository.post(identity)!!.rating)
         assertEquals(VideoRating.None, repository.rate(identity, VideoRating.None, VideoRating.Like).rating)
@@ -88,7 +109,7 @@ class MediaPostActionsTest {
         val writes = mutableListOf<String>()
         val repository = MediaPostRepository(client { path, body ->
             if (path.startsWith("/post/")) html() else { writes += body; """{"status":"STATUS_SUCCEEDED"}""" }
-        }) { web }
+        }) { AccountSession(web) }
         assertTrue(repository.vote(identity, 0, true).poll!!.options.first().selected)
         repository.post(identity)
         assertFalse(repository.vote(identity, 0, false).poll!!.options.first().selected)
@@ -107,7 +128,7 @@ class MediaPostActionsTest {
                 check(release.await(5, TimeUnit.SECONDS))
                 html(prefix = "stale-")
             } else html(prefix = "current-")
-        }) { web }
+        }) { AccountSession(web) }
         repository.post(identity)
         try {
             val old = async(Dispatchers.Default) { repository.post(identity) }
@@ -136,7 +157,7 @@ class MediaPostActionsTest {
                         html(id = id, prefix = "old-")
                     } else html(id = id, prefix = "new-")
                 }
-            }) { web }
+            }) { AccountSession(web) }
             try {
                 val old = async(Dispatchers.Default) { repository.post(identity) }
                 assertTrue(started.await(5, TimeUnit.SECONDS))
@@ -158,7 +179,7 @@ class MediaPostActionsTest {
                 reads += id
                 html(id = id)
             } else """{"status":"STATUS_SUCCEEDED"}"""
-        }) { web }
+        }) { AccountSession(web) }
         repository.post(identity)
         repeat(31) { repository.post(identity.copy(postId = "Ugkx_other_$it")) }
         repository.post(identity) // Touch the oldest entry before adding the 33rd.
@@ -177,7 +198,7 @@ class MediaPostActionsTest {
         val repository = MediaPostRepository(client(context = { native.copy(generation = generation.get()) }) { path, body ->
             if (path.startsWith("/post/")) html(prefix = "${generation.get()}-")
             else { writes += body; """{"status":"STATUS_SUCCEEDED"}""" }
-        }) { it.copy(accessToken = null, webSession = web.webSession) }
+        }) { AccountSession(web.copy(generation = generation.get())) }
         repository.post(identity)
         generation.incrementAndGet()
         repository.rate(identity, VideoRating.Like, VideoRating.None)
@@ -199,7 +220,7 @@ class MediaPostActionsTest {
         }) { path, _ ->
             if (path.startsWith("/post/")) { reads.incrementAndGet(); html() }
             else """{"status":"STATUS_SUCCEEDED"}"""
-        }) { it.copy(accessToken = null, webSession = web.webSession) }
+        }) { AccountSession(next) }
         try {
             val old = async(Dispatchers.Default) { runCatching { repository.post(identity) } }
             assertTrue(captured.await(5, TimeUnit.SECONDS))
@@ -217,7 +238,7 @@ class MediaPostActionsTest {
             if (path.startsWith("/post/")) html()
             else if (++writes == 1) """{"status":"STATUS_FAILED"}"""
             else """{"status":"STATUS_SUCCEEDED"}"""
-        }) { web }
+        }) { AccountSession(web) }
         repository.post(identity)
         assertTrue(runCatching { repository.rate(identity, VideoRating.Like, VideoRating.None) }.isFailure)
         assertEquals("11", repository.rate(identity, VideoRating.Like, VideoRating.None).likes)
@@ -227,18 +248,14 @@ class MediaPostActionsTest {
         val writes = mutableListOf<String>()
         val repository = MediaCommentsRepository(client { path, body -> when {
             path.startsWith("/post/") -> html()
-            path.endsWith("browse") -> """{"commentSimpleboxRenderer":{"submitButton":{"buttonRenderer":{"serviceEndpoint":{
-              "createCommentEndpoint":{"createCommentParams":"CREATE"}}}}},
-              "commentThreadRenderer":{"comment":{"commentRenderer":{"commentId":"thread","contentText":{"simpleText":"Original"},
-                "createReplyParams":"REPLY","actionMenu":{"menuServiceItemRenderer":{"icon":{"iconType":"DELETE"},"serviceEndpoint":{"performCommentActionEndpoint":{"action":"DELETE"}}}},
-                "actionButtons":{"commentActionButtonsRenderer":{"likeButton":{"toggleButtonRenderer":{
-                  "defaultServiceEndpoint":{"performCommentActionEndpoint":{"action":"LIKE"}}}}}}}}}}"""
+            path.endsWith("browse") -> DiscussionFixture.page(DiscussionFixture.comment("thread"))
+                .replace("create-root", "CREATE").replace("reply-create", "REPLY")
             path.endsWith("create_comment") || path.endsWith("create_comment_reply") -> {
                 writes += body
                 """{"status":"STATUS_SUCCEEDED","commentRenderer":{"commentId":"created","contentText":{"simpleText":"Posted"}}}"""
             }
             else -> { writes += body; """{"status":"STATUS_SUCCEEDED"}""" }
-        } }, webContext = { web })
+        } }, coreSession = { AccountSession(web) })
         val target = CommentTarget.Post(identity)
         repository.comments(target, CommentSort.Top, null)
         assertEquals("created", repository.perform(CommentNavigationRequest.SubmitComment(target, "Hello")).comment?.id)
@@ -253,11 +270,11 @@ class MediaPostActionsTest {
 
     @Test fun missingWebAuthorizationDoesNotSendAMutation() = runBlocking {
         var calls = 0
-        val client = MediaClient(OkHttpClient.Builder().addInterceptor { calls++; error("No request expected") }.build()) { native }
-        assertTrue(runCatching { MediaPostRepository(client).rate(identity, VideoRating.Like, VideoRating.None) }.exceptionOrNull() is PostAuthorizationRequiredException)
+        val client = MediaClient(OkHttpClient.Builder().addInterceptor { calls++; error("No request expected") }.build()) { RequestContext() }
+        assertTrue(runCatching { MediaPostRepository(client).rate(identity, VideoRating.Like, VideoRating.None) }.exceptionOrNull() is SignInRequiredException)
         val comments = MediaCommentsRepository(client)
         assertTrue(runCatching { comments.perform(CommentNavigationRequest.SubmitComment(CommentTarget.Post(identity), "Kept draft")) }
-            .exceptionOrNull() is PostAuthorizationRequiredException)
+            .exceptionOrNull() is SignInRequiredException)
         assertEquals(0, calls)
     }
 
@@ -265,7 +282,7 @@ class MediaPostActionsTest {
         var writes = 0
         val repository = MediaPostRepository(client { path, _ ->
             if (path.startsWith("/post/")) html() else { writes++; """{"responseContext":{}}""" }
-        }) { web }
+        }) { AccountSession(web) }
         assertTrue(runCatching { repository.rate(identity, VideoRating.Like, VideoRating.None) }.isFailure)
         assertEquals(2, writes)
     }
@@ -274,10 +291,13 @@ class MediaPostActionsTest {
         var writes = 0
         val client = client { path, _ ->
             if (path.startsWith("/post/")) html().replace("\"performCommentActionEndpoint\":{\"action\":\"LIKE\"}", "\"signInEndpoint\":{}")
-            else { writes++; "{}" }
+            else {
+                writes++
+                DiscussionFixture.page(DiscussionFixture.comment(writable = false), canCreate = false)
+            }
         }
-        assertTrue(runCatching { MediaPostRepository(client) { web }.rate(identity, VideoRating.Like, VideoRating.None) }.exceptionOrNull() is PostAuthorizationRequiredException)
-        val comments = MediaCommentsRepository(client, webContext = { web })
+        assertTrue(runCatching { MediaPostRepository(client) { AccountSession(web) }.rate(identity, VideoRating.Like, VideoRating.None) }.exceptionOrNull() is PostAuthorizationRequiredException)
+        val comments = MediaCommentsRepository(client, coreSession = { AccountSession(web) })
         val target = CommentTarget.Post(identity)
         comments.comments(target, CommentSort.Top, null)
         assertTrue(runCatching { comments.perform(CommentNavigationRequest.SubmitComment(target, "Kept draft")) }

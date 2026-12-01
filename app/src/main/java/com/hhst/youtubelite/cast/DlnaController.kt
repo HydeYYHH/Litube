@@ -7,16 +7,20 @@ import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.player.engine.CastSource
 import com.yinnho.upnpcast.DLNACast
-import kotlinx.coroutines.CoroutineScope
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,9 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.ensureActive
-import kotlin.coroutines.coroutineContext
 
 data class DlnaUiState(
     val available: Boolean = false,
@@ -40,6 +41,8 @@ data class DlnaUiState(
 
 interface DlnaEngine {
     suspend fun search(timeoutMs: Long): List<DLNACast.Device>
+    suspend fun supportsDash(device: DLNACast.Device): Boolean = false
+    suspend fun mediaCapabilities(device: DLNACast.Device): DlnaMediaCapabilities = DlnaMediaCapabilities(dash = supportsDash(device))
     suspend fun cast(device: DLNACast.Device, url: String, title: String, mimeType: String): Boolean
     /** Confirm the newly opened media before publishing controls or sending a seek/pause. */
     suspend fun awaitMediaReady(url: String) = Unit
@@ -78,6 +81,7 @@ class DlnaController(
     private var initialized = false
     private var lastSource: CastSource? = null
     private var lastStreamUrl: String? = null
+    private var lastMimeType = "video/mp4"
     private var lastDevice: DLNACast.Device? = null
     private var lastRemotePosition = 0L
     private var transportPending = false
@@ -140,11 +144,33 @@ class DlnaController(
     }
 
     /**
-     * DLNA has no session handshake — the cast itself is the connection, so [selectDevice]
-     * must run first. A [positionMs] resume lands as a follow-up seek because
-     * SetAVTransportURI always starts at 0.
+     * DLNA has no session handshake — the cast itself is the connection, so [selectDevice] must run first.
+     * A [positionMs] resume lands as a follow-up seek because SetAVTransportURI always starts at 0.
      */
-    suspend fun startCasting(source: CastSource, positionMs: Long, streamUrl: String, autoplay: Boolean = true): Boolean {
+    suspend fun supportsDash(): Boolean {
+        val id = selectedId ?: return false
+        val device = endpoints[id] ?: return false
+        val supported = engine.supportsDash(device)
+        if (id != selectedId) throw CancellationException("The selected renderer changed")
+        return supported
+    }
+
+    internal val selectedRendererId: String? get() = selectedId
+
+    suspend fun mediaCapabilities(): DlnaMediaCapabilities {
+        val id = selectedId ?: return DlnaMediaCapabilities()
+        val device = endpoints[id] ?: return DlnaMediaCapabilities()
+        val supported = engine.mediaCapabilities(device)
+        if (id != selectedId) throw CancellationException("The selected renderer changed")
+        return supported
+    }
+
+    suspend fun startCasting(source: CastSource, positionMs: Long, streamUrl: String, autoplay: Boolean = true): Boolean =
+        startCasting(source, positionMs, streamUrl, autoplay,
+            source.video?.mimeType?.takeIf(String::isNotBlank) ?: "video/mp4")
+
+    suspend fun startCasting(source: CastSource, positionMs: Long, streamUrl: String,
+        autoplay: Boolean, mimeType: String): Boolean {
         initialize()
         val device = endpoints[selectedId]
         if (device == null) {
@@ -156,9 +182,7 @@ class DlnaController(
         val generation = ++sessionGeneration
         loadJob?.cancel()
         pollJob?.cancel()
-        // Fence commands from the previous media before the first transport suspension.
-        // A queued Pause can otherwise return "old session" while a quality reload is in
-        // flight and incorrectly fail the still-old remote player's generation.
+        // Fence commands from the previous media before the first transport suspension; a queued Pause can otherwise return "old session" and fail the still-old remote player's generation.
         val pendingPlayer = player
         pendingPlayer?.loading(source, positionMs.coerceAtLeast(0), autoplay)
         lastRemotePosition = positionMs.coerceAtLeast(0)
@@ -172,7 +196,7 @@ class DlnaController(
                         transportPending = true
                         val ok = withTimeout(LOAD_TIMEOUT_MS) {
                             engine.cast(device, streamUrl, source.title,
-                                source.video?.mimeType?.takeIf(String::isNotBlank) ?: "video/mp4")
+                                mimeType)
                         }
                         if (ok && generation == sessionGeneration) {
                             stage = "media_ready"
@@ -210,6 +234,7 @@ class DlnaController(
         }
         lastSource = source
         lastStreamUrl = streamUrl
+        lastMimeType = mimeType
         lastDevice = device
         val p = player ?: playerFactory(scope, sessionEngine(), ::reloadMedia)
         player = p
@@ -275,8 +300,7 @@ class DlnaController(
         if (failed) onSessionFailed?.invoke() else onSessionEnded?.invoke()
     }
 
-    /** Stops the renderer and returns the last known remote position (session callbacks fire
-     *  only via the poll's echo path). */
+    /** Stops the renderer and returns the last known remote position (session callbacks fire only via the poll's echo path). */
     fun stopCasting(): Long {
         val hadSession = transportPending || player != null || loadJob != null
         transportPending = false
@@ -314,6 +338,7 @@ class DlnaController(
         selectedId = null
         lastSource = null
         lastStreamUrl = null
+        lastMimeType = "video/mp4"
         lastDevice = null
         _state.update {
             it.copy(
@@ -337,8 +362,7 @@ class DlnaController(
                     if (generation != sessionGeneration) return@withLock false
                     engine.clearProgressCache()
                     val started = withTimeout(LOAD_TIMEOUT_MS) {
-                        engine.cast(device, url, source.title,
-                            source.video?.mimeType?.takeIf(String::isNotBlank) ?: "video/mp4")
+                        engine.cast(device, url, source.title, lastMimeType)
                     }
                     if (started && generation == sessionGeneration) {
                         stage = "media_ready"
@@ -384,13 +408,12 @@ class DlnaController(
         override suspend fun stop() = command { engine.stop() }
     }
 
-    /** A local-network change invalidates the socket factory and usually the renderer address:
-     *  end the in-flight session (with a report) instead of continuing on a dead connection. */
+    /** A local-network change invalidates the socket factory and usually the renderer address: end the in-flight session instead of continuing on a dead connection. */
     internal fun onLocalNetworkChanged() {
         scope.launch {
             val generation = sessionGeneration
             if (!_state.value.session && !transportPending) return@launch
-            reportFailure(java.io.IOException("Local network changed during casting"), lastSource?.videoId, "network")
+            reportFailure(IOException("Local network changed during casting"), lastSource?.videoId, "network")
             endRemoteSession(generation, failed = true)
         }
     }
@@ -423,8 +446,7 @@ class DlnaController(
         private const val SEARCH_INTERVAL_MS = 15_000L
         private const val POLL_INTERVAL_MS = 1_000L
         private const val COMMAND_TIMEOUT_MS = 10_000L
-        // Description, SetURI and Play each have their own HTTP deadline. A slow renderer
-        // must not spend the entire resume/pause budget merely opening its media.
+        // Description, SetURI and Play each have their own HTTP deadline; a slow renderer must not spend the entire resume/pause budget merely opening its media.
         private const val LOAD_TIMEOUT_MS = 30_000L
         private const val READY_TIMEOUT_MS = 25_000L
         private const val MAX_INACTIVE_POLLS = 30

@@ -5,4 +5,14 @@
         <item quantity="few">и још %1$d везе</item>
         <item quantity="other">и још %1$d веза</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s преглед</item>
+        <item quantity="few">%1$s прегледа</item>
+        <item quantity="other">%1$s прегледа</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s видео</item>
+        <item quantity="few">%1$s видео</item>
+        <item quantity="other">%1$s видео</item>
+    </plurals>
 </resources>

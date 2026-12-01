@@ -32,19 +32,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -67,8 +69,7 @@ fun GestureOverlays(
     modifier: Modifier = Modifier,
     insetDp: Int = 0,
 ) {
-    // Read the pointer-rate state here, not in the caller: gesture updates
-    // then recompose only this overlay tree.
+    // Read the pointer-rate state here, not in the caller: gesture updates then recompose only this overlay tree.
     val g = gestureState.value ?: return
     BoxWithConstraints(modifier) {
         val side = PlayerUi.gestureSideInsetDp(maxWidth.value.roundToInt(), insetDp).dp
@@ -158,8 +159,8 @@ private fun DirectionalArrows(forward: Boolean, phase: State<Float>, animate: Bo
             val count = paths.size.toFloat()
             val distance = (phase.value * count - order + count) % count
             val alpha = if (animate) .25f + .75f * (1f - abs(distance - .5f)).coerceIn(0f, 1f) else 1f
-            drawPath(path, Color.White.copy(alpha = alpha), style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = 2.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            drawPath(path, Color.White.copy(alpha = alpha), style = Stroke(
+                width = 2.dp.toPx(), join = StrokeJoin.Round))
         }
     }
 }
@@ -213,7 +214,7 @@ private fun SpeedHoldOverlay(modifier: Modifier = Modifier) {
     }
 }
 
-/** Shows only the signed offset; the time bar carries the target position. */
+/** Scrub bubble: signed offset only; the time bar carries the target position. */
 @Composable
 private fun ScrubBubbleOverlay(state: GestureUi.Scrub, modifier: Modifier = Modifier) {
     val deltaLabel = PlayerUi.offsetHint(state.deltaMs)
@@ -223,8 +224,8 @@ private fun ScrubBubbleOverlay(state: GestureUi.Scrub, modifier: Modifier = Modi
 }
 
 /**
- * Volume/brightness rail sits on the opposite edge from the gesture so the hand does
- * not cover the feedback; fill uses scaleY so ticks don't relayout the track.
+ * Volume/brightness rail sits on the opposite edge from the gesture so the hand does not cover the
+ * feedback; fill uses scaleY so ticks don't relayout the track.
  */
 @Composable
 private fun EdgeSliderOverlay(state: GestureUi.EdgeSlider, modifier: Modifier = Modifier) {
@@ -278,8 +279,8 @@ private fun EdgeSliderOverlay(state: GestureUi.EdgeSlider, modifier: Modifier = 
 }
 
 /**
- * Sponsor pre-skip countdown; tapping anywhere cancels. The 48 dp touch minimum wraps
- * the box invisibly — [onVisualHeight] reports drawn height so subtitles clear visible bounds only.
+ * Sponsor pre-skip countdown; tapping anywhere cancels. The 48 dp touch minimum wraps the box
+ * invisibly — [onVisualHeight] reports drawn height so subtitles clear visible bounds only.
  */
 @Composable
 fun SponsorCountdownCard(
@@ -288,8 +289,7 @@ fun SponsorCountdownCard(
     modifier: Modifier = Modifier,
     onVisualHeight: (Int) -> Unit = {},
 ) {
-    // Caller gates presence; the tag sits on the touch box so tests read the full
-    // touch layout, not the centered visual.
+    // Tag sits on the touch box so tests read the full touch layout, not the centered visual.
     val cancelLabel = stringResource(R.string.cancel)
     Box(modifier.testTag("player-sponsor-countdown")
         .clickable(onClickLabel = cancelLabel, onClick = onCancel)

@@ -1,8 +1,5 @@
 package com.hhst.youtubelite.channel.presentation
 
-import com.hhst.youtubelite.ui.design.labelResource
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -24,22 +21,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
-import com.hhst.youtubelite.post.domain.PostDetailAction
-import com.hhst.youtubelite.post.presentation.PostCardInteractions
-import com.hhst.youtubelite.watch.domain.VideoRating
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.channel.domain.*
-import com.hhst.youtubelite.post.domain.PostIdentity
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.post.domain.PostDetailAction
 import com.hhst.youtubelite.post.domain.PostMenuAction
 import com.hhst.youtubelite.post.domain.PostSummary
+import com.hhst.youtubelite.post.presentation.PostCardInteractions
 import com.hhst.youtubelite.post.presentation.PostImageCarousel
+import com.hhst.youtubelite.post.presentation.PostPollChoices
 import com.hhst.youtubelite.ui.design.AppIcon
 import com.hhst.youtubelite.ui.design.AppIconButton
 import com.hhst.youtubelite.ui.design.AppText
@@ -47,6 +45,14 @@ import com.hhst.youtubelite.ui.design.Artwork
 import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
 import com.hhst.youtubelite.ui.design.MenuSheetItem
+import com.hhst.youtubelite.ui.design.SkeletonBox
+import com.hhst.youtubelite.ui.design.SkeletonCircle
+import com.hhst.youtubelite.ui.design.SkeletonPill
+import com.hhst.youtubelite.ui.design.SkeletonRadius
+import com.hhst.youtubelite.ui.design.SkeletonTextLine
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.rememberShimmerBrush
+import com.hhst.youtubelite.watch.domain.VideoRating
 
 @Composable
 fun ChannelShortsTab(
@@ -58,7 +64,7 @@ fun ChannelShortsTab(
     onAction: (ChannelAction) -> Unit,
     production: Boolean = false,
     canPage: Boolean = false,
-    append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    append: AppendState = AppendState.Idle,
     subscribePending: Boolean = false,
 ) {
     val viewport = rememberUpdatedState(width)
@@ -92,9 +98,9 @@ fun ChannelShortsTab(
                 items(rows.size, key = { "shorts-${rows[it].first().id}" }, contentType = { "shorts-row" }) { rowIndex ->
                     val row = rows[rowIndex]
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = ChannelLayout.ShortsOuterInset.dp, vertical = 0.dp)
-                            .padding(bottom = ChannelLayout.ShortsRowGap.dp),
-                        horizontalArrangement = Arrangement.spacedBy(ChannelLayout.ShortsGap.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = ChannelLayout.SHORTS_OUTER_INSET.dp, vertical = 0.dp)
+                            .padding(bottom = ChannelLayout.SHORTS_ROW_GAP.dp),
+                        horizontalArrangement = Arrangement.spacedBy(ChannelLayout.SHORTS_GAP.dp),
                     ) {
                         row.forEach { short ->
                             ShortCard(short, cardWidth, cardHeight, onAction, production)
@@ -104,12 +110,12 @@ fun ChannelShortsTab(
                 }
             }
         }
-        if (canPage || append != com.hhst.youtubelite.home.domain.AppendState.Idle) item(key = "channel-shorts-append") {
+        if (canPage || append != AppendState.Idle) item(key = "channel-shorts-append") {
             Box(Modifier.fillMaxWidth().padding(16.dp).testTag("channel-shorts-append"), contentAlignment = Alignment.Center) {
                 when (append) {
-                    com.hhst.youtubelite.home.domain.AppendState.Loading ->
+                    AppendState.Loading ->
                         AppText(stringResource(R.string.ui_loading), color = DesignTokens.Secondary)
-                    com.hhst.youtubelite.home.domain.AppendState.Failed ->
+                    AppendState.Failed ->
                         AppText(stringResource(R.string.ui_couldn_t_load_more_shorts_tap_to_retry),
                             Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAction(ChannelAction.LoadShortsNext) }.padding(8.dp),
                             color = DesignTokens.Secondary)
@@ -123,14 +129,14 @@ fun ChannelShortsTab(
 @Composable
 private fun ShortCard(
     short: ChannelShort,
-    cardWidth: androidx.compose.ui.unit.Dp,
-    cardHeight: androidx.compose.ui.unit.Dp,
+    cardWidth: Dp,
+    cardHeight: Dp,
     onAction: (ChannelAction) -> Unit,
     production: Boolean = false,
 ) {
     Box(
         Modifier.width(cardWidth).height(cardHeight)
-            .clip(RoundedCornerShape(ChannelLayout.ShortsCardRadius.dp))
+            .clip(RoundedCornerShape(ChannelLayout.SHORTS_CARD_RADIUS.dp))
             .clickable(role = Role.Button) { onAction(ChannelAction.OpenShort(short.id)) }
             .testTag("channel-short-${short.id}"),
     ) {
@@ -167,7 +173,7 @@ fun ChannelLiveTab(
     state: LazyListState,
     onAction: (ChannelAction) -> Unit,
     canPage: Boolean = false,
-    append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    append: AppendState = AppendState.Idle,
     subscribePending: Boolean = false,
 ) {
     val viewport = rememberUpdatedState(width)
@@ -196,12 +202,12 @@ fun ChannelLiveTab(
             ChannelSection.Failed -> item { SectionStatus(ChannelTab.Live, section, onAction) }
             is ChannelSection.Ready -> {
                 val tile = ChannelLayout.liveTile(width)
-                val outer = if (columns == 1) 0.dp else ChannelLayout.LiveInset.dp
-                val duo = if (columns == 1) ChannelLayout.LiveInset.dp else 0.dp
+                val outer = if (columns == 1) 0.dp else ChannelLayout.LIVE_INSET.dp
+                val duo = if (columns == 1) ChannelLayout.LIVE_INSET.dp else 0.dp
                 items(rows.size, key = { "live-${rows[it].first().id}" }, contentType = { "live-row" }) { rowIndex ->
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = outer),
-                        horizontalArrangement = Arrangement.spacedBy(ChannelLayout.LiveGap.dp),
+                        horizontalArrangement = Arrangement.spacedBy(ChannelLayout.LIVE_GAP.dp),
                     ) {
                         rows[rowIndex].forEach { video ->
                             Box(Modifier.weight(1f).padding(horizontal = duo)) {
@@ -213,12 +219,12 @@ fun ChannelLiveTab(
                 }
             }
         }
-        if (canPage || append != com.hhst.youtubelite.home.domain.AppendState.Idle) item(key = "channel-live-append") {
+        if (canPage || append != AppendState.Idle) item(key = "channel-live-append") {
             Box(Modifier.fillMaxWidth().padding(16.dp).testTag("channel-live-append"), contentAlignment = Alignment.Center) {
                 when (append) {
-                    com.hhst.youtubelite.home.domain.AppendState.Loading ->
+                    AppendState.Loading ->
                         AppText(stringResource(R.string.ui_loading), color = DesignTokens.Secondary)
-                    com.hhst.youtubelite.home.domain.AppendState.Failed ->
+                    AppendState.Failed ->
                         AppText(stringResource(R.string.ui_couldn_t_load_more_streams_tap_to_retry),
                             Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAction(ChannelAction.LoadLiveNext) }.padding(8.dp),
                             color = DesignTokens.Secondary)
@@ -246,15 +252,15 @@ private fun LiveCard(video: ChannelLiveVideo, tile: Boolean, onAction: (ChannelA
         }
     } else {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = ChannelLayout.LiveRowHeight.dp)
+            Modifier.fillMaxWidth().heightIn(min = ChannelLayout.LIVE_ROW_HEIGHT.dp)
                 .clickable(role = Role.Button) { onAction(ChannelAction.OpenLive(video.id)) }
                 .testTag("channel-live-${video.id}"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LiveThumbnail(
                 video,
-                Modifier.width(ChannelLayout.LiveThumbnailWidth.dp)
-                    .height(ChannelLayout.LiveThumbnailHeight.dp),
+                Modifier.width(ChannelLayout.LIVE_THUMBNAIL_WIDTH.dp)
+                    .height(ChannelLayout.LIVE_THUMBNAIL_HEIGHT.dp),
             )
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
@@ -303,7 +309,7 @@ fun ChannelPostsTab(
     onAction: (ChannelAction) -> Unit,
     production: Boolean = false,
     canPage: Boolean = false,
-    append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    append: AppendState = AppendState.Idle,
     subscribePending: Boolean = false,
     postInteractions: PostCardInteractions? = null,
 ) {
@@ -331,12 +337,12 @@ fun ChannelPostsTab(
                 )
             }
         }
-        if (canPage || append != com.hhst.youtubelite.home.domain.AppendState.Idle) item(key = "channel-posts-append") {
+        if (canPage || append != AppendState.Idle) item(key = "channel-posts-append") {
             Box(Modifier.fillMaxWidth().padding(16.dp).testTag("channel-posts-append"), contentAlignment = Alignment.Center) {
                 when (append) {
-                    com.hhst.youtubelite.home.domain.AppendState.Loading ->
+                    AppendState.Loading ->
                         AppText(stringResource(R.string.ui_loading), color = DesignTokens.Secondary)
-                    com.hhst.youtubelite.home.domain.AppendState.Failed ->
+                    AppendState.Failed ->
                         AppText(stringResource(R.string.ui_couldn_t_load_more_posts_tap_to_retry),
                             Modifier.clip(RoundedCornerShape(8.dp)).clickable { onAction(ChannelAction.LoadPostsNext) }.padding(8.dp),
                             color = DesignTokens.Secondary)
@@ -431,7 +437,7 @@ private fun PostCard(
             }
         }
         (interaction?.post?.poll ?: post.poll)?.let { poll ->
-            com.hhst.youtubelite.post.presentation.PostPollChoices(poll, pending != null, Modifier.padding(start = 48.dp, top = 12.dp),
+            PostPollChoices(poll, pending != null, Modifier.padding(start = 48.dp, top = 12.dp),
                 pendingOption = (pending as? PostDetailAction.Vote)?.option) {
                 if (interactions != null) interactions.perform(post.identity, PostDetailAction.Vote(it, !poll.options[it].selected))
                 else onAction(ChannelAction.OpenPost(post.identity))
@@ -500,8 +506,8 @@ private fun ChannelSortChips(
         ) {
             ChannelSortOption.entries.forEach { option ->
                 Box(
-                    Modifier.defaultMinSize(minHeight = ChannelLayout.FilterChipHeight.dp)
-                        .clip(RoundedCornerShape(ChannelLayout.FilterChipRadius.dp))
+                    Modifier.defaultMinSize(minHeight = ChannelLayout.FILTER_CHIP_HEIGHT.dp)
+                        .clip(RoundedCornerShape(ChannelLayout.FILTER_CHIP_RADIUS.dp))
                         .background(if (option == selected) DesignTokens.Ink else DesignTokens.Surface)
                         .clickable(role = Role.RadioButton) { onSelect(option) }
                         .padding(horizontal = 12.dp)
@@ -536,19 +542,17 @@ private fun SectionStatus(
 ) {
     val key = tab.name.lowercase()
     Box(
-        Modifier.fillMaxWidth().height(240.dp).testTag(
+        Modifier.fillMaxWidth().heightIn(min = 240.dp).testTag(
             when (section) {
                 ChannelSection.Loading -> "channel-$key-loading"
                 ChannelSection.Empty -> "channel-$key-empty"
                 else -> "channel-$key-failed"
             },
         ),
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (section is ChannelSection.Loading) Alignment.TopStart else Alignment.Center,
     ) {
         when (section) {
-            ChannelSection.Loading -> CircularProgressIndicator(
-                Modifier.size(32.dp), strokeWidth = 2.5.dp, color = DesignTokens.Secondary,
-            )
+            ChannelSection.Loading -> ChannelSectionSkeleton(tab, Modifier.fillMaxWidth())
             ChannelSection.Empty -> AppText(
                 when (tab) {
                     ChannelTab.Shorts -> stringResource(R.string.ui_no_shorts_yet)
@@ -610,5 +614,59 @@ fun ChannelCommunityMenuSheets(
             paneTitle = stringResource(R.string.a11y_post_actions),
         )
         else -> Unit
+    }
+}
+
+@Composable
+internal fun ChannelSectionSkeleton(tab: ChannelTab, modifier: Modifier = Modifier, width: Float = 400f) {
+    val brush = rememberShimmerBrush()
+    when (tab) {
+        ChannelTab.Shorts -> {
+            val cols = ChannelLayout.shortsColumns(width).coerceAtLeast(2)
+            Row(
+                modifier.padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                repeat(cols) {
+                    SkeletonBox(Modifier.weight(1f).aspectRatio(2f / 3f), radiusDp = 8, brush = brush)
+                }
+            }
+        }
+        ChannelTab.Posts -> Column(
+            modifier.padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SkeletonCircle(40.dp, brush)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SkeletonTextLine(0.45f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+                    SkeletonTextLine(0.28f, 11.dp, SkeletonRadius.SUBTITLE, brush)
+                }
+            }
+            SkeletonTextLine(0.95f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+            SkeletonTextLine(0.75f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+            SkeletonBox(Modifier.fillMaxWidth().aspectRatio(1f), SkeletonRadius.CARD, brush)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SkeletonPill(56.dp, 24.dp, brush)
+                    SkeletonPill(32.dp, 24.dp, brush)
+                }
+                SkeletonPill(52.dp, 24.dp, brush)
+            }
+        }
+        else -> Column(
+            modifier.padding(horizontal = ChannelLayout.LIST_ROW_INSET.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            repeat(3) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SkeletonBox(Modifier.size(ChannelLayout.THUMBNAIL_WIDTH.dp, ChannelLayout.THUMBNAIL_HEIGHT.dp), ChannelLayout.THUMBNAIL_RADIUS.toInt(), brush)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SkeletonTextLine(0.86f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+                        SkeletonTextLine(0.54f, 12.dp, SkeletonRadius.SUBTITLE, brush)
+                    }
+                }
+            }
+        }
     }
 }

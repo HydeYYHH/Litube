@@ -6,4 +6,16 @@
         <item quantity="other">ועוד %1$d קישורים</item>
         <item quantity="many">ועוד %1$d קישורים</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s צפייה</item>
+        <item quantity="two">%1$s צפיות</item>
+        <item quantity="many">%1$s צפיות</item>
+        <item quantity="other">%1$s צפיות</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s סרטון</item>
+        <item quantity="two">%1$s סרטונים</item>
+        <item quantity="many">%1$s סרטונים</item>
+        <item quantity="other">%1$s סרטונים</item>
+    </plurals>
 </resources>

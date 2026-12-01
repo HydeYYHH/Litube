@@ -26,12 +26,7 @@ data class SaveSheetState(
     val pending: Boolean = false,
 )
 
-/**
- * Shared live save-sheet flow for hosts that keep no sheet state of their own
- * (playlist entries, history rows, search results). Watch and Home deliberately keep
- * SavedStateHandle-backed overlay copies so an open sheet survives rotation and process
- * death; moving them here would need SavedState plumbing and is not worth the contract risk.
- */
+/** Shared live save-sheet for hosts without sheet state; Watch/Home keep SavedStateHandle overlays (rotation/process-death) and stay out. */
 class SaveSheetController(
     private val repository: SaveRepository,
     private val scope: CoroutineScope,
@@ -85,11 +80,23 @@ class SaveSheetController(
     fun toggle(choice: SaveChoice) {
         val sheet = _state.value ?: return
         if (sheet.pending) return
-        val target = !choice.contains
+        val previous = choice.contains
+        val target = !previous
         sheetEpoch++
         sheetJob?.cancel()
         val owner = sheetOwner()
-        _state.update { it?.copy(pending = true) }
+        fun rollbackChoice() {
+            edit(sheet.videoId) { current ->
+                current.copy(pending = false, choices = current.choices?.map {
+                    if (it.id == choice.id) it.copy(contains = previous) else it
+                })
+            }
+        }
+        _state.update { current ->
+            current?.copy(pending = true, choices = current.choices?.map {
+                if (it.id == choice.id) it.copy(contains = target) else it
+            })
+        }
         sheetJob = scope.launch {
             try {
                 repository.setContaining(choice.id, sheet.videoId, target)
@@ -99,7 +106,10 @@ class SaveSheetController(
                         if (it.id == choice.id) it.copy(contains = target) else it
                     })
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (owns(owner)) rollbackChoice()
+                throw cancelled
+            }
             catch (_: SignInRequiredException) {
                 if (owns(owner)) {
                     close()
@@ -108,12 +118,14 @@ class SaveSheetController(
             }
             catch (error: UnconfirmedActionException) {
                 if (owns(owner)) {
-                    fail(sheet.videoId, UNCONFIRMED, "save_playlist_toggle", error)
+                    rollbackChoice()
+                    onNotice(failure("save_playlist_toggle", UNCONFIRMED, error))
                 }
             }
             catch (error: Exception) {
                 if (owns(owner)) {
-                    fail(sheet.videoId, "Couldn't update this playlist. Try again.", "save_playlist_toggle", error)
+                    rollbackChoice()
+                    onNotice(failure("save_playlist_toggle", "Couldn't update this playlist. Try again.", error))
                 }
             }
         }

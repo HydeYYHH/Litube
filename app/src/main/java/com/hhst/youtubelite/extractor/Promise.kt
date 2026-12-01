@@ -13,11 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 
-/**
- * Pass autostart `false` when the caller must finish registering this promise
- * (in-flight tables, [whenDone] listeners) before [work] can settle and mutate
- * those same structures.
- */
+/** Pass `autostart=false` when the caller must register listeners before [work] can settle and mutate them. */
 class Promise<T>(
     val value: T,
     private val scope: CoroutineScope = DEFAULT_SCOPE,
@@ -86,7 +82,6 @@ class Promise<T>(
         value.block()
     }
 
-    /** Runs [listener] once after settlement (success or failure). */
     fun whenDone(listener: () -> Unit) {
         val runNow: Boolean
         synchronized(doneLock) {

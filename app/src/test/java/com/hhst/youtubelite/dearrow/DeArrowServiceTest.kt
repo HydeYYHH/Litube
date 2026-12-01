@@ -4,12 +4,15 @@ import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.MemoryPrefStore
 import com.hhst.youtubelite.extension.PreferenceKeys
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -240,7 +243,7 @@ class DeArrowServiceTest {
             val second = async(Dispatchers.Default) { service.branding("V") }
             first.cancel()
             val third = async(Dispatchers.Default) { service.branding("V") }
-            kotlinx.coroutines.withTimeout(3_000) {
+            withTimeout(3_000) {
                 assertEquals("Shared", second.await()?.title)
                 assertEquals("Shared", third.await()?.title)
             }
@@ -256,7 +259,7 @@ class DeArrowServiceTest {
                 .setBodyDelay(200, TimeUnit.MILLISECONDS))
             val service = service(server)
             val requests = (1..32).map { async(Dispatchers.Default) { service.branding("V") } }
-            kotlinx.coroutines.withTimeout(3_000) { requests.forEach { assertEquals("Shared", it.await()?.title) } }
+            withTimeout(3_000) { requests.forEach { assertEquals("Shared", it.await()?.title) } }
             assertEquals(1, server.requestCount)
         } finally { server.shutdown() }
     }
@@ -265,18 +268,18 @@ class DeArrowServiceTest {
         val server = MockWebServer()
         server.start()
         try {
-            server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             val prefs = enabledPrefs()
             val service = service(server, prefs)
             val pending = async(Dispatchers.Default) { service.branding("V") }
             assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             prefs.importPreferences(mapOf(PreferenceKeys.DEARROW_TITLES to false,
                 PreferenceKeys.DEARROW_THUMBNAILS to false), null)
-            val failure = kotlinx.coroutines.withTimeout(1_000) { runCatching { pending.await() }.exceptionOrNull() }
-            assertTrue(failure is kotlinx.coroutines.CancellationException)
+            val failure = withTimeout(1_000) { runCatching { pending.await() }.exceptionOrNull() }
+            assertTrue(failure is CancellationException)
             prefs.setEnabled(PreferenceKeys.DEARROW_TITLES, true)
             server.enqueue(MockResponse().setBody(bucket("V" to entry(titles = title("Retry")))))
-            assertEquals("Retry", kotlinx.coroutines.withTimeout(3_000) { service.branding("V") }?.title)
+            assertEquals("Retry", withTimeout(3_000) { service.branding("V") }?.title)
             assertEquals(2, server.requestCount)
         } finally { server.shutdown() }
     }
@@ -294,18 +297,18 @@ class DeArrowServiceTest {
         val server = MockWebServer()
         server.start()
         try {
-            server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             val service = service(server)
             val pending = async(Dispatchers.Default) { service.branding("V") }
             assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             service.clear()
-            val failure = kotlinx.coroutines.withTimeout(1_000) { runCatching { pending.await() }.exceptionOrNull() }
-            assertTrue(failure is kotlinx.coroutines.CancellationException)
+            val failure = withTimeout(1_000) { runCatching { pending.await() }.exceptionOrNull() }
+            assertTrue(failure is CancellationException)
             server.enqueue(MockResponse().setBody(bucket("V" to entry(titles = title("Fresh")))))
-            assertEquals("Fresh", kotlinx.coroutines.withTimeout(3_000) { service.branding("V") }?.title)
+            assertEquals("Fresh", withTimeout(3_000) { service.branding("V") }?.title)
             service.clear()
             server.enqueue(MockResponse().setBody(bucket("V" to entry(titles = title("Newest")))))
-            assertEquals("Newest", kotlinx.coroutines.withTimeout(3_000) { service.branding("V") }?.title)
+            assertEquals("Newest", withTimeout(3_000) { service.branding("V") }?.title)
             assertEquals(3, server.requestCount)
         } finally { server.shutdown() }
     }

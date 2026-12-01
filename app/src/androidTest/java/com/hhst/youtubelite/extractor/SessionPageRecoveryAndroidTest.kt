@@ -2,13 +2,7 @@ package com.hhst.youtubelite.extractor
 
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
-import org.junit.Assert.*
-import org.junit.Rule
-import org.junit.Test
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
@@ -23,6 +17,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLHandshakeException
+import kotlin.jvm.functions.Function0
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
 
 class SessionPageRecoveryAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ExtractionTestActivity::class.java)
@@ -41,7 +44,7 @@ class SessionPageRecoveryAndroidTest {
 
     @Test fun handshakeEofRecoversWithoutRefreshingIdentity() {
         var calls = 0
-        val requests = mutableListOf<okhttp3.Request>()
+        val requests = mutableListOf<Request>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             requests += chain.request()
             if (++calls == 1) throw SSLHandshakeException("connection closed").apply { initCause(EOFException()) }
@@ -118,18 +121,18 @@ class SessionPageRecoveryAndroidTest {
 
 /** Tests only the page reader: never publishes fixture configuration or touches cookies. */
 internal object SessionPageFixture {
-    fun response(request: okhttp3.Request, code: Int = 200): Response = Response.Builder()
+    fun response(request: Request, code: Int = 200): Response = Response.Builder()
         .request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
         .body("recovered".toResponseBody()).build()
 
     fun read(client: OkHttpClient, current: () -> Boolean = { true }): String {
         val sessions = YoutubeSessionProvider(InstrumentationRegistry.getInstrumentation().targetContext, client)
         val method = YoutubeSessionProvider::class.java.getDeclaredMethod("readPage", String::class.java,
-            String::class.java, Map::class.java, Long::class.javaPrimitiveType, kotlin.jvm.functions.Function0::class.java)
+            String::class.java, Map::class.java, Long::class.javaPrimitiveType, RequestContext::class.java, Function0::class.java)
             .apply { isAccessible = true }
         return try {
             method.invoke(sessions, "https://www.youtube.com/watch?v=abcdefghijk", "fixture",
-                emptyMap<String, String>(), System.nanoTime() + TimeUnit.SECONDS.toNanos(20), current) as String
+                emptyMap<String, String>(), System.nanoTime() + TimeUnit.SECONDS.toNanos(20), RequestContext(), current) as String
         } catch (failure: InvocationTargetException) { throw failure.targetException }
     }
 

@@ -1,19 +1,27 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.extractor
 
 import android.os.Bundle
 import android.os.SystemClock
+import android.webkit.CookieManager
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.data.media.MediaHomeRepository
-import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.MediaSearchRepository
+import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.PlaybackWatchReporting
 import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.home.domain.HomePage
 import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.player.engine.PlaybackApi
 import com.hhst.youtubelite.watch.WatchActivity
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
+import com.liskovsoft.youtubeapi.videoinfo.V2.browsePage
+import com.liskovsoft.youtubeapi.videoinfo.V2.homeQuery
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -22,9 +30,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -63,7 +71,7 @@ class AnonymousFormationAndroidTest {
 
     private fun identity(): JSONObject {
         val snapshot = MediaSession.snapshot()
-        val cookie = android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
+        val cookie = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
         fun fingerprint(value: String?): String = value?.takeIf(String::isNotBlank)?.let {
             MessageDigest.getInstance("SHA-256").digest(it.toByteArray())
                 .joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
@@ -88,7 +96,7 @@ class AnonymousFormationAndroidTest {
         File(context.filesDir, "anonymous-formation-identity.json").writeText(before.toString())
         record("identity", before)
 
-        fun homeIds(page: com.hhst.youtubelite.home.domain.HomePage): JSONObject {
+        fun homeIds(page: HomePage): JSONObject {
             val videos = page.items.filterIsInstance<FeedItem.Video>()
             return JSONObject().put("count", videos.size)
                 .put("videoIds", JSONArray(videos.take(48).map { it.id }))
@@ -118,21 +126,21 @@ class AnonymousFormationAndroidTest {
         record("home_after", homeIds(after).put("watched", watched))
 
         // The web client profile reads the same identity: the browser-comparison arm.
-        val client = koin.get<com.hhst.youtubelite.data.media.MediaClient>()
+        val client = koin.get<MediaClient>()
         val webProbe = JSONObject()
         client.read { identity, http ->
             for (name in listOf("native", "web_profile")) {
-                val query2 = com.liskovsoft.youtubeapi.videoinfo.V2.homeQuery(context = identity)
+                val homeRequest = homeQuery(context = identity)
                 val body = if (name == "web_profile") {
-                    JSONObject(query2.body).apply {
+                    JSONObject(homeRequest.body).apply {
                         getJSONObject("context").getJSONObject("client").put("clientName", "WEB")
                             .put("clientVersion", "2.20240701.00.00")
                     }.toString()
-                } else query2.body
-                val reply = http.execute(com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest(
-                    "POST", query2.url, query2.headers, body))
+                } else homeRequest.body
+                val reply = http.execute(HttpRequest(
+                    "POST", homeRequest.url, homeRequest.headers, body))
                 val page = runCatching {
-                    com.liskovsoft.youtubeapi.videoinfo.V2.browsePage(reply.body)
+                    browsePage(reply.body)
                 }.getOrNull()
                 val ids = JSONArray()
                 val channels = JSONArray()

@@ -1,11 +1,14 @@
 package com.hhst.youtubelite.watch.data
 
+import com.hhst.youtubelite.explore.data.FixtureExploreRepository
+import com.hhst.youtubelite.explore.domain.ExploreCategory
 import com.hhst.youtubelite.watch.domain.WatchComment
 import com.hhst.youtubelite.watch.domain.WatchContent
 import com.hhst.youtubelite.watch.domain.WatchPage
 import com.hhst.youtubelite.watch.domain.WatchRelated
 import com.hhst.youtubelite.watch.domain.WatchRepository
 import com.hhst.youtubelite.watch.domain.WatchVideo
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 class FixtureWatchRepository(
@@ -15,7 +18,7 @@ class FixtureWatchRepository(
 ) : WatchRepository {
     override suspend fun watch(videoId: String): WatchPage {
         delay(140)
-        if (scenario == WatchScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == WatchScenario.Error) throw IOException("Local error scenario")
         val page = samplePage(videoId)
         if (scenario == WatchScenario.Description) {
             return page.copy(video = page.video.copy(description = linkedSampleDescription))
@@ -35,7 +38,6 @@ class FixtureWatchRepository(
             val artwork: String,
         )
 
-        /** Known home/search ids keep list metadata; anything else uses the default sample. */
         private val entries = mapOf(
             "bunny" to Entry("Big Buck Bunny | A short film by the Blender Foundation",
                 "Blender", "@Blender", "blender", "12M views", "2 years ago", "bunny"),
@@ -71,8 +73,8 @@ class FixtureWatchRepository(
 
         /** Fixed English sample; reaction counts are synthetic and shared by every entry. */
         fun sampleVideo(videoId: String): WatchVideo {
-            val categoryItem = com.hhst.youtubelite.explore.domain.ExploreCategory.entries.asSequence()
-                .flatMap { com.hhst.youtubelite.explore.data.FixtureExploreRepository.sample(it).asSequence() }
+            val categoryItem = ExploreCategory.entries.asSequence()
+                .flatMap { FixtureExploreRepository.sample(it).asSequence() }
                 .firstOrNull { it.id == videoId }
             val entry = entries[videoId] ?: categoryItem?.let { item ->
                 val original = entries[item.id.substringAfter('-')] ?: defaultEntry
@@ -125,10 +127,7 @@ class FixtureWatchRepository(
             related = sampleRelated().filterNot { it.id == videoId },
         )
 
-        /**
-         * Description for [WatchScenario.Description]: chapter timestamps (incl. an
-         * invalid one), a same-video link with start time, another video, an external page.
-         */
+        /** Description for [WatchScenario.Description]: chapter timestamps (incl. an invalid one), a same-video link with start time, another video, an external page. */
         val linkedSampleDescription = """
             Chapters: 0:42 setup, 12:34 the middle act, 1:02:03 credits.
             Cut 99:99 is not a real timestamp. Sources and a full write-up at

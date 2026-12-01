@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:duration="180"
-    android:interpolator="@android:interpolator/fast_out_linear_in">
-    <alpha android:fromAlpha="1" android:toAlpha="0" />
-    <translate android:fromXDelta="0" android:toXDelta="8%p" />
+    android:duration="240"
+    android:interpolator="@interpolator/navigation_spatial">
+    <translate
+        android:fromXDelta="0"
+        android:toXDelta="12%p" />
+    <alpha
+        android:fromAlpha="1.0"
+        android:toAlpha="0.0" />
 </set>

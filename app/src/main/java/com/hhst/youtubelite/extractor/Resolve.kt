@@ -72,10 +72,14 @@ internal fun mapStream(load: PlaybackLoad, context: ExtractionContext): Stream {
 
 /** Media bytes are addressed as bounded `range=` windows on googlevideo. */
 private fun chunkPlan(format: PlayerFormat, context: ExtractionContext, client: StreamClient, expiresAt: Long,
-    range: MediaRange, readyAfterMs: Long = 0) =
-    MediaRequestPlan(context.session, client, MediaProtocol.HTTPS, range,
+    range: MediaRange, readyAfterMs: Long = 0): MediaRequestPlan {
+    val audio = format.mimeType?.startsWith("audio/") == true
+    return MediaRequestPlan(context.session, client, MediaProtocol.HTTPS, range,
         allowPostFallback = true, resourceLength = format.contentLength ?: -1, expiresAtMillis = expiresAt,
-        availableAfterMillis = readyAfterMs)
+        availableAfterMillis = readyAfterMs,
+        chunkLimit = if (audio) MediaRequestPlan.AUDIO_CHUNK_LIMIT else MediaRequestPlan.DEFAULT_CHUNK_LIMIT,
+        initialChunkLimit = if (audio) MediaRequestPlan.AUDIO_INITIAL_CHUNK_LIMIT else MediaRequestPlan.DEFAULT_INITIAL_CHUNK_LIMIT)
+}
 
 private fun PlayerFormat.toFormat(plan: MediaRequestPlan, muxed: Boolean): Format? {
     val url = url?.takeIf { it.isNotBlank() } ?: return null
@@ -137,8 +141,7 @@ private fun vttUrl(url: String): String {
 /** Immutable object identity, including the media id and revision; size alone cannot identify it. */
 internal fun resourceIdentity(url: String, itag: Int?, contentLength: Long?): String {
     val mediaId = MscPlayback.urlParameter("id", url)?.takeIf { it.isNotBlank() }
-    // Without an object id, two different videos can have the same itag, length and language.
-    // An exact signed URL is conservative but still lets a prefetch hand bytes to its playback.
+    // Without an object id, two videos can share itag/length/language; an exact signed URL is conservative but still lets a prefetch hand bytes to its playback.
     if (mediaId == null || itag == null || itag <= 0) return YoutubeSessionProvider.digest("url:$url")
     val revision = MscPlayback.urlParameter("lmt", url).orEmpty()
     val xtags = MscPlayback.urlParameter("xtags", url).orEmpty()

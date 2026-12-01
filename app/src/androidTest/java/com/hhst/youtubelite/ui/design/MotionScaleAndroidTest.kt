@@ -1,26 +1,32 @@
 package com.hhst.youtubelite.ui.design
 
+import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
-import kotlinx.coroutines.launch
 
-/** Verifies duration specs and frame timing independently. */
 class MotionScaleAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
 
     private fun shell(command: String): String {
         val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-        return android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString().trim() }
+        return ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString().trim() }
     }
 
     @Test fun motionScaleFollowsTheSystemAnimatorScale() {
@@ -49,23 +55,23 @@ class MotionScaleAndroidTest {
             else shell("settings put global animator_duration_scale $original")
         }
     }
-    @Test fun composeAppliesTheDurationScaleExactlyOnce() = kotlinx.coroutines.runBlocking {
+    @Test fun composeAppliesTheDurationScaleExactlyOnce() = runBlocking {
         for (scale in listOf(0f, 0.5f, 1f, 2f)) {
-            val clock = androidx.compose.runtime.BroadcastFrameClock()
-            val durationScale = object : androidx.compose.ui.MotionDurationScale {
+            val clock = BroadcastFrameClock()
+            val durationScale = object : MotionDurationScale {
                 override val scaleFactor = scale
             }
             var frameMs = 0L
             var finishedAt = -1L
             val animation = launch(clock + durationScale) {
-                androidx.compose.animation.core.Animatable(0f).animateTo(1f,
-                    androidx.compose.animation.core.tween(motionDuration(300, scale)))
+                Animatable(0f).animateTo(1f,
+                    tween(motionDuration(300, scale)))
                 finishedAt = frameMs
             }
-            kotlinx.coroutines.yield()
+            yield()
             while (!animation.isCompleted && frameMs <= 1000L) {
                 clock.sendFrame(frameMs * 1_000_000)
-                kotlinx.coroutines.yield()
+                yield()
                 if (!animation.isCompleted) frameMs += 10
             }
             animation.cancel()

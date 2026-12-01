@@ -1,36 +1,48 @@
 package com.hhst.youtubelite.downloader.net
 
 import com.hhst.youtubelite.downloader.core.AssetKind
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import com.hhst.youtubelite.downloader.core.TransferResult
-import com.hhst.youtubelite.downloader.core.InputComponentKind
-import com.hhst.youtubelite.downloader.core.InputComponent
-import com.hhst.youtubelite.downloader.core.DownloadComponentSource
 import com.hhst.youtubelite.downloader.core.DownloadChunk
-import com.hhst.youtubelite.extractor.ExtractionDiagnostics
-import com.hhst.youtubelite.extractor.YoutubeMediaRequests
-import com.hhst.youtubelite.downloader.io.FileIntegrity
+import com.hhst.youtubelite.downloader.core.DownloadComponentSource
+import com.hhst.youtubelite.downloader.core.InputComponent
+import com.hhst.youtubelite.downloader.core.InputComponentKind
+import com.hhst.youtubelite.downloader.core.TransferResult
 import com.hhst.youtubelite.downloader.io.AssumeAvailableNetwork
+import com.hhst.youtubelite.downloader.io.FileIntegrity
 import com.hhst.youtubelite.downloader.io.NetworkKind
 import com.hhst.youtubelite.downloader.io.NetworkMonitor
+import com.hhst.youtubelite.extractor.ExtractionDiagnostics
+import com.hhst.youtubelite.extractor.MediaProtocol
+import com.hhst.youtubelite.extractor.MediaRange
+import com.hhst.youtubelite.extractor.MediaRequestPlan
+import com.hhst.youtubelite.extractor.StreamClient
+import com.hhst.youtubelite.extractor.WebAccount
+import com.hhst.youtubelite.extractor.YoutubeMediaRequests
+import com.hhst.youtubelite.extractor.YoutubeWebSession
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.File
-import java.util.concurrent.TimeUnit
 
 class DownloadTransportImplTest {
     private lateinit var server: MockWebServer
@@ -57,7 +69,7 @@ class DownloadTransportImplTest {
                 .setResponseCode(206)
                 .addHeader("Content-Range", "bytes 0-31/32")
                 .addHeader("Content-Length", "32")
-                .setBody(okio.Buffer().write(body)),
+                .setBody(Buffer().write(body)),
         )
         val chunks = mutableListOf<DownloadChunk>()
         val result = transport(chunkBytes = 32).downloadComponent(
@@ -83,13 +95,13 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(200)
                 .addHeader("Content-Length", "24")
-                .setBody(okio.Buffer().write(body)),
+                .setBody(Buffer().write(body)),
         )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .addHeader("Content-Length", "24")
-                .setBody(okio.Buffer().write(body)),
+                .setBody(Buffer().write(body)),
         )
         val dest = File(dir, "full.part")
         val result = transport(chunkBytes = 8).downloadComponent(
@@ -113,7 +125,7 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(200)
                 .addHeader("Content-Length", "8")
-                .setBody(okio.Buffer().write(body)),
+                .setBody(Buffer().write(body)),
         )
         val result = transport(chunkBytes = 8).downloadComponent(
             taskId = "t1",
@@ -137,7 +149,7 @@ class DownloadTransportImplTest {
                     .setResponseCode(206)
                     .addHeader("Content-Range", "bytes 0-31/32")
                     .addHeader("Content-Length", "32")
-                    .setBody(okio.Buffer().write(ByteArray(8))),
+                    .setBody(Buffer().write(ByteArray(8))),
             )
         }
         val result = transport(chunkBytes = 32).downloadComponent(
@@ -159,7 +171,7 @@ class DownloadTransportImplTest {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody(okio.Buffer().write(body)),
+                .setBody(Buffer().write(body)),
         )
         val dest = File(dir, "unk.part")
         val chunks = mutableListOf<DownloadChunk>()
@@ -184,7 +196,7 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(206)
                 .addHeader("Content-Range", "bytes 0-3/4")
-                .setBody(okio.Buffer().write(ByteArray(4))),
+                .setBody(Buffer().write(ByteArray(4))),
         )
         val delays = mutableListOf<Long>()
         val result = transport(chunkBytes = 4, sleeper = { delays += it }).downloadComponent(
@@ -202,8 +214,8 @@ class DownloadTransportImplTest {
 
     @Test
     fun permanentClientErrorsFailWithoutRepeatingTheSameRequest() = runBlocking {
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
                 val status = request.requestUrl!!.pathSegments.last().toInt()
                 return MockResponse().setResponseCode(status).apply {
                     // An unsatisfied range with a different total cannot prove a completed file.
@@ -268,7 +280,7 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(206)
                 .addHeader("Content-Range", "bytes 0-3/4")
-                .setBody(okio.Buffer().write(ByteArray(4) { 9 })),
+                .setBody(Buffer().write(ByteArray(4) { 9 })),
         )
         var recovered = false
         val transport = transport(
@@ -301,7 +313,7 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(206)
                 .addHeader("Content-Range", "bytes 0-3/4")
-                .setBody(okio.Buffer().write(ByteArray(4) { 2 })),
+                .setBody(Buffer().write(ByteArray(4) { 2 })),
         )
         val result = transport(
             chunkBytes = 4,
@@ -342,13 +354,13 @@ class DownloadTransportImplTest {
         var calls = 0
         val delays = mutableListOf<Long>()
         val client = DownloadHttpClients.create().newBuilder()
-            .addInterceptor { calls++; throw java.io.IOException("No space left on device") }
+            .addInterceptor { calls++; throw IOException("No space left on device") }
             .build()
         val result = DownloadTransportImpl(
             client = client,
             chunkBytes = 4,
             sleeper = { delays += it },
-            random = kotlin.random.Random(0),
+            random = Random(0),
         ).downloadComponent(
             taskId = "t1",
             generation = 0,
@@ -370,7 +382,7 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(206)
                 .addHeader("Content-Range", "bytes 0-7/16")
-                .setBody(okio.Buffer().write(body)),
+                .setBody(Buffer().write(body)),
         )
         server.enqueue(
             MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
@@ -430,7 +442,7 @@ class DownloadTransportImplTest {
             MockResponse()
                 .setResponseCode(206)
                 .addHeader("Content-Range", "bytes 8-15/16")
-                .setBody(okio.Buffer().write(ByteArray(8) { (it + 8).toByte() })),
+                .setBody(Buffer().write(ByteArray(8) { (it + 8).toByte() })),
         )
         val chunks = mutableListOf<DownloadChunk>()
         val result = transport(chunkBytes = 8).downloadComponent(
@@ -495,7 +507,7 @@ class DownloadTransportImplTest {
         val length = 512L * 1024L
         server.enqueue(MockResponse().setResponseCode(206)
             .addHeader("Content-Range", "bytes 0-${length - 1}/$length")
-            .setBody(okio.Buffer().write(ByteArray(length.toInt())))
+            .setBody(Buffer().write(ByteArray(length.toInt())))
             .throttleBody(64 * 1024, 60, TimeUnit.MILLISECONDS))
         val checkpoints = mutableListOf<DownloadChunk>()
         val progress = mutableListOf<DownloadChunk>()
@@ -551,13 +563,13 @@ class DownloadTransportImplTest {
         server.enqueue(cropped("EFGH"))
         server.enqueue(cropped("IJKL"))
         server.enqueue(MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */12"))
-        val session = com.hhst.youtubelite.extractor.YoutubeWebSession(
-            "test", com.hhst.youtubelite.extractor.WebAccount.ANONYMOUS,
-            0, null, null, null, null, "UA", 0, null, "test", kotlinx.serialization.json.JsonObject(emptyMap()), { "" })
-        val plan = com.hhst.youtubelite.extractor.MediaRequestPlan(session,
-            com.hhst.youtubelite.extractor.StreamClient.VISIONOS,
-            com.hhst.youtubelite.extractor.MediaProtocol.HTTPS,
-            com.hhst.youtubelite.extractor.MediaRange.QUERY, false)
+        val session = YoutubeWebSession(
+            "test", WebAccount.ANONYMOUS,
+            0, null, null, null, null, "UA", 0, null, "test", JsonObject(emptyMap()), { "" })
+        val plan = MediaRequestPlan(session,
+            StreamClient.VISIONOS,
+            MediaProtocol.HTTPS,
+            MediaRange.QUERY, false)
         val requests = YoutubeMediaRequests({ true }, ExtractionDiagnostics())
         val transfer = DownloadTransportImpl(client = DownloadHttpClients.create(), chunkBytes = 4,
             sleeper = DownloadSleeper { }, mediaRequests = requests)
@@ -648,7 +660,7 @@ class DownloadTransportImplTest {
         chunkBytes = chunkBytes,
         sleeper = sleeper,
         forbidden = forbidden,
-        random = kotlin.random.Random(0),
+        random = Random(0),
     )
 
     private fun component(bytes: Long?) = InputComponent(

@@ -1,18 +1,19 @@
 package com.hhst.youtubelite.extractor
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.CancellationException
-import org.junit.Assert.*
-import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
 
 class PromiseTest {
     @Test fun anAlreadyCancelledOwnerSettlesThePromiseWithoutStartingWork() = runBlocking<Unit> {
@@ -25,7 +26,7 @@ class PromiseTest {
         promise.whenDone { listeners.incrementAndGet(); notified.countDown() }
         val result = runCatching { withTimeout(1_000) { promise.await() } }
         assertTrue(result.exceptionOrNull() is CancellationException)
-        assertFalse(result.exceptionOrNull() is kotlinx.coroutines.TimeoutCancellationException)
+        assertFalse(result.exceptionOrNull() is TimeoutCancellationException)
         assertTrue(promise.done)
         assertFalse(promise.success)
         assertEquals(0, work.get())

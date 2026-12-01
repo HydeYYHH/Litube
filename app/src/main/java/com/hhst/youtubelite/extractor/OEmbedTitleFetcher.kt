@@ -9,9 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/**
- * Fetches the original (untranslated) video title via the locale-agnostic oEmbed endpoint.
- */
+/** Fetches the original (untranslated) video title via the locale-agnostic oEmbed endpoint. */
 class OEmbedTitleFetcher(
     client: OkHttpClient,
 ) {

@@ -2,9 +2,9 @@ package com.hhst.youtubelite.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.WorkerThread
 import com.hhst.youtubelite.extension.PrefStore
 
-/** Immediately visible preferences with asynchronous disk persistence. */
 class PreferenceStore private constructor(private val prefs: SharedPreferences) : PrefStore {
     override fun contains(key: String): Boolean = prefs.contains(key)
 
@@ -28,7 +28,7 @@ class PreferenceStore private constructor(private val prefs: SharedPreferences) 
 
     fun readString(key: String): String? = prefs.getString(key, null)
 
-    @androidx.annotation.WorkerThread
+    @WorkerThread
     fun writeStringDurably(key: String, value: String?) {
         val editor = prefs.edit()
         if (value == null) editor.remove(key) else editor.putString(key, value)

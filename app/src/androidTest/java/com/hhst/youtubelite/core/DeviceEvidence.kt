@@ -35,8 +35,8 @@ internal object DeviceEvidence {
     }
 
     fun writeJson(fileName: String, json: String) {
-        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(ctx.filesDir, DIRECTORY).apply { mkdirs() }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.filesDir, DIRECTORY).apply { mkdirs() }
         File(directory, fileName).writeText(json)
     }
 

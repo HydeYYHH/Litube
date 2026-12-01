@@ -2,7 +2,6 @@ package com.hhst.youtubelite.extractor
 
 import java.io.IOException
 
-/** Player script challenge solving (signature decipher + n-parameter). */
 interface SignatureSolver {
     class Solutions(val signatures: Map<String, String>, val throttles: Map<String, String>)
 

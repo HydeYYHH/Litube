@@ -2,11 +2,7 @@ package com.hhst.youtubelite.player.datasource
 
 import com.hhst.youtubelite.extractor.Format
 
-/**
- * Menu-merge rules for the on-demand audio-catalog supplement. A selected source sometimes
- * exposes fewer named tracks than the service provides; a bounded catalog read on menu open
- * discovers the rest without touching running media.
- */
+/** Menu-merge for the audio-catalog supplement: a bounded catalog read on menu open finds tracks the selected source omits, without touching running media. */
 object AudioCatalogSupplement {
 
     fun extraChoices(knownKeys: Set<String>, discovered: List<Format>): List<AudioTrackChoice> =

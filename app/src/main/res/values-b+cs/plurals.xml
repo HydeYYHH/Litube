@@ -6,4 +6,16 @@
         <item quantity="other">a %1$d dalších odkazů</item>
         <item quantity="many">a %1$d dalšího odkazu</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s zhlédnutí</item>
+        <item quantity="other">%1$s zhlédnutí</item>
+        <item quantity="few">%1$s zhlédnutí</item>
+        <item quantity="many">%1$s zhlédnutí</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s video</item>
+        <item quantity="other">%1$s videa</item>
+        <item quantity="few">%1$s videa</item>
+        <item quantity="many">%1$s videa</item>
+    </plurals>
 </resources>

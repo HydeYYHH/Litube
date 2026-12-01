@@ -1,23 +1,86 @@
 package com.hhst.youtubelite.player
 
+import com.hhst.youtubelite.content.KeywordFilterRules
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.core.JsonCache
 import com.hhst.youtubelite.extractor.VideoId
+import com.hhst.youtubelite.music.domain.MusicMetadata
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
 
 class QueueRepositoryTest {
+    @Test fun aQueueOfRepeatedSongsStaysBoundedAndKeepsThePlayingOccurrence() {
+        val repo = QueueRepository(MemJsonCache())
+        val song = item("song").copy(music = MusicMetadata(), entryId = "playing")
+        repo.replace(listOf(song))
+        repo.select(song.entryId)
+        repo.append((1..1100).map { song.copy(entryId = "repeat-$it") })
+        assertEquals(1000, repo.state.value.items.size)
+        assertTrue(repo.state.value.items.any { it.entryId == song.entryId })
+    }
+
+    @Test fun repeatedSongsKeepOccurrenceIdentityAcrossNavigationReorderingAndRestart() {
+        val cache = MemJsonCache()
+        val repo = QueueRepository(cache)
+        val metadata = MusicMetadata()
+        val one = item("song").copy(entryId = "first", music = metadata)
+        val two = one.copy(entryId = "second")
+        val video = item("video")
+        repo.replace(listOf(one, two, video))
+        repo.select(one.entryId)
+        assertEquals(two.entryId, repo.nextStrict(one.videoId)?.entryId)
+        repo.select(two.entryId)
+        assertEquals(video.videoId, repo.nextStrict(two.videoId)?.videoId)
+        assertEquals(one.entryId, repo.previous(two.videoId)?.entryId)
+        repo.move(1, 2)
+        val restored = QueueRepository(cache)
+        assertEquals(listOf("first", video.entryId, "second"), restored.state.value.items.map { it.entryId })
+        assertEquals("second", restored.state.value.currentEntryId)
+        restored.remove("first")
+        assertEquals(2, restored.state.value.items.size)
+        assertEquals(metadata, restored.state.value.items.last().music)
+    }
+
+    @Test fun filteringSkipsHiddenEntriesAndMovesVisibleRowsWithoutDeletingStoredItems() {
+        val original = KeywordFilters.state.value.rules
+        try {
+            KeywordFilters.update(KeywordFilterRules())
+            val cache = MemJsonCache()
+            val repo = QueueRepository(cache)
+            val first = item("a").copy(title = "Allowed first")
+            val hidden = item("b").copy(title = "Ordinary title", author = "Blocked author")
+            val last = item("c").copy(title = "Allowed last")
+            listOf(first, hidden, last).forEach { repo.add(it) }
+            KeywordFilters.update(KeywordFilterRules(true, listOf("BLOCKED")))
+            repo.refreshKeywordFilters()
+            assertEquals(listOf(first.videoId, last.videoId), repo.state.value.items.map { it.videoId })
+            assertEquals(last.videoId, repo.nextStrict(first.videoId)?.videoId)
+            repo.move(0, 1)
+            assertEquals(listOf(last.videoId, first.videoId), repo.state.value.items.map { it.videoId })
+            assertEquals(first.videoId, repo.nextStrict(last.videoId)?.videoId)
+            KeywordFilters.update(KeywordFilterRules())
+            repo.refreshKeywordFilters()
+            assertEquals(3, repo.state.value.items.size)
+            val restored = QueueRepository(cache).state.value.items
+            assertEquals(repo.state.value.items, restored)
+            assertTrue(restored.any { it.videoId == hidden.videoId && it.author == hidden.author })
+        } finally { KeywordFilters.update(original) }
+    }
 
     /** Real video ids are 11 chars; pad so [VideoId.parse] accepts fixtures. */
-    private fun vid(raw: String) = raw.padEnd(11, 'x').take(11)
+    private fun fixtureVideoId(raw: String) = raw.padEnd(11, 'x').take(11)
 
     private fun item(id: String): QueueItem {
-        val videoId = vid(id)
+        val videoId = fixtureVideoId(id)
         return QueueItem(
             videoId = videoId,
             url = "https://m.youtube.com/watch?v=$videoId",
@@ -30,8 +93,8 @@ class QueueRepositoryTest {
         val repo = QueueRepository(MemJsonCache())
         repeat(60) { repo.add(item("v$it")) }
         assertEquals(50, repo.state.value.items.size)
-        assertEquals(vid("v10"), repo.state.value.items.first().videoId)
-        assertEquals(vid("v59"), repo.state.value.items.last().videoId)
+        assertEquals(fixtureVideoId("v10"), repo.state.value.items.first().videoId)
+        assertEquals(fixtureVideoId("v59"), repo.state.value.items.last().videoId)
     }
 
     @Test
@@ -65,18 +128,18 @@ class QueueRepositoryTest {
         repo.add(item("a"))
         repo.add(item("b"))
         assertEquals(2, repo.state.value.items.size)
-        repo.remove(vid("a"))
-        assertEquals(listOf(vid("b")), repo.state.value.items.map { it.videoId })
+        repo.remove(fixtureVideoId("a"))
+        assertEquals(listOf(fixtureVideoId("b")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
     fun nextStrict_stopsAtTail_previous_nullAtHead() {
         val repo = QueueRepository(MemJsonCache())
         repo.add(item("a")); repo.add(item("b")); repo.add(item("c"))
-        assertEquals(vid("b"), repo.nextStrict(vid("a"))?.videoId)
-        assertNull(repo.nextStrict(vid("c")))
-        assertNull(repo.previous(vid("a")))
-        assertEquals(vid("a"), repo.previous(vid("b"))?.videoId)
+        assertEquals(fixtureVideoId("b"), repo.nextStrict(fixtureVideoId("a"))?.videoId)
+        assertNull(repo.nextStrict(fixtureVideoId("c")))
+        assertNull(repo.previous(fixtureVideoId("a")))
+        assertEquals(fixtureVideoId("a"), repo.previous(fixtureVideoId("b"))?.videoId)
     }
 
     @Test
@@ -84,7 +147,7 @@ class QueueRepositoryTest {
         val repo = QueueRepository(MemJsonCache())
         repo.add(item("a")); repo.add(item("b"))
         repeat(20) {
-            assertTrue(repo.random(vid("a"))?.videoId == vid("b"))
+            assertTrue(repo.random(fixtureVideoId("a"))?.videoId == fixtureVideoId("b"))
         }
     }
 
@@ -93,26 +156,26 @@ class QueueRepositoryTest {
         val repo = QueueRepository(MemJsonCache())
         repo.add(item("a")); repo.add(item("b")); repo.add(item("c"))
         repo.move(0, 2)
-        assertEquals(listOf(vid("b"), vid("c"), vid("a")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("b"), fixtureVideoId("c"), fixtureVideoId("a")), repo.state.value.items.map { it.videoId })
         repo.move(5, 0)
-        assertEquals(listOf(vid("b"), vid("c"), vid("a")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("b"), fixtureVideoId("c"), fixtureVideoId("a")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
     fun nextStrict_nullWhenSingleItem_firstWhenCurrentMissing() {
         val repo = QueueRepository(MemJsonCache())
         repo.add(item("a"))
-        assertNull(repo.nextStrict(vid("a")))
-        assertEquals(vid("a"), repo.nextStrict("other")?.videoId)
+        assertNull(repo.nextStrict(fixtureVideoId("a")))
+        assertEquals(fixtureVideoId("a"), repo.nextStrict("other")?.videoId)
         repo.add(item("b"))
-        assertEquals(vid("b"), repo.nextStrict(vid("a"))?.videoId)
-        assertNull(repo.nextStrict(vid("b")))
+        assertEquals(fixtureVideoId("b"), repo.nextStrict(fixtureVideoId("a"))?.videoId)
+        assertNull(repo.nextStrict(fixtureVideoId("b")))
     }
 
     @Test
     fun upsertPlaying_mergesAndCaps() {
         val repo = QueueRepository(MemJsonCache())
-        val id = vid("a")
+        val id = fixtureVideoId("a")
         repo.upsertPlaying(QueueItem(videoId = id, url = "not-a-url", title = ""))
         repo.upsertPlaying(QueueItem(videoId = id, url = "not-a-url", title = "Alpha", author = "Ch"))
         repo.upsertPlaying(QueueItem(videoId = id, url = "not-a-url", title = ""))
@@ -127,8 +190,8 @@ class QueueRepositoryTest {
         val repo = QueueRepository(MemJsonCache())
         repeat(60) { repo.upsertPlaying(item("v$it")) }
         assertEquals(50, repo.state.value.items.size)
-        assertEquals(vid("v10"), repo.state.value.items.first().videoId)
-        assertEquals(vid("v59"), repo.state.value.items.last().videoId)
+        assertEquals(fixtureVideoId("v10"), repo.state.value.items.first().videoId)
+        assertEquals(fixtureVideoId("v59"), repo.state.value.items.last().videoId)
     }
 
     @Test
@@ -137,7 +200,7 @@ class QueueRepositoryTest {
         repo.add(item("a")); repo.add(item("b")); repo.add(item("c"))
         repo.upsertPlaying(item("b"))
         repo.addNext(item("n"))
-        assertEquals(listOf(vid("a"), vid("b"), vid("n"), vid("c")),
+        assertEquals(listOf(fixtureVideoId("a"), fixtureVideoId("b"), fixtureVideoId("n"), fixtureVideoId("c")),
             repo.state.value.items.map { it.videoId })
     }
 
@@ -148,7 +211,7 @@ class QueueRepositoryTest {
         repo.upsertPlaying(item("a"))
         repo.addNext(item("c"))
         val ids = repo.state.value.items.map { it.videoId }
-        assertEquals(listOf(vid("a"), vid("c"), vid("b")), ids)
+        assertEquals(listOf(fixtureVideoId("a"), fixtureVideoId("c"), fixtureVideoId("b")), ids)
         assertEquals(3, ids.distinct().size)
     }
 
@@ -158,7 +221,7 @@ class QueueRepositoryTest {
         repo.add(item("a")); repo.add(item("b"))
         repo.upsertPlaying(item("a"))
         repo.addNext(item("a"))
-        assertEquals(listOf(vid("a"), vid("b")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a"), fixtureVideoId("b")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -166,7 +229,7 @@ class QueueRepositoryTest {
         val repo = QueueRepository(MemJsonCache())
         repo.add(item("a")); repo.add(item("b"))
         repo.addNext(item("n"))
-        assertEquals(vid("n"), repo.state.value.items.first().videoId)
+        assertEquals(fixtureVideoId("n"), repo.state.value.items.first().videoId)
     }
 
     @Test
@@ -178,7 +241,7 @@ class QueueRepositoryTest {
         assertEquals(50, repo.state.value.items.size)
         assertTrue(repo.state.value.items.any { it.videoId == playing.videoId })
         assertEquals(playing.videoId, repo.state.value.items.first().videoId)
-        assertEquals(vid("v59"), repo.state.value.items[1].videoId)
+        assertEquals(fixtureVideoId("v59"), repo.state.value.items[1].videoId)
     }
 
     @Test
@@ -188,7 +251,7 @@ class QueueRepositoryTest {
         repo.upsertPlaying(item("a"))
         repo.addNext(item("n"))
         repo.add(item("tail"))
-        assertEquals(listOf(vid("a"), vid("n"), vid("b"), vid("tail")),
+        assertEquals(listOf(fixtureVideoId("a"), fixtureVideoId("n"), fixtureVideoId("b"), fixtureVideoId("tail")),
             repo.state.value.items.map { it.videoId })
     }
 
@@ -208,7 +271,7 @@ class QueueRepositoryTest {
         QueueRepository(cache).apply { add(item("a")); setEnabled(true) }
         val restored = QueueRepository(cache)
         assertTrue(restored.state.value.enabled)
-        assertEquals(listOf(vid("a")), restored.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a")), restored.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -243,18 +306,18 @@ class QueueRepositoryTest {
     private val accountA = QueueOwner.account("acct-A")
     private val accountB = QueueOwner.account("acct-B")
 
-    @Test fun switchingBetweenEmptyQueuesStillPublishesTheNewOwner() = kotlinx.coroutines.runBlocking {
+    @Test fun switchingBetweenEmptyQueuesStillPublishesTheNewOwner() = runBlocking {
         var owner = QueueOwner.DEVICE
         val repo = QueueRepository(MemJsonCache()) { owner }
         val observed = mutableListOf<QueueState>()
-        val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) { repo.state.take(2).toList(observed) }
+        val collector = launch(Dispatchers.Unconfined) { repo.state.take(2).toList(observed) }
         try {
             owner = accountA
             repo.activate()
-            kotlinx.coroutines.withTimeout(1_000) { collector.join() }
+            withTimeout(1_000) { collector.join() }
             assertEquals(listOf(QueueOwner.DEVICE, accountA), observed.map { it.owner })
             repo.add(item("a1"), observed.last().owner)
-            assertEquals(listOf(vid("a1")), repo.state.value.items.map { it.videoId })
+            assertEquals(listOf(fixtureVideoId("a1")), repo.state.value.items.map { it.videoId })
             repo.clear(observed.first().owner)
             assertEquals(1, repo.state.value.items.size)
         } finally { collector.cancel() }
@@ -279,14 +342,14 @@ class QueueRepositoryTest {
 
         owner = QueueOwner.DEVICE
         repo.activate()
-        assertEquals(listOf(vid("d1"), vid("d2")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("d1"), fixtureVideoId("d2")), repo.state.value.items.map { it.videoId })
 
         owner = accountA
         repo.activate()
-        assertEquals(listOf(vid("a1")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a1")), repo.state.value.items.map { it.videoId })
         owner = accountB
         repo.activate()
-        assertEquals(listOf(vid("b1")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("b1")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -302,10 +365,10 @@ class QueueRepositoryTest {
 
         val restored = QueueRepository(cache) { owner }
         restored.activate()
-        assertEquals(listOf(vid("a1")), restored.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a1")), restored.state.value.items.map { it.videoId })
         val device = QueueRepository(cache) { QueueOwner.DEVICE }
         device.activate()
-        assertEquals(listOf(vid("d1")), device.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("d1")), device.state.value.items.map { it.videoId })
         assertTrue(device.state.value.enabled)
     }
 
@@ -322,17 +385,17 @@ class QueueRepositoryTest {
         repo.add(item("a1"))
         repo.setEnabled(true)
         repo.add(item("late"), stale)
-        repo.remove(vid("a1"), stale)
+        repo.remove(fixtureVideoId("a1"), stale)
         repo.clear(stale)
         repo.move(0, 0, stale)
         repo.setEnabled(false, stale)
 
-        assertEquals(listOf(vid("a1")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a1")), repo.state.value.items.map { it.videoId })
         assertTrue(repo.state.value.enabled)
         // The stale write must not land in the new owner's storage either.
         owner = QueueOwner.DEVICE
         repo.activate()
-        assertEquals(listOf(vid("d1")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("d1")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -344,7 +407,7 @@ class QueueRepositoryTest {
         owner = accountA
         repo.activate()
         repo.add(item("a1"))
-        assertEquals(listOf(vid("a1")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a1")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -372,11 +435,11 @@ class QueueRepositoryTest {
         owner = accountA
         repo.activate()
         repo.add(item("same"))
-        repo.remove(vid("same"))
+        repo.remove(fixtureVideoId("same"))
         assertTrue(repo.state.value.items.isEmpty())
         owner = QueueOwner.DEVICE
         repo.activate()
-        assertEquals(listOf(vid("same")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("same")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -395,11 +458,11 @@ class QueueRepositoryTest {
         owner = QueueOwner.DEVICE
         repo.activate()
         repo.addNext(item("dn"))
-        assertEquals(listOf(vid("d1"), vid("dn"), vid("d2")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("d1"), fixtureVideoId("dn"), fixtureVideoId("d2")), repo.state.value.items.map { it.videoId })
 
         owner = accountA
         repo.activate()
-        assertEquals(listOf(vid("a1"), vid("an"), vid("a2")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("a1"), fixtureVideoId("an"), fixtureVideoId("a2")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
@@ -410,21 +473,21 @@ class QueueRepositoryTest {
         repo.upsertPlaying(item("d1"))
         repo.add(item("d2"))
         repo.activate()
-        assertEquals(listOf(vid("d1"), vid("d2")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("d1"), fixtureVideoId("d2")), repo.state.value.items.map { it.videoId })
         repo.addNext(item("dn"))
-        assertEquals(listOf(vid("d1"), vid("dn"), vid("d2")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("d1"), fixtureVideoId("dn"), fixtureVideoId("d2")), repo.state.value.items.map { it.videoId })
     }
 
     @Test
     fun legacyGlobalQueueFallsBackToTheDeviceOwnerOnly() {
         val cache = MemJsonCache()
-        cache.put("queue:items", """[{"videoId":"${vid("old")}","title":"Legacy"}]""", 0)
+        cache.put("queue:items", """[{"videoId":"${fixtureVideoId("old")}","title":"Legacy"}]""", 0)
         cache.put("queue:enabled", "true", 0)
 
         var owner: QueueOwner = QueueOwner.DEVICE
         val device = QueueRepository(cache) { owner }
         device.activate()
-        assertEquals(listOf(vid("old")), device.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("old")), device.state.value.items.map { it.videoId })
         assertTrue(device.state.value.enabled)
 
         owner = accountA
@@ -437,14 +500,141 @@ class QueueRepositoryTest {
     @Test
     fun firstPerOwnerSaveStopsTheLegacyFallback() {
         val cache = MemJsonCache()
-        cache.put("queue:items", """[{"videoId":"${vid("old")}","title":"Legacy"}]""", 0)
+        cache.put("queue:items", """[{"videoId":"${fixtureVideoId("old")}","title":"Legacy"}]""", 0)
         val repo = QueueRepository(cache) { QueueOwner.DEVICE }
         repo.activate()
-        assertEquals(listOf(vid("old")), repo.state.value.items.map { it.videoId })
+        assertEquals(listOf(fixtureVideoId("old")), repo.state.value.items.map { it.videoId })
         repo.clear()
         val reopened = QueueRepository(cache) { QueueOwner.DEVICE }
         reopened.activate()
         assertTrue(reopened.state.value.items.isEmpty())
+    }
+
+    @Test
+    fun musicProgramRestoresItsSelectedOccurrenceAndPreservesTheManualQueue() {
+        val cache = MemJsonCache()
+        val repository = QueueRepository(cache)
+        val earlier = item("earlier")
+        val saved = item("saved")
+        val playing = item("song").copy(music = MusicMetadata())
+        val otherSource = playing.copy(entryId = "repeat")
+        val recommended = item("radio")
+        repository.add(earlier)
+        repository.add(saved)
+        repository.select(earlier.entryId)
+        repository.startProgram(listOf(playing, otherSource), playing.entryId)
+        repository.appendRecommendations(listOf(recommended), repository.currentOwner())
+
+        assertEquals(listOf(earlier.entryId, playing.entryId, saved.entryId, otherSource.entryId, recommended.entryId),
+            repository.state.value.items.map { it.entryId })
+        assertEquals(playing.entryId, repository.state.value.currentEntryId)
+        assertTrue(repository.state.value.items.last().recommended)
+        repository.select(otherSource.entryId)
+
+        val reopened = QueueRepository(cache)
+        assertTrue(reopened.hasProgram())
+        assertEquals(repository.state.value, reopened.state.value)
+        assertEquals(otherSource.entryId, reopened.state.value.currentEntryId)
+
+        reopened.remove(otherSource.entryId)
+        assertNull(reopened.state.value.currentEntryId)
+        assertNull(reopened.replaceCurrent(recommended))
+        assertEquals(reopened.state.value, QueueRepository(cache).state.value)
+
+        reopened.endProgram()
+        assertFalse(reopened.hasProgram())
+        assertEquals(listOf(earlier.entryId, saved.entryId), reopened.state.value.items.map { it.entryId })
+        assertEquals(earlier.entryId, reopened.state.value.currentEntryId)
+        assertEquals(reopened.state.value, QueueRepository(cache).state.value)
+    }
+
+    @Test
+    fun activeMusicProgramBelongsToItsQueueOwner() {
+        val cache = MemJsonCache()
+        var owner = accountA
+        val repository = QueueRepository(cache) { owner }
+        val song = item("song").copy(music = MusicMetadata())
+        repository.startProgram(listOf(song), song.entryId)
+
+        owner = QueueOwner.DEVICE
+        repository.activate()
+        assertFalse(repository.hasProgram())
+        assertTrue(repository.state.value.items.isEmpty())
+
+        owner = accountA
+        repository.activate()
+        assertTrue(repository.hasProgram())
+        assertEquals(song.entryId, repository.state.value.currentEntryId)
+        assertEquals(accountA, repository.state.value.owner)
+    }
+
+    @Test
+    fun clearRecommendationsKeepsManualSourceAndPlayingRecommendation() {
+        val cache = MemJsonCache()
+        val repository = QueueRepository(cache) { accountA }
+        val source = item("source")
+        val manual = item("manual")
+        val playingRec = item("rec-playing")
+        val queuedRec = item("rec-queued")
+        repository.startProgram(listOf(source), source.entryId)
+        repository.add(manual)
+        repository.appendRecommendations(listOf(playingRec, queuedRec), repository.currentOwner())
+
+        repository.clearRecommendations(repository.currentOwner())
+        assertEquals(listOf(source.entryId, manual.entryId), repository.state.value.items.map { it.entryId })
+
+        repository.appendRecommendations(listOf(playingRec, queuedRec), repository.currentOwner())
+        repository.select(playingRec.entryId)
+        repository.clearRecommendations(repository.currentOwner())
+        assertEquals(
+            listOf(source.entryId, manual.entryId, playingRec.entryId),
+            repository.state.value.items.map { it.entryId },
+        )
+        assertEquals(playingRec.entryId, repository.state.value.currentEntryId)
+    }
+
+    @Test
+    fun addAllEnablesQueueAppendsManualAndPromotesNonManualEntries() {
+        val cache = MemJsonCache()
+        val freshRepo = QueueRepository(cache) { accountA }
+        assertFalse(freshRepo.state.value.enabled)
+        val first = item("first")
+        freshRepo.addAll(listOf(first), freshRepo.currentOwner())
+        assertTrue(freshRepo.state.value.enabled)
+        assertEquals(listOf(first.entryId), freshRepo.state.value.items.map { it.entryId })
+
+        val programRepo = QueueRepository(MemJsonCache()) { accountA }
+        val source = item("source")
+        val rec = item("rec")
+        val added = item("added")
+        programRepo.startProgram(listOf(source), source.entryId)
+        programRepo.appendRecommendations(listOf(rec), programRepo.currentOwner())
+        assertEquals(QueueOrigin.RECOMMENDATION, programRepo.state.value.items[1].origin)
+
+        programRepo.addAll(
+            listOf(rec.copy(origin = QueueOrigin.MANUAL), added),
+            programRepo.currentOwner(),
+        )
+        assertTrue(programRepo.state.value.enabled)
+        assertEquals(listOf(source.entryId, rec.entryId, added.entryId), programRepo.state.value.items.map { it.entryId })
+        assertEquals(QueueOrigin.SOURCE, programRepo.state.value.items[0].origin)
+        assertEquals(QueueOrigin.MANUAL, programRepo.state.value.items[1].origin)
+        assertEquals(QueueOrigin.MANUAL, programRepo.state.value.items[2].origin)
+    }
+
+    @Test
+    fun movePromotesDraggedRecommendationIntoManualSection() {
+        val cache = MemJsonCache()
+        val repository = QueueRepository(cache) { accountA }
+        val source = item("source")
+        val rec = item("rec")
+        repository.startProgram(listOf(source), source.entryId)
+        repository.appendRecommendations(listOf(rec), repository.currentOwner())
+        assertEquals(QueueOrigin.RECOMMENDATION, repository.state.value.items[1].origin)
+
+        repository.move(1, 0, repository.currentOwner())
+        assertEquals(listOf(rec.entryId, source.entryId), repository.state.value.items.map { it.entryId })
+        assertEquals(QueueOrigin.MANUAL, repository.state.value.items[0].origin)
     }
 }
 

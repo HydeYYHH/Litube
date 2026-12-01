@@ -1,21 +1,32 @@
 package com.hhst.youtubelite.comments
 
+import android.R as AndroidR
+import android.accessibilityservice.AccessibilityService
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.comments.data.CommentsScenario
+import com.hhst.youtubelite.comments.domain.CommentAction
 import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
+import com.hhst.youtubelite.comments.domain.CommentsContent
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.PhoneWindow
+import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.watch.WatchActivity
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Before
+import org.koin.core.context.GlobalContext
 
 class WatchCommentsHostAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -33,10 +44,10 @@ class WatchCommentsHostAndroidTest {
         awaitNode(if (comments != null && open) "comments-panel" else "watch-screen")
     }
 
-    @Before fun enterPhoneWindow() = com.hhst.youtubelite.core.PhoneWindow.enter()
+    @Before fun enterPhoneWindow() = PhoneWindow.enter()
 
     @After fun exitPhoneWindow() {
-        com.hhst.youtubelite.core.PhoneWindow.exit()
+        PhoneWindow.exit()
     }
 
     @After fun close() {
@@ -59,7 +70,7 @@ class WatchCommentsHostAndroidTest {
 
     private fun systemBack() {
         InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(
-            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK,
+            AccessibilityService.GLOBAL_ACTION_BACK,
         )
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
@@ -67,10 +78,10 @@ class WatchCommentsHostAndroidTest {
     private fun surfaces(): List<View> {
         var found = emptyList<View>()
         watch?.onActivity { activity ->
-            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            val root = activity.findViewById<ViewGroup>(AndroidR.id.content)
             val result = mutableListOf<View>()
             fun walk(view: View) {
-                if (view is android.view.SurfaceView) result += view
+                if (view is SurfaceView) result += view
                 if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
             }
             walk(root)
@@ -118,7 +129,7 @@ class WatchCommentsHostAndroidTest {
         openPanel()
         val scrim = compose.onNodeWithTag("comments-scrim").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithTag("comments-scrim").performTouchInput {
-            click(androidx.compose.ui.geometry.Offset(width / 2f, 40f))
+            click(Offset(width / 2f, 40f))
         }
         awaitGone("comments-panel")
         assertTrue(scrim.height > 0f)
@@ -276,7 +287,7 @@ class WatchCommentsHostAndroidTest {
     @Test fun openingThePanelKeepsThePlayerIdentityAndState() {
         val host = launch()
         awaitNode("watch-metadata")
-        val player = org.koin.core.context.GlobalContext.get().get<com.hhst.youtubelite.player.PlayerViewModel>()
+        val player = GlobalContext.get().get<PlayerViewModel>()
         val before = player.uiState.value
         val surfaceBefore = surfaces()
         openPanel()
@@ -290,10 +301,10 @@ class WatchCommentsHostAndroidTest {
         awaitNode("watch-metadata")
         openPanel()
         repeat(2) { step ->
-            host.onActivity { it.commentsViewModel.onAction(com.hhst.youtubelite.comments.domain.CommentAction.LoadMore) }
+            host.onActivity { it.commentsViewModel.onAction(CommentAction.LoadMore) }
             compose.waitUntil(5000) {
                 var count = 0
-                host.onActivity { count = (it.commentsViewModel.uiState.value.content as? com.hhst.youtubelite.comments.domain.CommentsContent.Ready)?.threads?.size ?: 0 }
+                host.onActivity { count = (it.commentsViewModel.uiState.value.content as? CommentsContent.Ready)?.threads?.size ?: 0 }
                 count >= if (step == 0) 8 else 9
             }
         }
@@ -343,9 +354,9 @@ class WatchCommentsHostAndroidTest {
             var visible = false
             host.onActivity { activity ->
                 val decor = activity.window.decorView
-                val insets = androidx.core.view.ViewCompat.getRootWindowInsets(decor)
-                visible = insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-                keyboardTop = decor.height - (insets?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())?.bottom ?: 0).toFloat()
+                val insets = ViewCompat.getRootWindowInsets(decor)
+                visible = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                keyboardTop = decor.height - (insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0).toFloat()
                 density = activity.resources.displayMetrics.density
             }
             visible

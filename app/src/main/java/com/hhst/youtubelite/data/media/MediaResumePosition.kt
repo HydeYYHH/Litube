@@ -1,25 +1,46 @@
 package com.hhst.youtubelite.data.media
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadWatchResume
 
-/** Reads fresh account progress without reusing cached page metadata. */
+/** Reads fresh account progress, reusing an in-flight/just-completed Watch read or projecting /next to resume fields only. */
 class MediaResumePosition(private val client: MediaClient,
     private val shared: SharedWatchReads? = null) {
     suspend fun load(videoId: String): Long? {
         if (ContentSource.fixtures || MediaSession.privateBrowsing()) return null
-        val position = client.read { context, http ->
+        val outcome = client.read { context, http ->
             if (!context.signedIn || MediaSession.privateBrowsing()) return@read null
-            // Fresh: a completed response is never reused, but an identical
-            // in-flight read (the page read starting at the same moment) joins.
-            val page = if (shared != null)
-                shared.read(videoId, context, http, fresh = true) { id, ctx, httpClient ->
-                    loadWatch(id, ctx, http = httpClient)
-                }
-            else loadWatch(videoId, context, http = http)
-            page.requireValue().resumeSeconds
-                ?.takeIf { it >= 0 && it <= Long.MAX_VALUE / 1_000 }
-                ?.times(1_000)
+            val sharedRead = shared?.joinOrRecent(videoId, context)
+            if (sharedRead != null) Outcome.Shared(sharedRead, context)
+            else Outcome.Direct(loadWatchResume(videoId, context, http = http).requireValue())
+        } ?: return null
+        val resumeSeconds = when (outcome) {
+            is Outcome.Direct -> outcome.seconds
+            is Outcome.Shared -> {
+                val result = shared!!.await(
+                    outcome.prepared,
+                    retry = {
+                        client.requestInSession(outcome.context) { ctx, http ->
+                            shared.joinOrRecent(videoId, ctx)
+                                ?: SharedWatchReads.Prepared.Ready(
+                                    loadWatch(videoId, ctx, http = http))
+                        }
+                    },
+                    validate = { client.publishInSession(outcome.context) { Unit } },
+                )
+                result.requireValue().resumeSeconds
+            }
         }
+        val position = resumeSeconds
+            ?.takeIf { it >= 0 && it <= Long.MAX_VALUE / 1_000 }
+            ?.times(1_000)
         return position.takeUnless { MediaSession.privateBrowsing() }
+    }
+
+    private sealed interface Outcome {
+        data class Direct(val seconds: Long?) : Outcome
+        data class Shared(val prepared: SharedWatchReads.Prepared,
+            val context: RequestContext) : Outcome
     }
 }

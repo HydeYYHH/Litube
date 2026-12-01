@@ -160,8 +160,7 @@ class WatchEntryMotionAndroidTest {
             assertEquals(160 * density, reportedBounds.width, 2f)
             assertEquals(1, surfaces)
         }
-        // The manual Compose clock does not drive Android's draw pass: capture the displayed origin
-        // before releasing its first-draw gate, or virtual time can elapse while it is still waiting.
+        // The manual Compose clock does not drive Android's draw pass; capture the displayed origin before releasing its first-draw gate.
         val originImage = compose.onNodeWithTag("player-window").captureToImage()
         assertEquals(160 * density, originImage.width.toFloat(), 2f)
         compose.runOnIdle { hostReady = true }

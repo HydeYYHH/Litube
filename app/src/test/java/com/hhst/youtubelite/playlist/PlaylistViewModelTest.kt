@@ -41,7 +41,7 @@ class PlaylistViewModelTest {
         advanceUntilIdle()
         val page = (model.uiState.value.content as PlaylistContent.Ready).page
         model.onAction(PlaylistAction.OpenVideo(page.entries[1].id))
-        assertEquals(PlaylistNavigationRequest.Watch("dream"), model.navigationRequests.first())
+        assertEquals(PlaylistNavigationRequest.Watch("dream", page.entries[1].id), model.navigationRequests.first())
         model.onAction(PlaylistAction.OpenVideo("not-an-entry"))
         assertNull(withTimeoutOrNull(1) { model.navigationRequests.first() })
         val studio = PlaylistViewModel(FixturePlaylistRepository(), SavedStateHandle(), FixturePlaylistRepository.STUDIO)
@@ -165,7 +165,7 @@ class PlaylistViewModelTest {
             nextCalls++
             if (failAppend) error("append offline")
             delay(100)
-            if (loopCursor) return PlaylistAppendPage(page2.take(1), cursor) // never progresses
+            if (loopCursor) return PlaylistAppendPage(page2.take(1), cursor)
             return PlaylistAppendPage(page2, null)
         }
     }

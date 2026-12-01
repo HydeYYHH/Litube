@@ -1,20 +1,23 @@
 package com.hhst.youtubelite.data.media
 
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadChannelAvatar
-import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.core.ArtworkRequests
 import com.hhst.youtubelite.core.JsonCache
+import com.hhst.youtubelite.diagnostics.AppLog
 import com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadChannelAvatar
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadMenuChannelId
-import kotlinx.coroutines.async
-import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.hhst.youtubelite.core.ArtworkRequests
-import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.withContext
 
 /** Coalesces author artwork reads with bounded concurrency and expiring results. */
 class MediaAvatarDirectory(
@@ -36,6 +39,8 @@ class MediaAvatarDirectory(
     }
     private val misses = HashMap<String, Int>()
     private var generation = 0L
+    private var persistJob: Job? = null
+    private var persistDirty = false
     private val videoChannels = object : LinkedHashMap<String, Entry>(16, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>) = size > MAX_ENTRIES
     }
@@ -65,7 +70,7 @@ class MediaAvatarDirectory(
                 .also { id -> synchronized(cache) {
                     if (generation == key.generation) { videoChannels[key.videoId] = Entry(id, clock() + SUCCESS_TTL); persist() }
                 } }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
     }
 
@@ -129,7 +134,7 @@ class MediaAvatarDirectory(
                 "outcome" to if (thumbnail == null) "MISSING" else "SUCCESS",
                 "elapsed_ms" to (System.nanoTime() - started) / 1_000_000))
             thumbnail ?: synchronized(cache) { cache[key]?.avatar }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             store(key, null, failed = true, epoch)
@@ -158,21 +163,61 @@ class MediaAvatarDirectory(
         }
     }
 
-    /** One bounded public-artwork snapshot; no credentials, menus or account data. Caller holds cache. */
+    /**
+     * Debounces public-artwork snapshots off the lock so a feed resolving 15 avatars coalesces into one disk write instead of 15 synchronous full-table rewrites.
+     * Any pending write flushes synchronously on [dispose] so nothing is lost on shutdown.
+     */
     private fun persist() {
         val storage = disk ?: return
-        val rows = cache.entries.filter { it.value.avatar != null }.map { "A\t${it.key}\t${it.value.avatar}\t${it.value.expiresAt}" } +
+        val epoch = generation
+        persistDirty = true
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            delay(PERSIST_DEBOUNCE_MS)
+            val payload = synchronized(cache) {
+                if (generation != epoch || !persistDirty) return@launch
+                persistDirty = false
+                serializeSnapshotLocked()
+            }
+            runCatching { storage.put(DISK_KEY, payload, DISK_TTL) }
+        }
+    }
+
+    private fun serializeSnapshotLocked(): String {
+        val rows = cache.entries.filter { it.value.avatar != null }
+            .map { "A\t${it.key}\t${it.value.avatar}\t${it.value.expiresAt}" } +
             videoChannels.entries.map { "V\t${it.key}\t${it.value.avatar}\t${it.value.expiresAt}" }
-        runCatching { storage.put(DISK_KEY, rows.joinToString("\n"), DISK_TTL) }
+        return rows.joinToString("\n")
     }
 
     fun clear(clearDisk: Boolean = true) {
-        synchronized(cache) { generation++; cache.clear(); misses.clear(); videoChannels.clear(); if (clearDisk) disk?.invalidate(DISK_KEY) }
+        synchronized(cache) {
+            generation++
+            persistDirty = false
+            persistJob?.cancel()
+            persistJob = null
+            cache.clear()
+            misses.clear()
+            videoChannels.clear()
+            if (clearDisk) disk?.invalidate(DISK_KEY)
+        }
         requests.clear()
         channelRequests.clear()
     }
 
     fun dispose() {
+        val storage = disk
+        val pendingPayload = synchronized(cache) {
+            if (storage != null && persistDirty) {
+                persistDirty = false
+                persistJob?.cancel()
+                persistJob = null
+                serializeSnapshotLocked()
+            } else null
+        }
+        if (storage != null && pendingPayload != null) {
+            runCatching { storage.put(DISK_KEY, pendingPayload, DISK_TTL) }
+        }
         clear(clearDisk = false)
         scope.cancel()
     }
@@ -184,9 +229,9 @@ class MediaAvatarDirectory(
         private const val MAX_ENTRIES = 256
         private const val SUCCESS_TTL = 7 * 24 * 60 * 60 * 1000L
         private const val DISK_TTL = 30 * 24 * 60 * 60 * 1000L
+        private const val PERSIST_DEBOUNCE_MS = 1_500L
         private const val DISK_KEY = "artwork:channel-directory-v1"
-        // Transient failures should recover during browsing, rather than hiding an
-        // author's avatar for five minutes after one lost connection.
+        // Transient failures should recover during browsing, rather than hiding an author's avatar for five minutes after one lost connection.
         private const val BACKOFF_STEP = 5 * 1000L
         private const val MAX_BACKOFF = 60 * 1000L
     }

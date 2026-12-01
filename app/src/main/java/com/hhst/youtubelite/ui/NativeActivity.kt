@@ -1,22 +1,55 @@
 package com.hhst.youtubelite.ui
 
+import android.Manifest
+import android.R as AndroidR
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.TypedValue
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import com.hhst.youtubelite.data.media.ContentRepositories
-import com.hhst.youtubelite.search.SearchResultsActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.ui.graphics.toArgb
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.AppLocale
+import com.hhst.youtubelite.core.PipAutoEnter
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.downloader.ui.DownloadSheetActivity
+import com.hhst.youtubelite.extractor.Promise
+import com.hhst.youtubelite.music.MusicPlayerActivity
+import com.hhst.youtubelite.downloader.ui.DownloadUi
+import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.player.PlaybackActivity
+import com.hhst.youtubelite.search.SearchResultsActivity
+import com.hhst.youtubelite.player.engine.PlaybackApi
+import com.hhst.youtubelite.ui.theme.AppAppearance
+import com.hhst.youtubelite.ui.theme.appDialogContext
+import com.hhst.youtubelite.ui.theme.resolveAppColorScheme
+import com.hhst.youtubelite.watch.WatchActivity
+import kotlinx.coroutines.launch
 
+import org.koin.core.context.GlobalContext
 abstract class NativeActivity : ComponentActivity() {
     companion object {
         internal const val EXTRA_TAB_NAVIGATION = "navigation_tab"
         internal const val EXTRA_TAB_BACKWARD = "navigation_tab_backward"
-        internal fun tabAnimations(backwards: Boolean): Pair<Int, Int> = if (backwards)
+
+        internal fun tabAnimations(backwards: Boolean, rtl: Boolean): Pair<Int, Int> = if (backwards != rtl)
             R.anim.navigation_tab_backward_enter to R.anim.navigation_tab_backward_exit
         else R.anim.navigation_tab_forward_enter to R.anim.navigation_tab_forward_exit
     }
@@ -24,24 +57,47 @@ abstract class NativeActivity : ComponentActivity() {
     private enum class NavigationAnimation { Detail, Tab, Instant }
     private var navigationAnimation = NavigationAnimation.Detail
     private var navigationBackwards = false
-    private var navigationPip: com.hhst.youtubelite.core.PipAutoEnter.Handle? = null
+    private var suppressCloseTransition = false
+    private var navigationPip: PipAutoEnter.Handle? = null
     private var appearanceListener: (() -> Unit)? = null
     private var appliedLanguage: String? = null
 
+    // An explicit registry key preserves the generated keys of existing v4 voice launchers.
+    private val downloadConfirmation = activityResultRegistry.register(
+        "download-confirmation-feedback", this, ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val feedback = result.data?.getStringExtra(DownloadSheetActivity.EXTRA_FEEDBACK_MESSAGE)
+            if (!feedback.isNullOrBlank()) {
+                val batch = result.data?.getStringExtra(DownloadUi.EXTRA_BATCH_ID)
+                if (batch != null) showActionMessage(feedback, getString(R.string.download_view)) {
+                    DownloadUi.openManager(this, batch)
+                } else showMessage(feedback)
+            }
+        }
+    }
+
+    internal fun launchDownloadConfirmation(intent: Intent) {
+        intent.putExtra(DownloadSheetActivity.EXTRA_RETURN_FEEDBACK, true)
+        downloadConfirmation.launch(intent)
+    }
+
     /** The persisted app language wraps every activity context below API 33. */
-    override fun attachBaseContext(newBase: android.content.Context) {
-        appliedLanguage = com.hhst.youtubelite.core.AppLocale.tag(newBase)
-        super.attachBaseContext(com.hhst.youtubelite.core.AppLocale.wrap(newBase))
+    override fun attachBaseContext(newBase: Context) {
+        appliedLanguage = AppLocale.tag(newBase)
+        super.attachBaseContext(AppLocale.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyWindowBackground(darkAppearance())
+        AppLocale.synchronizeMediaSession(this)
+        applyWindowBackground(resolveAppColorScheme(this, darkAppearance()).background.toArgb())
         navigationAnimation = NavigationAnimation.entries.firstOrNull {
             it.name == savedInstanceState?.getString("navigation_animation")
         } ?: animationFor(intent)
         navigationBackwards = savedInstanceState?.getBoolean(EXTRA_TAB_BACKWARD) ?: intent.getBooleanExtra(EXTRA_TAB_BACKWARD, false)
         applyCloseTransition()
+        NavigationTransitions.applyPageOpenOverride(this, intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -52,41 +108,48 @@ abstract class NativeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         navigationAnimation = animationFor(intent)
         navigationBackwards = intent.getBooleanExtra(EXTRA_TAB_BACKWARD, false)
         applyCloseTransition()
+        NavigationTransitions.applyPageOpenOverride(this, intent)
     }
 
     private fun animationFor(intent: Intent): NavigationAnimation = when {
-        intent.getBooleanExtra(com.hhst.youtubelite.navigation.WatchTransition.INSTANT, false) -> NavigationAnimation.Instant
+        intent.getBooleanExtra(WatchTransition.INSTANT, false) -> NavigationAnimation.Instant
         intent.getBooleanExtra(EXTRA_TAB_NAVIGATION, false) -> NavigationAnimation.Tab
         else -> NavigationAnimation.Detail
     }
 
-    private fun motionEnabled(): Boolean = com.hhst.youtubelite.ui.design.readMotionScale(contentResolver) > 0f
-
-    private fun closeAnimation(): Pair<Int, Int>? {
-        // Watch owns the player/mini handoff. Leaving the task keeps Android's
-        // launcher transition, including its predictive back preview.
-        if (this is com.hhst.youtubelite.watch.WatchActivity || isTaskRoot) return null
-        if (!motionEnabled() || navigationAnimation == NavigationAnimation.Instant) return 0 to 0
-        return if (navigationAnimation == NavigationAnimation.Tab) tabAnimations(!navigationBackwards)
-        else R.anim.navigation_detail_return to R.anim.navigation_detail_close
-    }
-
     private fun applyCloseTransition() {
-        if (Build.VERSION.SDK_INT < 34 || this is com.hhst.youtubelite.watch.WatchActivity) return
-        val animation = closeAnimation()
-        if (animation == null) clearOverrideActivityTransition(OVERRIDE_TRANSITION_CLOSE)
-        else overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, animation.first, animation.second)
+        if (this is PlaybackActivity) return
+        NavigationTransitions.applyPageCloseOverride(
+            this,
+            instant = navigationAnimation == NavigationAnimation.Instant,
+            suppressed = suppressCloseTransition,
+        )
     }
 
-    @Suppress("DEPRECATION")
     override fun finish() {
-        val animation = if (Build.VERSION.SDK_INT < 34) closeAnimation() else null
-        applyCloseTransition()
-        super.finish()
-        if (animation != null) overridePendingTransition(animation.first, animation.second)
+        // Playback hosts already complete their own picture and window transition; clearing that CLOSE override here would start a second system animation.
+        if (this is PlaybackActivity) {
+            super.finish()
+            return
+        }
+        NavigationTransitions.finishPage(
+            this,
+            isTab = navigationAnimation == NavigationAnimation.Tab,
+            tabBackwards = navigationBackwards,
+            instant = navigationAnimation == NavigationAnimation.Instant,
+            suppressed = suppressCloseTransition,
+        ) {
+            super.finish()
+        }
+    }
+
+    protected fun finishForNavigation() {
+        suppressCloseTransition = true
+        finish()
     }
 
     protected fun launchNavigation(intent: Intent) {
@@ -98,50 +161,67 @@ abstract class NativeActivity : ComponentActivity() {
         startActivity(intent, null)
     }
 
-    override fun startActivity(intent: Intent, options: android.os.Bundle?) {
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        val preparedOptions = prepareInternalLaunch(intent, options)
+        super.startActivity(intent, preparedOptions)
+    }
+
+    @Suppress("DEPRECATION", "OverridingDeprecatedMember")
+    @Deprecated("Deprecated in Java", ReplaceWith("super.startActivityForResult(intent, requestCode, options)"))
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        val preparedOptions = prepareInternalLaunch(intent, options)
+        super.startActivityForResult(intent, requestCode, preparedOptions)
+    }
+
+    private fun prepareInternalLaunch(intent: Intent, options: Bundle?): Bundle? {
         suppressNavigationPip(intent)
         val internal = intent.component?.packageName == packageName
-        val watch = intent.component?.className == com.hhst.youtubelite.watch.WatchActivity::class.java.name
-        val sheet = intent.component?.className == com.hhst.youtubelite.downloader.ui.DownloadSheetActivity::class.java.name
-        if (watch && this is com.hhst.youtubelite.watch.WatchActivity) {
-            // Selecting another recommendation keeps the same watch host and
-            // its browse destination; the watch page is never its own backdrop.
-            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        } else if (watch && !intent.hasExtra(com.hhst.youtubelite.navigation.WatchTransition.ORIGIN)) {
-            val id = intent.getStringExtra(com.hhst.youtubelite.watch.WatchActivity.EXTRA_VIDEO_ID)
-            if (id != null) com.hhst.youtubelite.navigation.WatchTransition.prepare(window.decorView, id, intent)
-        }
-        val animation = if (!internal || options != null) null else {
-            val mode = animationFor(intent)
-            val resources = when {
-                // The translucent download host already animates its sheet.
-                watch || sheet || mode == NavigationAnimation.Instant || !motionEnabled() -> 0 to 0
-                mode == NavigationAnimation.Tab -> tabAnimations(intent.getBooleanExtra(EXTRA_TAB_BACKWARD, false))
-                else -> R.anim.navigation_detail_enter to R.anim.navigation_detail_exit
+        val watch = intent.component?.className == WatchActivity::class.java.name
+        val musicPlayer = intent.component?.className == MusicPlayerActivity::class.java.name
+        if (watch && !ContentRepositories.fixtures(intent)) {
+            intent.getStringExtra(WatchActivity.EXTRA_VIDEO_ID)?.takeIf(String::isNotBlank)?.let { videoId ->
+                GlobalContext.getOrNull()?.let { koin ->
+                    koin.getOrNull<PlaybackApi>()?.preparePlayback(videoId)
+                    Promise.DEFAULT_SCOPE.launch {
+                        runCatching { koin.getOrNull<ContentRepositories>()?.watch?.watch(videoId) }
+                    }
+                }
+                Unit
             }
-            android.app.ActivityOptions.makeCustomAnimation(this, resources.first, resources.second).toBundle()
         }
-        super.startActivity(intent, options ?: animation)
+        if (watch && this is WatchActivity) {
+            // Selecting another recommendation keeps the same watch host and its browse destination; the watch page is never its own backdrop.
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        } else if (watch && !intent.hasExtra(WatchTransition.ORIGIN) && !WatchTransition.hasPreparedBackdrop(intent)) {
+            val id = intent.getStringExtra(WatchActivity.EXTRA_VIDEO_ID)
+            if (id != null) WatchTransition.prepare(window.decorView, id, intent)
+            else WatchTransition.prepareBackdrop(window.decorView, intent)
+        } else if (musicPlayer && this !is MusicPlayerActivity && this !is WatchActivity &&
+            !WatchTransition.hasPreparedBackdrop(intent)
+        ) {
+            WatchTransition.prepareBackdrop(window.decorView, intent)
+        }
+        return if (!internal) options else NavigationTransitions.openOptions(this, intent, options)
     }
 
     private fun suppressNavigationPip(intent: Intent) {
         if (intent.component?.packageName == packageName && navigationPip == null) {
-            navigationPip = com.hhst.youtubelite.core.PipAutoEnter.suppressForNavigation(this)
+            navigationPip = PipAutoEnter.suppressForNavigation(this)
         }
     }
 
     override fun onResume() {
         super.onResume()
         applyCloseTransition()
-        if (android.os.Build.VERSION.SDK_INT < 33 &&
-            appliedLanguage != com.hhst.youtubelite.core.AppLocale.tag(this)) {
+        if (Build.VERSION.SDK_INT < 33 &&
+            appliedLanguage != AppLocale.tag(this)) {
             recreate()
             return
         }
         navigationPip?.restore()
         navigationPip = null
         // Live system-bar response to in-app appearance changes (Compose handles content).
-        appearanceListener = com.hhst.youtubelite.ui.theme.AppAppearance.onChange { applySystemBarStyle() }
+        appearanceListener = AppAppearance.onChange { applySystemBarStyle() }
         applySystemBarStyle()
     }
 
@@ -157,31 +237,39 @@ abstract class NativeActivity : ComponentActivity() {
         applySystemBarStyle()
     }
 
+    protected fun enableThemedEdgeToEdge() {
+        val barStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { resources ->
+            AppAppearance.dark ?: (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES)
+        }
+        enableEdgeToEdge(barStyle, barStyle)
+        applySystemBarStyle()
+    }
+
     @Suppress("DEPRECATION")
     protected open fun applySystemBarStyle() {
         val dark = darkAppearance()
-        applyWindowBackground(dark)
-        androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+        val background = resolveAppColorScheme(this, dark).background.toArgb()
+        applyWindowBackground(background)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = if (dark) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = background
     }
 
-    private fun darkAppearance(): Boolean = com.hhst.youtubelite.ui.theme.AppAppearance.dark ?:
-        (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES)
+    private fun darkAppearance(): Boolean = AppAppearance.dark ?:
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES)
 
-    private fun applyWindowBackground(dark: Boolean) {
-        // Playback owns its artwork/backdrop handoff. Translucent and floating
-        // hosts must keep exposing the window beneath their panels.
-        if (this is com.hhst.youtubelite.player.PlaybackActivity) return
-        val attribute = android.util.TypedValue()
-        val translucent = theme.resolveAttribute(android.R.attr.windowIsTranslucent, attribute, true) && attribute.data != 0
-        val floating = theme.resolveAttribute(android.R.attr.windowIsFloating, attribute, true) && attribute.data != 0
-        if (!translucent && !floating) window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
-            if (dark) android.graphics.Color.BLACK else android.graphics.Color.WHITE))
+    private fun applyWindowBackground(background: Int) {
+        // Playback owns its artwork/backdrop handoff; translucent and floating hosts must keep exposing the window beneath their panels.
+        if (this is PlaybackActivity) return
+        val attribute = TypedValue()
+        val translucent = theme.resolveAttribute(AndroidR.attr.windowIsTranslucent, attribute, true) && attribute.data != 0
+        val floating = theme.resolveAttribute(AndroidR.attr.windowIsFloating, attribute, true) && attribute.data != 0
+        if (!translucent && !floating) window.setBackgroundDrawable(ColorDrawable(background))
     }
 
     override fun onDestroy() {
@@ -198,69 +286,107 @@ abstract class NativeActivity : ComponentActivity() {
         }
     }
 
-    private var inProcessRecognizer: android.speech.SpeechRecognizer? = null
+    private var inProcessRecognizer: SpeechRecognizer? = null
+    private var voiceDialog: AlertDialog? = null
     private var pendingVoiceIntent: Intent? = null
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val pending = pendingVoiceIntent
         pendingVoiceIntent = null
-        if (granted && pending != null && !isFinishing && !isDestroyed) startInProcessVoiceSearch(pending)
+        if (pending == null || isFinishing || isDestroyed) return@registerForActivityResult
+        if (granted) startInProcessVoiceSearch(pending)
+        else launchVoiceActivity(pending)
     }
 
     fun openVoiceSearch() {
+        if (pendingVoiceIntent != null || inProcessRecognizer != null) return
         clearVoiceSession()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        try {
-            voiceSearch.launch(intent)
-            return
-        } catch (_: ActivityNotFoundException) {
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        if (SpeechRecognizer.isRecognitionAvailable(this) || onDeviceVoiceAvailable()) {
             startInProcessVoiceSearch(intent)
+        } else {
+            launchVoiceActivity(intent)
         }
     }
 
-    private fun startInProcessVoiceSearch(intent: Intent) {
-        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
-            voiceUnavailable()
-            return
+    private fun launchVoiceActivity(intent: Intent) {
+        try {
+            voiceSearch.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            showVoiceUnavailable()
+        } catch (_: SecurityException) {
+            showVoiceUnavailable()
         }
-        if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+    }
+
+    private fun showVoiceUnavailable() {
+        showMessage(listOf(getString(R.string.a11y_voice_search), getString(R.string.info_unavailable)).joinToString(" · "))
+    }
+
+    private fun onDeviceVoiceAvailable(): Boolean = Build.VERSION.SDK_INT >= 31 &&
+        SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+
+    private fun startInProcessVoiceSearch(
+        intent: Intent,
+        onDevice: Boolean = !SpeechRecognizer.isRecognitionAvailable(this),
+    ) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
             pendingVoiceIntent = intent
-            microphonePermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
         clearVoiceSession()
         try {
-            val recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(this)
+            val recognizer = if (onDevice && Build.VERSION.SDK_INT >= 31) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            } else SpeechRecognizer.createSpeechRecognizer(this)
             inProcessRecognizer = recognizer
-            recognizer.setRecognitionListener(object : android.speech.RecognitionListener {
-                override fun onResults(results: android.os.Bundle) {
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(results: Bundle) {
                     if (inProcessRecognizer !== recognizer) return
                     clearVoiceSession()
-                    results.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+                    results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
                         ?.let { launchNavigation(SearchResultsActivity.intent(this@NativeActivity, it)) }
-                        ?: voiceUnavailable()
+                        ?: showMessage(R.string.ui_please_try_again)
                 }
                 override fun onError(error: Int) {
                     if (inProcessRecognizer !== recognizer) return
                     clearVoiceSession()
-                    voiceUnavailable()
+                    when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                            showMessage(R.string.ui_please_try_again)
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            launchVoiceActivity(intent)
+                        else -> {
+                            AppLog.event(AppLog.Category.APP, "voice_search_provider_error", mapOf("code" to error))
+                            if (!onDevice && onDeviceVoiceAvailable()) startInProcessVoiceSearch(intent, onDevice = true)
+                            else launchVoiceActivity(intent)
+                        }
+                    }
                 }
-                override fun onReadyForSpeech(params: android.os.Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: android.os.Bundle?) {}
-                override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
             })
+            voiceDialog = AlertDialog.Builder(appDialogContext())
+                .setTitle(R.string.a11y_voice_search)
+                .setNegativeButton(AndroidR.string.cancel) { _, _ -> clearVoiceSession() }
+                .setOnCancelListener { clearVoiceSession() }
+                .show()
             recognizer.startListening(intent)
         } catch (failure: RuntimeException) {
             clearVoiceSession()
-            com.hhst.youtubelite.diagnostics.AppLog.event(
-                com.hhst.youtubelite.diagnostics.AppLog.Category.APP, "voice_search_unavailable", failure = failure)
-            voiceUnavailable()
+            AppLog.event(
+                AppLog.Category.APP, "voice_search_unavailable", failure = failure)
+            if (!onDevice && onDeviceVoiceAvailable()) startInProcessVoiceSearch(intent, onDevice = true)
+            else launchVoiceActivity(intent)
         }
     }
 
@@ -273,11 +399,9 @@ abstract class NativeActivity : ComponentActivity() {
     private fun clearVoiceSession() {
         val recognizer = inProcessRecognizer
         inProcessRecognizer = null
+        voiceDialog?.dismiss()
+        voiceDialog = null
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
-    }
-
-    private fun voiceUnavailable() {
-        showMessage(getString(com.hhst.youtubelite.R.string.application_not_found))
     }
 }

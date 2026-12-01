@@ -10,11 +10,7 @@ object Markup {
 
     fun html(value: String): String = xml(value).replace("'", "&#39;")
 
-    /**
-     * Quoted JavaScript string literal. `<` is escaped as a JS Unicode escape because
-     * the only call site embeds the result in a `<script>` block: a raw `</script>`
-     * (or `<!--`) there would terminate the element; `/` after `<` is covered too.
-     */
+    /** `<` is a JS Unicode escape because the call site embeds this in `<script>`: raw `</script>`/`<!--` would terminate the element. */
     fun jsString(value: String): String = buildString(value.length + 2) {
         append('"')
         for (c in value) {

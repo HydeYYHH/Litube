@@ -3,10 +3,8 @@ package com.hhst.youtubelite.extractor
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Reads mem first, then disk; writes fill both so player hits stay hot in RAM.
- * Disk hits promote into mem with the remaining disk lifetime: a fresh TTL would let the
- * mem copy outlive disk and keep serving expired googlevideo URLs (403 on the player).
- * Stream get/put/invalidate for one id share a lock so a promotion cannot resurrect a cleared entry.
+ * Mem-then-disk reads; disk hits promote with remaining disk lifetime (fresh TTL would outlive disk
+ * and serve expired googlevideo URLs). Per-id lock so promotion cannot resurrect a cleared entry.
  */
 class LayeredCache(
     private val mem: MemCache,

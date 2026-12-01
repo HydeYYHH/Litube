@@ -19,11 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.core.VerificationRequired
 
-/**
- * The `/sorry` traffic-challenge notice. [VerificationCard] replaces an error
- * state when nothing loaded yet; [VerificationBanner] floats over a working
- * feed so the user can keep browsing what already loaded.
- */
+/** `/sorry` notice: card replaces an error state when nothing loaded; banner floats over a working feed. */
 @Composable
 fun VerificationCard(
     verification: VerificationRequired,

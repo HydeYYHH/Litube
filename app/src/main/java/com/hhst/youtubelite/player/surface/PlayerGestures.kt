@@ -1,25 +1,25 @@
 package com.hhst.youtubelite.player.surface
 
 import android.os.SystemClock
-import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.remember
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.platform.LocalDensity
-import com.hhst.youtubelite.ui.design.GestureResistance
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import com.hhst.youtubelite.ui.design.GestureResistance
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 
-/** Gesture callbacks emitted by [playerGestures]. Unspecified methods are no-ops. */
 interface GestureCallbacks {
     fun onTap() {}
     fun onDoubleTapSeek(offsetMs: Long) {}
@@ -34,31 +34,19 @@ interface GestureCallbacks {
     fun onFullscreenSwipeProgress(distancePx: Float) {}
     fun onWindowSwipeProgress(dx: Float, dy: Float) { onFullscreenSwipeProgress(dy) }
     fun onFullscreenSwipeCancel() {}
-    /**
-     * Vertical center-zone drag released. True when a host consumed the release
-     * (interpolating window decides commit/cancel); false falls back to the tracker's fixed-fraction toggle.
-     */
+    /** True when a host consumed the release (interpolating window decides commit/cancel); false falls back to the fixed-fraction toggle. */
     fun onFullscreenSwipeRelease(distancePx: Float, velocityPxPerSec: Float): Boolean = false
-    /** Finger up: overlays (edge sliders) clear. */
     fun onGestureEnd() {}
-    /** Fullscreen pinch: multiplicative scale factor for this event. */
     fun onZoomScale(factor: Float) {}
-    /** Fullscreen two-finger pan, in px. */
     fun onZoomPan(dx: Float, dy: Float) {}
 }
 
 private const val LONG_PRESS_MS = 400L
 
-/** Shared by the tap and drag handlers of one [playerGestures] modifier. */
 private class TapGuard {
     var suppressUntil = 0L
 }
 
-/**
- * Player gesture layer: tap → toggle controls; double-tap thirds → ±10 s / play-pause;
- * long-press → 2x; horizontal drag → live seek scrub; vertical zones → brightness/volume;
- * center vertical swipe → fullscreen. Every gesture gated by [zoneEnabled].
- */
 fun Modifier.playerGestures(
     callbacks: GestureCallbacks,
     zoneEnabled: (GestureMath.GestureZone) -> Boolean = { true },
@@ -73,16 +61,17 @@ fun Modifier.playerGestures(
     val tapGuard = remember { TapGuard() }
     val coordinates = remember { GestureCoordinates() }
     val density = LocalDensity.current.density
+    val doubleTapEnabled = zoneEnabled(GestureMath.GestureZone.DOUBLE_TAP)
     this
         .onGloballyPositioned { coordinates.layout = it }
-        .pointerInput(enabled, callbacks, zoomEnabled, restartKey, verticalFeed, fullscreenEntry) {
+        .pointerInput(enabled, callbacks, zoomEnabled, restartKey, verticalFeed, fullscreenEntry, doubleTapEnabled) {
             if (!enabled) return@pointerInput
             detectTapGestures(
                 onTap = {
                     if (SystemClock.uptimeMillis() < tapGuard.suppressUntil) return@detectTapGestures
                     if (zoneEnabled(GestureMath.GestureZone.TAP)) callbacks.onTap()
                 },
-                onDoubleTap = { offset ->
+                onDoubleTap = if (doubleTapEnabled) { offset ->
                     if (SystemClock.uptimeMillis() < tapGuard.suppressUntil) return@detectTapGestures
                     if (!zoneEnabled(GestureMath.GestureZone.DOUBLE_TAP)) return@detectTapGestures
                     when (GestureMath.doubleTapZone(offset.x, size.width.toFloat())) {
@@ -92,7 +81,7 @@ fun Modifier.playerGestures(
                             callbacks.onDoubleTapSeek(GestureMath.DOUBLE_TAP_SEEK_MS)
                         GestureMath.DoubleTapZone.CENTER -> callbacks.onDoubleTapCenter()
                     }
-                },
+                } else null,
             )
         }
         .pointerInput(enabled, callbacks, zoomEnabled, restartKey, verticalFeed, fullscreenEntry) {
@@ -102,7 +91,7 @@ fun Modifier.playerGestures(
 }
 
 private class GestureCoordinates {
-    var layout: androidx.compose.ui.layout.LayoutCoordinates? = null
+    var layout: LayoutCoordinates? = null
 
     fun toWindow(position: Offset): Offset =
         layout?.takeIf { it.isAttached }?.localToWindow(position) ?: position
@@ -128,7 +117,6 @@ private suspend fun AwaitPointerEventScope.trackDrag(
     val height = size.height.toFloat()
 
     var longPressActive = false
-    /** True once the long-press deadline has been applied (hit or skipped). */
     var longPressResolved = childPressed
     var dragMode = GestureMath.DragMode.NONE
     /** Zone the slop-crossing drag actually started in, before pref gating. */
@@ -147,9 +135,7 @@ private suspend fun AwaitPointerEventScope.trackDrag(
 
     try {
     while (true) {
-        // While undecided, race the next event against the long-press timeout.
-        // A non-positive timeout must not be passed to withTimeoutOrNull — it returns
-        // immediately without suspending and spins the main thread.
+        // While undecided, race the next event against the long-press timeout. A non-positive timeout must not be passed to withTimeoutOrNull — it returns immediately without suspending and spins the main thread.
         val event = if (!longPressResolved && !dragResolved && !zooming) {
             val remaining = LONG_PRESS_MS - (SystemClock.uptimeMillis() - startTime)
             if (remaining <= 0L) {
@@ -211,15 +197,13 @@ private suspend fun AwaitPointerEventScope.trackDrag(
         val change = event.changes.firstOrNull { it.id == down.id } ?: break
         if (change.changedToUpIgnoreConsumed()) {
             released = true
-            // Include the release timestamp: a fast move followed by a hold
-            // must settle by distance rather than reuse its old fling speed.
+            // Include the release timestamp: a fast move followed by a hold must settle by distance rather than reuse its old fling speed.
             velocity.add(change.uptimeMillis, toWindow(change.position).y)
             break
         }
         if (!change.positionChanged()) continue
         if (zooming) continue
 
-        // Include the window's translation and scale when measuring finger travel.
         val inWindow = toWindow(change.position)
         totalDx = inWindow.x - startInWindow.x
         totalDy = inWindow.y - startInWindow.y
@@ -248,13 +232,17 @@ private suspend fun AwaitPointerEventScope.trackDrag(
                         if (zoneEnabled(GestureMath.GestureZone.VOLUME)) rawMode else GestureMath.DragMode.NONE
                     GestureMath.DragMode.NONE -> GestureMath.DragMode.NONE
                 }
+                val handlesWindowSwipe = !verticalFeed && rawMode == GestureMath.DragMode.NONE &&
+                    zoneEnabled(GestureMath.GestureZone.FULLSCREEN_SWIPE)
+                if (dragMode == GestureMath.DragMode.NONE && !handlesWindowSwipe && !verticalFeed) return
                 if (dragMode != GestureMath.DragMode.NONE) change.consume()
-                if (!verticalFeed && rawMode == GestureMath.DragMode.NONE &&
-                    zoneEnabled(GestureMath.GestureZone.FULLSCREEN_SWIPE)) callbacks.onWindowSwipeProgress(totalDx, totalDy)
+                if (handlesWindowSwipe) callbacks.onWindowSwipeProgress(totalDx, totalDy)
             }
             continue
         }
 
+        val handlesWindowSwipe = !verticalFeed && rawMode == GestureMath.DragMode.NONE &&
+            zoneEnabled(GestureMath.GestureZone.FULLSCREEN_SWIPE)
         when (dragMode) {
             GestureMath.DragMode.SEEK ->
                 callbacks.onSeekPreview(GestureMath.seekOffsetMs(totalDx, width))
@@ -262,10 +250,9 @@ private suspend fun AwaitPointerEventScope.trackDrag(
                 callbacks.onBrightness(GestureMath.brightnessDelta(stepDy, height))
             GestureMath.DragMode.VOLUME ->
                 callbacks.onVolume(GestureMath.volumeDelta(stepDy, height))
-            GestureMath.DragMode.NONE -> if (!verticalFeed && rawMode == GestureMath.DragMode.NONE &&
-                zoneEnabled(GestureMath.GestureZone.FULLSCREEN_SWIPE)) callbacks.onWindowSwipeProgress(totalDx, totalDy)
+            GestureMath.DragMode.NONE -> if (handlesWindowSwipe) callbacks.onWindowSwipeProgress(totalDx, totalDy)
         }
-        change.consume()
+        if (dragMode != GestureMath.DragMode.NONE || handlesWindowSwipe || verticalFeed) change.consume()
     }
 
     if (!released) return
@@ -278,11 +265,10 @@ private suspend fun AwaitPointerEventScope.trackDrag(
         }
         dragMode == GestureMath.DragMode.SEEK ->
             callbacks.onSeekCommit(GestureMath.seekOffsetMs(totalDx, width))
-        // Fullscreen swipe (or Shorts feed switch) for center-zone / feed vertical drags.
-        // A disabled brightness/volume zone must not re-route into fullscreen; a feed still switches video.
+        // Fullscreen swipe (or Shorts feed switch) for center-zone / feed vertical drags. A disabled brightness/volume zone must not re-route into fullscreen; a feed still switches video.
         dragMode == GestureMath.DragMode.NONE && rawMode == GestureMath.DragMode.NONE &&
             (verticalFeed || zoneEnabled(GestureMath.GestureZone.FULLSCREEN_SWIPE)) &&
-            abs(totalDy) > abs(totalDx) -> {
+            (abs(totalDy) > abs(totalDx) || (!verticalFeed && totalDy > viewConfiguration.touchSlop * 2f)) -> {
             if (verticalFeed) {
                 if (abs(totalDy) >= GestureResistance.fullscreenThreshold(height, density)) {
                     callbacks.onFullscreenSwipe(up = totalDy < 0)

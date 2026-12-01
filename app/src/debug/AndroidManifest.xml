@@ -7,5 +7,9 @@
         <activity android:name=".player.surface.PlayerTestActivity" android:exported="false"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|uiMode|screenSize|smallestScreenSize" />
         <activity android:name=".extractor.ExtractionTestActivity" android:exported="false" />
+        <activity android:name=".navigation.SystemBackSourceActivity" android:exported="false"
+            android:theme="@style/Theme.App.Home" />
+        <activity android:name=".navigation.SystemBackDetailActivity" android:exported="false"
+            android:theme="@style/Theme.App.Home" />
     </application>
 </manifest>

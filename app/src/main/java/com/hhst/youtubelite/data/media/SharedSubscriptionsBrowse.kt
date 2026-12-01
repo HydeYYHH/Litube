@@ -1,13 +1,20 @@
 package com.hhst.youtubelite.data.media
 
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.SubscriptionsBrowse
 import kotlinx.coroutines.CompletableDeferred
 
 /** One-response handoff between the independent feed and directory initial reads. */
 internal class SharedSubscriptionsBrowse(private val now: () -> Long) {
     enum class Consumer { Feed, Directory }
-    private data class Key(val account: String?, val token: String?, val behalf: String?, val generation: Long,
+    private class Credentials(private val web: WebSession) {
+        override fun equals(other: Any?) = other is Credentials &&
+            web.cookies == other.web.cookies && web.accountIndex == other.web.accountIndex
+        override fun hashCode() = 31 * web.cookies.hashCode() + web.accountIndex
+        override fun toString() = "Credentials"
+    }
+    private data class Key(val account: String?, val web: Credentials?, val behalf: String?, val generation: Long,
         val visitor: String?, val language: String, val region: String)
     private class Pending(val key: Key, val consumer: Consumer) {
         val result = CompletableDeferred<SubscriptionsBrowse?>()
@@ -19,7 +26,7 @@ internal class SharedSubscriptionsBrowse(private val now: () -> Long) {
     private var pending: Pending? = null
 
     fun acquire(consumer: Consumer, context: RequestContext): Ticket {
-        val key = Key(context.accountId, context.accessToken, context.onBehalfOfUser, context.generation,
+        val key = Key(context.accountId, context.webSession?.let(::Credentials), context.onBehalfOfUser, context.generation,
             context.visitor, context.language, context.region)
         val owner: Boolean
         val request: Pending
@@ -29,8 +36,7 @@ internal class SharedSubscriptionsBrowse(private val now: () -> Long) {
             }
             owner = existing == null
             request = existing ?: Pending(key, consumer)
-            // Each response can serve each consumer only once; a refresh of either
-            // consumer always reads again once its original pair has been served.
+            // Each response serves each consumer once; a refresh reads again after the pair is served.
             pending = if (owner) request else null
         }
         return Ticket(owner, context, request.result)

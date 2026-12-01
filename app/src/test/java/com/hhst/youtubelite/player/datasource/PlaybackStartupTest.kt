@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.player.datasource
 
+import android.net.Uri
 import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -11,8 +12,8 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.chunk.MediaChunkIterator
-import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -63,7 +64,7 @@ class PlaybackStartupTest {
 
     @Test fun startVariantMovesFirstAndKeepsTheRestInOrder() {
         val variants = ladder.map {
-            HlsMultivariantPlaylist.Variant(android.net.Uri.parse("https://example.com/${it.height}.m3u8"), it, null, null, null, null, null, null)
+            HlsMultivariantPlaylist.Variant(Uri.parse("https://example.com/${it.height}.m3u8"), it, null, null, null, null, null, null)
         }
         val playlist = HlsMultivariantPlaylist("https://example.com/master.m3u8", emptyList(), variants,
             emptyList(), emptyList(), emptyList(), emptyList(), null, emptyList(), true, emptyMap(), emptyList())

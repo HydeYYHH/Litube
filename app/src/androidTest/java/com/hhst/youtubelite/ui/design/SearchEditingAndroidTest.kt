@@ -2,15 +2,16 @@ package com.hhst.youtubelite.ui.design
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextRange
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
-@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class)
 class SearchEditingAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @Test fun typingAndMiddleEditsPreserveTheCaretThroughParentUpdates() {

@@ -3,4 +3,10 @@
     <plurals name="channel_more_links">
         <item quantity="other">và %1$d liên kết khác</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="other">%1$s lượt xem</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="other">%1$s video</item>
+    </plurals>
 </resources>

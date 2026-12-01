@@ -10,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.shorts.domain.ShortsContent
+import com.hhst.youtubelite.shorts.domain.ShortsUiState
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,10 +24,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Read-only real-server shorts marathon: 30 forward swipes, reverse swipes through visited pages,
- * then a rapid un-settled burst. Asserts only the host contract (settled id follows the gesture,
- * no duplicate items, reverse travel lands on previously seen pages, burst leaves a consistent
- * page); network shortfalls are recorded observations, not pass criteria.
+ * Read-only real-server shorts marathon: 30 forward swipes, reverse through visited pages, then a
+ * rapid un-settled burst. Asserts only the host contract; network shortfalls are observations, not pass criteria.
  */
 @RunWith(AndroidJUnit4::class)
 class ShortsMarathonAndroidTest {
@@ -42,8 +41,8 @@ class ShortsMarathonAndroidTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
-    private fun state(): com.hhst.youtubelite.shorts.domain.ShortsUiState? {
-        var snapshot: com.hhst.youtubelite.shorts.domain.ShortsUiState? = null
+    private fun state(): ShortsUiState? {
+        var snapshot: ShortsUiState? = null
         shorts?.onActivity { snapshot = it.shortsViewModel.uiState.value }
         return snapshot
     }

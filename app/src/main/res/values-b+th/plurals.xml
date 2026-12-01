@@ -3,4 +3,10 @@
     <plurals name="channel_more_links">
         <item quantity="other">และอีก %1$d ลิงก์</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="other">การดู %1$s ครั้ง</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="other">วิดีโอ %1$s รายการ</item>
+    </plurals>
 </resources>

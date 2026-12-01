@@ -14,11 +14,7 @@ import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParserFactory
 import androidx.media3.exoplayer.upstream.ParsingLoadable
 import java.io.InputStream
 
-/**
- * Audio renditions name each language but omit CODECS/channel count/sample rate; Media3 then
- * skips chunkless prep or marks the track unsupported so the menu never sees other languages.
- * Fill those in from the variant so every name is a supported track.
- */
+/** Audio renditions omit CODECS/channel info; Media3 would skip chunkless prep or mark them unsupported — fill from the variant. */
 @UnstableApi
 internal fun declareAudioCodecs(playlist: HlsPlaylist): HlsPlaylist {
     val multi = playlist as? HlsMultivariantPlaylist ?: return playlist

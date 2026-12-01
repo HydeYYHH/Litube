@@ -1,8 +1,7 @@
 package com.hhst.youtubelite.downloader.core
 
 /**
- * Web/native snapshot limits. Exceeding either bound is an explicit error;
- * the payload is never silently truncated.
+ * Web/native snapshot limits: exceeding either bound is an explicit error; the payload is never silently truncated.
  */
 object DownloadSnapshotGuard {
 

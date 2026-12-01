@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.downloader.net
 
+import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import okhttp3.OkHttpClient
@@ -76,8 +77,11 @@ class DownloadConnectionLimiterTest {
         assertTrue(pending.isCancelled)
         release.complete(Unit)
         owner.join()
-        try { gate.withConnection(call()) { throw java.io.IOException("body failed") } }
-        catch (_: java.io.IOException) { }
-        gate.withConnection(call()) { }
+        val failure = IOException("body failed")
+        val thrown = runCatching { gate.withConnection(call()) { throw failure } }.exceptionOrNull()
+        assertSame("The transfer failure must reach the caller", failure, thrown)
+        var reused = false
+        withTimeout(1_000) { gate.withConnection(call()) { reused = true } }
+        assertTrue("A failed transfer must release its admission slot", reused)
     }
 }

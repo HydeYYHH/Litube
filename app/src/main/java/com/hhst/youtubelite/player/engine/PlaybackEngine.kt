@@ -1,23 +1,19 @@
 package com.hhst.youtubelite.player.engine
-import com.hhst.youtubelite.player.datasource.PlaybackRecovery
-import com.hhst.youtubelite.player.datasource.PlaybackClaim
-import com.hhst.youtubelite.player.datasource.PlaybackRecovery.Reason as RecoveryReason
-
-import com.hhst.youtubelite.diagnostics.DiagnosticContext
-import com.hhst.youtubelite.diagnostics.DiagnosticOperation
-import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
-import com.hhst.youtubelite.diagnostics.DiagnosticProgressWatchdog
-import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
-import com.hhst.youtubelite.diagnostics.PlaybackTelemetry
-
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Display
+
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import androidx.media3.common.AudioAttributes
@@ -34,55 +30,70 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import com.hhst.youtubelite.R
-import com.hhst.youtubelite.core.PageKind
-import com.hhst.youtubelite.core.JsonCache
-import com.hhst.youtubelite.diagnostics.AppLog
-import com.hhst.youtubelite.diagnostics.PlaybackFailureReport
-import com.hhst.youtubelite.diagnostics.AndroidDiagnosticState
-import com.hhst.youtubelite.diagnostics.DiagnosticRedaction
 import com.hhst.youtubelite.BuildConfig
-import android.os.Build
+import androidx.media3.exoplayer.upstream.BandwidthMeter
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.JsonCache
+import com.hhst.youtubelite.core.PageKind
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.diagnostics.AndroidDiagnosticState
+import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.diagnostics.DiagnosticContext
+import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
+import com.hhst.youtubelite.diagnostics.DiagnosticOperation
+import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
+import com.hhst.youtubelite.diagnostics.DiagnosticProgressWatchdog
+import com.hhst.youtubelite.diagnostics.DiagnosticRedaction
+import com.hhst.youtubelite.diagnostics.PlaybackFailureReport
+import com.hhst.youtubelite.diagnostics.PlaybackTelemetry
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.extractor.Chapter
 import com.hhst.youtubelite.extractor.Extractor
 import com.hhst.youtubelite.extractor.Format
+import com.hhst.youtubelite.extractor.InvalidMediaResponseException
 import com.hhst.youtubelite.extractor.Metadata
+import com.hhst.youtubelite.extractor.OEmbedTitleFetcher
 import com.hhst.youtubelite.extractor.PlaybackDemand
 import com.hhst.youtubelite.extractor.PlaybackResolutionException
-import com.hhst.youtubelite.extractor.StreamClient
-import com.hhst.youtubelite.extractor.OEmbedTitleFetcher
 import com.hhst.youtubelite.extractor.Stream
+import com.hhst.youtubelite.extractor.StreamClient
 import com.hhst.youtubelite.extractor.VideoId
-import com.hhst.youtubelite.extractor.InvalidMediaResponseException
-import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
 import com.hhst.youtubelite.player.PREF_TTL_MS
+import com.hhst.youtubelite.player.QueueOwner
+import com.hhst.youtubelite.player.QueueItem
+import com.hhst.youtubelite.player.datasource.AudioCatalogSupplement
 import com.hhst.youtubelite.player.datasource.AudioTrackChoice
 import com.hhst.youtubelite.player.datasource.AudioTrackIdentity
-import com.hhst.youtubelite.player.datasource.AudioCatalogSupplement
 import com.hhst.youtubelite.player.datasource.CastAudioSelection
 import com.hhst.youtubelite.player.datasource.CodecCapabilities
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
+import com.hhst.youtubelite.player.datasource.PlaybackClaim
+import com.hhst.youtubelite.player.datasource.PlaybackRecovery
+import com.hhst.youtubelite.player.datasource.PlaybackRecovery.Reason as RecoveryReason
 import com.hhst.youtubelite.player.datasource.StreamSelection
 import com.hhst.youtubelite.player.datasource.SubtitleSelection
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
 import com.hhst.youtubelite.player.sponsor.SponsorSkipController
-import java.io.IOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.SocketTimeoutException
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
+import kotlin.math.round
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
@@ -95,6 +106,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 
 /** Playback modes with stable persisted values. */
 enum class LoopMode(val persistedValue: Int, val repeatMode: Int) {
@@ -115,6 +127,8 @@ data class SubtitleTrack(val language: String, val autoGenerated: Boolean) {
 
 enum class PlaybackNotice { PAYMENT_REQUIRED }
 
+class QualityUnavailableException : IllegalStateException("quality_unavailable")
+
 data class PlaybackSnapshot(
     val videoId: String? = null,
     val url: String? = null,
@@ -132,6 +146,9 @@ data class PlaybackSnapshot(
     val loopMode: LoopMode = LoopMode.QUEUE_NEXT,
     val qualityLabel: String? = null,
     val qualities: List<String> = emptyList(),
+    val audioQualityBitrate: Int? = null,
+    val audioQualities: List<Int> = emptyList(),
+    val audioQualityLoading: Boolean = false,
     val subtitleKey: String? = null,
     val subtitleTracks: List<SubtitleTrack> = emptyList(),
     val audioTracks: List<AudioTrackChoice> = emptyList(),
@@ -142,7 +159,6 @@ data class PlaybackSnapshot(
     val notice: PlaybackNotice? = null,
     val failureReport: PlaybackFailureReport? = null,
     val prepared: Boolean = false,
-    /** Whether the current output surface has received a frame. */
     val firstFrameRendered: Boolean = false,
     /** True after this load renders a frame; survives surface handoffs until the next load. */
     val hasRenderedVideoFrame: Boolean = false,
@@ -150,40 +166,51 @@ data class PlaybackSnapshot(
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val chapters: List<Chapter> = emptyList(),
-    /** Quality actually rendering (from the selected track); null = unknown. */
     val activeQuality: String? = null,
     val subtitleEnabled: Boolean = false,
     val videoFormat: Format? = null,
     val audioFormat: Format? = null,
     val sponsorCountdownSec: Int? = null,
-    /** Manual skip chip visible while inside a suppressed segment. */
     val sponsorChip: Boolean = false,
-    /** True when [sponsorChip] targets a highlight point (chip jumps TO it). */
     val sponsorChipHighlight: Boolean = false,
     /** Bumped on every user seek; watch reporting re-anchors its interval on change. */
     val discontinuityEpoch: Long = 0,
     val diagnostics: PlaybackDiagnostics = PlaybackDiagnostics(),
 )
 
+/** Lightweight high-frequency timeline pulse decoupled from the 45-field [PlaybackSnapshot]. */
+data class PlaybackProgressPulse(
+    val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+)
+
 interface PlaybackApi {
     fun preparePlayback(urlOrId: String) { }
     fun prefetchDemand(videoId: String): PlaybackDemand? = null
-    /** Loads a watch source; an attached receiver owns its playback controls. */
+    fun prefetchAudioBitrate(videoId: String): Int? = null
+    /** While a receiver is attached it owns playback controls. */
     fun play(urlOrId: String)
-    /** Re-extract and reload the current video after a failure. */
+    fun playAt(urlOrId: String, positionMs: Long, playWhenReady: Boolean, reload: Boolean = false) {
+        play(urlOrId + "&t=" + positionMs.coerceAtLeast(0) / 1000)
+        if (!playWhenReady) pause()
+    }
     fun retry()
     fun stop()
     fun setVideoVisible(visible: Boolean) {}
-    fun setAudioOnly(enabled: Boolean) {}
+    fun setAudioOnly(enabled: Boolean, rebuildIfNeeded: Boolean = false) {}
+    fun setBackgroundVideoSuppressed(suppressed: Boolean) {}
+    fun setAutoViewport(viewport: PlaybackViewport) {}
+    fun setMuted(muted: Boolean) {}
+    fun setVolumeScale(scale: Float) {}
+    fun setQueuePresentation(item: QueueItem?, musicPlayer: Boolean = item?.music != null) {}
     fun setVideoSurface(surface: SurfaceView?)
+    val videoOutputGeneration: Long get() = 0L
     fun playOrPause()
     fun play()
     fun pause()
     /** Pauses only the local player — never the cast receiver. */
     fun pauseLocal()
-    /** Receiver identity after a successful recast (queue advance mid-session). */
     fun markReceiverIdentity(videoId: String, title: String, author: String?)
-    /** Publish the formats selected for the receiver, independently of the paused local tracks. */
     fun markReceiverSource(source: CastSource) = markReceiverIdentity(source.videoId, source.title, source.author)
     fun seekTo(positionMs: Long)
     fun seekRelative(offsetMs: Long)
@@ -191,34 +218,30 @@ interface PlaybackApi {
     /** True while a long-press 2x hold owns speed (must not persist as the user rate). */
     fun setSpeedHold(active: Boolean)
     fun setLoopMode(mode: LoopMode)
-    /** Shorts keep their playback order independently of watch playback. */
     fun setShortsMode(enabled: Boolean) {}
     fun setQuality(label: String?)
+    fun setAudioQuality(bitrate: Int?) {}
+    fun onAudioQualityMenuOpened() {}
     /** False when [trackKey] has no parseable track; the caller keeps its UI state. */
     fun setSubtitle(trackKey: String?): Boolean
     fun setAudioTrack(trackKey: String?)
-    /** The audio menu opened: start the bounded catalog supplement when the current source looks incomplete. */
     fun onAudioMenuOpened() { }
-    /** Adaptive video/audio pair currently loaded, for Cast / link projection. */
+    fun currentHlsCastSource(): HlsCastSource? = null
     fun currentCastSource(): CastSource?
-    /** Materialize file formats only when a receiver actually needs them. */
     suspend fun prepareCastSource(): CastSource? = currentCastSource()
     /** Best muxed source for DLNA renderers (they cannot take a separate A/V pair); null when none. */
     fun currentMuxedCastSource(): CastSource?
     suspend fun prepareMuxedCastSource(): CastSource? = currentMuxedCastSource()
-    /** Re-extracts and returns a fresh URL for a published cast track. */
     fun refreshCastUrl(token: String, videoId: String? = null, itag: Int? = null): String?
     fun backupCastUrl(token: String, videoId: String?, itag: Int?, failedProfile: String?): String? = null
     /** Commands/snapshot follow [delegate] while non-null; null detaches. Returns true when local media already diverged from the receiver (recast in flight) — the caller must not seek/play local to the receiver's position. */
     fun attachCastPlayer(delegate: Player?): Boolean
     fun setQueueNavigation(hasNext: Boolean, hasPrevious: Boolean)
-    /** User cancelled the pending sponsor skip (suppress that segment). */
     fun cancelSponsorSkip()
     fun skipSponsorNow()
     fun skipSponsorChipSegment()
     /** Drops in-flight load/rebuild work so a close cannot be undone by a late prepare. Does not clear current media ([stop] does); [pausePlayback] false keeps the active player rolling (Cast TV) while still fencing late local loads. */
     fun cancelPending(pausePlayback: Boolean = true)
-    /** Called when the current item ends (drives queue/playlist auto-advance). */
     var onEnded: (() -> Unit)?
     /** Receiver hit a playback error while delegating: engine already detached and resumed local playback; the host must end the Cast session and surface the failure hint. */
     var onCastError: (() -> Unit)?
@@ -229,11 +252,17 @@ interface PlaybackApi {
     var onWatchBoundary: ((PlaybackSnapshot, Long) -> Unit)?
         get() = null
         set(_) {}
+    /** Switches ticker cadence between 250 ms (controls/music/chapter-loop) and 1,000 ms (background/hidden controls). */
+    fun setProgressHighFrequency(enabled: Boolean) {}
+    /** High-frequency timeline pulse; null only on legacy test fakes that emit position inside [snapshot]. */
+    val progress: StateFlow<PlaybackProgressPulse>? get() = null
+    /** Live 1 Hz decoder/buffer diagnostics, collected only when Stats for Nerds is open. */
+    val diagnostics: StateFlow<PlaybackDiagnostics>? get() = null
     val snapshot: StateFlow<PlaybackSnapshot>
 }
 
-/** Saved playback position; duration comes from the current media. */
-@kotlinx.serialization.Serializable
+/** Saved playback position. */
+@Serializable
 data class ResumePoint(val positionMs: Long = 0L)
 
 /** Formats + metadata the Cast proxy needs to synthesize a LAN DASH manifest. */
@@ -259,28 +288,61 @@ class PlaybackEngine(
     private val sponsorBlock: SponsorBlockManager,
     private val titleFetcher: OEmbedTitleFetcher? = null,
     private val remoteResumePosition: (suspend (String) -> Long?)? = null,
+    private val bandwidthMeter: BandwidthMeter? = null,
 ) : PlaybackApi {
 
     private val appContext = context.applicationContext
-    private val trackSelector = DefaultTrackSelector(context)
-
-    private val player: ExoPlayer = ExoPlayer.Builder(context)
-        .setRenderersFactory(PlaybackRenderersFactory(context).setEnableDecoderFallback(true))
-        .setTrackSelector(trackSelector)
-        .setLoadControl(defaultLoadControl())
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            true,
+    private val trackSelector = run {
+        val started = SystemClock.elapsedRealtime()
+        // 8s (not the 4s default) avoids premature ramp-up discards while keeping quick recovery.
+        val abrFactory = AdaptiveTrackSelection.Factory(
+            /* minDurationForQualityIncreaseMs = */ 8_000,
+            /* maxDurationForQualityDecreaseMs = */ 20_000,
+            /* minDurationToRetainAfterDiscardMs = */ 15_000,
+            /* bandwidthFraction = */ 0.75f,
         )
-            // LOCAL (not NETWORK): steady playback renders locally, and the
-            // screen-off background-play path needs the CPU held through it.
+        DefaultTrackSelector(context, abrFactory).also {
+            AppLog.detail(AppLog.Category.PLAYER, "startup.track_selector",
+                mapOf("duration_ms" to SystemClock.elapsedRealtime() - started))
+        }
+    }
+
+    private val loadControl = DataSavingLoadControl(
+        enabled = { prefs.isEnabled(PreferenceKeys.DATA_SAVER) },
+    )
+    private var hasPlayedCurrentMedia = false
+    private var suppressNextRebuffer = false
+    @Volatile private var lastObservedMetered: Boolean? = null
+    private val positionPersistExecutor by lazy {
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "playback-position-persist").apply { isDaemon = true }
+        }
+    }
+
+    private val player: ExoPlayer = run {
+        val started = SystemClock.elapsedRealtime()
+        ExoPlayer.Builder(context)
+            .setRenderersFactory(PlaybackRenderersFactory(context).setEnableDecoderFallback(true))
+            .setTrackSelector(trackSelector)
+            .apply { bandwidthMeter?.let { setBandwidthMeter(it) } }
+            .setLoadControl(loadControl)
+            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            // LOCAL (not NETWORK): steady playback renders locally; screen-off background play needs the CPU held.
             .setWakeMode(C.WAKE_MODE_LOCAL)
-        .setHandleAudioBecomingNoisy(true)
-        .setUsePlatformDiagnostics(false)
-        .build()
+            .setHandleAudioBecomingNoisy(true)
+            .setUsePlatformDiagnostics(false)
+            .build().also {
+                AppLog.detail(AppLog.Category.PLAYER, "startup.exoplayer",
+                    mapOf("duration_ms" to SystemClock.elapsedRealtime() - started))
+            }
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -289,51 +351,45 @@ class PlaybackEngine(
     private var firstMediaReady: CompletableDeferred<Unit>? = null
     private var rebuildJob: Job? = null
     private var fallbackPreparation: Job? = null
-    /** Lifecycle counters for diagnostics and instrumented regression checks. */
     private val mediaPrepares = AtomicInteger()
     private val surfaceSwitches = AtomicInteger()
     val mediaPrepareCount: Int get() = mediaPrepares.get()
     val surfaceSwitchCount: Int get() = surfaceSwitches.get()
-    /**
-     * Last explicit play/pause from the user (or a play() load). Not inferred
-     * from [Player.isPlaying]: a pause during prepare must survive the later
-     * playWhenReady assignment.
-     */
+    /** Not inferred from [Player.isPlaying]: a pause during prepare must survive the later playWhenReady assignment. */
     @Volatile private var userWantsPlay = false
     private val playbackGeneration = AtomicLong()
     private val discontinuityEpoch = AtomicLong()
-    /** Generation of the media currently attached to [player]. */
     @Volatile private var attachedGeneration = 0L
-    /** Explicit start of the newest fresh load request, held until that load
-        attaches: a first-load failure must retry at "t=" (0 included), not at
-        remembered progress. */
-    @Volatile private var pendingExplicitStartMs: Long? = null
+    /** A first-load failure must retry at t=0, not at remembered progress. */
+    @Volatile private var pendingStartPositionMs: Long? = null
     private val refreshCastMutex = Mutex()
 
-    // refreshCastUrl (NanoHTTPD thread) reads both the fields above and the
-    // flag pair below: everything crossing that thread boundary is @Volatile.
+    // refreshCastUrl (NanoHTTPD thread) reads these; everything crossing that thread boundary is @Volatile.
     @Volatile private var currentStream: Stream? = null
     @Volatile private var currentMetadata: Metadata? = null
     private var playbackAttempt: PlaybackAttempt? = null
 
     @Volatile private var muxedFallbackActive = false
-    /** Audio format of the attached source; the match key for cast switching and track recovery. */
     private var lastAudioFormat: Format? = null
-    /** Video formats of the current adaptive manifest; empty when non-adaptive. */
     private var adaptiveVideoPool: List<Format> = emptyList()
-    /** The user's quality pin (menu pick); null = "Auto". */
+    private var adaptiveAudioPool: List<Format> = emptyList()
     private var pinnedQuality: String? = null
-    /** Cast delegate: while non-null every command/state read goes to it. */
+    private var pinnedAudioBitrate: Int? = null
     private var castPlayer: Player? = null
     private var castListener: Player.Listener? = null
     /** Video the receiver is actually playing; may differ from [PlaybackSnapshot.videoId]. */
     private var receiverVideoId: String? = null
-    /** True across the seek this engine issued for a sponsor skip. */
     private var skipSeekInProgress = false
     private val sponsorSkip = SponsorSkipController()
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
     override val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
+    private val _progress = MutableStateFlow(PlaybackProgressPulse())
+    override val progress: StateFlow<PlaybackProgressPulse> = _progress.asStateFlow()
+    private val _diagnostics = MutableStateFlow(PlaybackDiagnostics())
+    override val diagnostics: StateFlow<PlaybackDiagnostics> = _diagnostics.asStateFlow()
+    @Volatile private var progressHighFrequency = true
+    private var lastPersistAtMs = 0L
 
     override var onEnded: (() -> Unit)? = null
 
@@ -346,27 +402,31 @@ class PlaybackEngine(
     override var onWatchContext: ((videoId: String, tracking: PlayerTracking?, sessionGeneration: Long) -> Unit)? = null
     override var onWatchBoundary: ((PlaybackSnapshot, Long) -> Unit)? = null
 
-    /** Drives the playback notification service; injected to avoid a hard dep. */
     var notificationController: PlaybackNotificationController? = null
 
     private var videoVisible = true
     private var videoSurface: SurfaceView? = null
-    private val surfaceLifecycle = object : android.view.SurfaceHolder.Callback {
-        override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+    override var videoOutputGeneration = 0L
+        private set
+    private var surfaceClaimAtMs = 0L
+    private val surfaceLifecycle = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
             if (videoSurface?.holder === holder) {
                 invalidateFirstFrame()
                 playerLog("surface_created", mapOf("valid" to holder.surface.isValid))
             }
         }
-        override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
             if (videoSurface?.holder === holder) {
                 invalidateFirstFrame()
                 playerLog("surface_destroyed")
             }
         }
-        override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
     }
     private fun invalidateFirstFrame() {
+        videoOutputGeneration++
+        surfaceClaimAtMs = elapsed()
         _snapshot.value = _snapshot.value.copy(firstFrameRendered = false)
     }
     private var outputWasVisible = false
@@ -440,7 +500,7 @@ class PlaybackEngine(
             droppedRatio = (rendered + dropped).takeIf { it > 0 }?.let { dropped.toFloat() / it },
             firstFrameMs = firstFrameMs, bufferingMs = performance.bufferDuration, bufferCount = performance.bufferCount,
             playbackState = when { castPlayer != null -> "cast"; buffering -> "buffering"; player.isPlaying -> "playing"; player.playbackState == Player.STATE_ENDED -> "ended"; else -> "paused" }, sampledAt = now)
-        _snapshot.value = _snapshot.value.copy(diagnostics = diagnostics)
+        _diagnostics.value = diagnostics
         val sourceAttached = attachedContext == diagnosticContext
         AppLog.snapshot(AppLog.Category.PLAYER, diagnosticContext, mapOf(
             "phase" to when { !sourceAttached || !_snapshot.value.prepared -> "extraction"; firstFrameMs == null && video != null -> "awaiting_first_frame"; else -> "playback" },
@@ -474,7 +534,6 @@ class PlaybackEngine(
                 val rejection = when {
                     telemetry.context(eventTime) != diagnosticContext || attachedContext != diagnosticContext -> "source_changed"
                     attachedGeneration != playbackGeneration.get() -> "generation_changed"
-                    output != videoSurface?.holder?.surface || videoSurface?.holder?.surface?.isValid != true -> "output_changed"
                     else -> null
                 }
                 if (rejection != null) {
@@ -482,36 +541,57 @@ class PlaybackEngine(
                         "attached_generation" to attachedGeneration, "request_generation" to playbackGeneration.get()))
                     return
                 }
-                _snapshot.value = _snapshot.value.copy(firstFrameRendered = true, hasRenderedVideoFrame = true)
-                if (firstFrameMs == null && loadStartedAt > 0) {
-                    firstFrameMs = elapsed() - loadStartedAt
-                    performance.stabilize(elapsed())
-                }
+                onRenderedVideoFrame(output, renderTimeMs)
             }
         })
         resolver.configureStartupTrackSelection { trackSelector.parameters }
         resolver.configureSubtitleLoadError { context, error ->
             if (context != null && context == diagnosticContext && attachedContext == context &&
                 attachedGeneration == playbackGeneration.get() && _snapshot.value.subtitleKey != null) {
-                // Source-bound identity also works when the caption's analytics timeline is empty.
-                // A/V is still healthy, so disabling captions must not rebuild or interrupt it.
+                // Source-bound identity works even with an empty caption analytics timeline; A/V is healthy, so disable captions without rebuilding.
                 playerLog("subtitle_disabled", mapOf("reason" to "caption_load_failed"), error)
                 applySubtitle(null)
                 _snapshot.value = _snapshot.value.copy(subtitleCues = emptyList())
             }
         }
-        // No tunneling: it is a decoder-pair constraint that
-        // can silently veto track-selection changes on some devices.
+        prefs.addOnChangedListener { key ->
+            if (key == PreferenceKeys.DATA_SAVER || key == "*") {
+                handler.post { onQualityPolicyInputsChanged() }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching {
+                val cm = appContext.getSystemService(ConnectivityManager::class.java)
+                cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                    private fun notifyIfMeteredChanged(capabilities: NetworkCapabilities?) {
+                        val metered = capabilities?.let { !it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
+                            ?: runCatching { cm.isActiveNetworkMetered }.getOrDefault(false)
+                        if (lastObservedMetered != metered) {
+                            lastObservedMetered = metered
+                            handler.post { onQualityPolicyInputsChanged() }
+                        }
+                    }
+                    override fun onAvailable(network: Network) = notifyIfMeteredChanged(runCatching { cm.getNetworkCapabilities(network) }.getOrNull())
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = notifyIfMeteredChanged(networkCapabilities)
+                })
+            }
+        }
+        // No tunneling: decoder-pair constraints can silently veto track-selection changes on some devices.
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_BUFFERING && hasPlayedCurrentMedia && !suppressNextRebuffer &&
+                    userWantsPlay && attachedGeneration == playbackGeneration.get()) {
+                    loadControl.onMidPlaybackRebuffer()
+                }
                 publish()
                 if (playbackState == Player.STATE_ENDED) handleEnded()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying && attachedGeneration == playbackGeneration.get()) {
-                    // Video can render while audio is still opening. Keep the bounded
-                    // fallback preparation until all selected tracks can play.
+                    hasPlayedCurrentMedia = true
+                    suppressNextRebuffer = false
+                    // Video can render before audio opens; keep the bounded fallback until all selected tracks can play.
                     fallbackPreparation?.cancel()
                     firstMediaReady?.complete(Unit)
                 }
@@ -525,9 +605,8 @@ class PlaybackEngine(
             override fun onRenderedFirstFrame() {
                 if (attachedGeneration == playbackGeneration.get()) {
                     firstMediaReady?.complete(Unit)
-                    // First frame proves the explicit start was applied; a later
-                    // retry must follow the playback position, not the request.
-                    pendingExplicitStartMs = null
+                    // First frame proves the explicit start applied; a later retry follows playback position, not the request.
+                    pendingStartPositionMs = null
                 }
             }
 
@@ -541,9 +620,7 @@ class PlaybackEngine(
 
             override fun onTracksChanged(tracks: Tracks) {
                 performance.stabilize(elapsed())
-                // Track truth drives the quality menu/badge (and re-applies
-                // a pin the source swap dropped). Skipped while casting: the
-                // cast player owns the visible stream then.
+                // Track truth drives the quality menu and re-applies a pin the source swap dropped; while casting the receiver owns the visible stream.
                 if (castPlayer == null) {
                     updateQualityFromTracks()
                     publishRenditionAudio()
@@ -563,9 +640,7 @@ class PlaybackEngine(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                // Publish paused seeks too — the ticker only runs while playing.
-                // A seek the engine did NOT issue is deliberate: landing inside
-                // a sponsor segment opts out of auto-skipping it.
+                // Publish paused seeks too — the ticker only runs while playing. An engine-unissued seek is deliberate: landing in a sponsor segment opts out of auto-skip.
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     performance.stabilize(elapsed())
                     discontinuityEpoch.incrementAndGet()
@@ -586,24 +661,44 @@ class PlaybackEngine(
             }
         })
         sponsorBlock.onSegmentsLoaded = { segments ->
-            // Fired from the manager's IO scope; snapshot writes are main-confined.
+            // IO-scope callback; snapshot writes are main-confined.
             handler.post {
                 _snapshot.value = _snapshot.value.copy(sponsorSegments = segments)
             }
         }
     }
 
+    override fun setProgressHighFrequency(enabled: Boolean) {
+        if (progressHighFrequency == enabled) return
+        progressHighFrequency = enabled
+        if (enabled) {
+            handler.post {
+                if (activePlayer().isPlaying && _snapshot.value.prepared) {
+                    publishProgress()
+                    handler.removeCallbacks(ticker)
+                    handler.postDelayed(ticker, nextTickDelayMs())
+                }
+            }
+        }
+    }
+
+    private fun nextTickDelayMs(): Long {
+        val s = _snapshot.value
+        val pos = _progress.value.positionMs
+        return computeProgressTickMs(
+            highFrequencyUi = progressHighFrequency,
+            positionMs = pos,
+            durationMs = s.durationMs,
+            segments = sponsorBlock.currentSegments,
+            isLive = s.isLive,
+        )
+    }
+
     private val ticker = object : Runnable {
-        private var persistTick = 0
         override fun run() {
-            // Load fence: between the snapshot reset (loadInternal) and the
-            // media swap the player still holds the PREVIOUS video, so running
-            // skip checks against the new video's segments on the old timeline
-            // would issue a bogus seek.
+            // Load fence: before the media swap the player still holds the previous video; skip checks against new segments on the old timeline would seek bogusly.
             if (_snapshot.value.prepared) {
-                // No skipping while casting, by design: the receiver owns the
-                // timeline and its seeks cannot be mirrored back with sample
-                // accuracy, so SponsorBlock stays local-only.
+                // No skipping while casting: the receiver owns the timeline and its seeks cannot be mirrored back with sample accuracy.
                 if (activePlayer() === player) {
                     val p = player
                     val skipTo = sponsorSkip.tick(
@@ -616,28 +711,41 @@ class PlaybackEngine(
                     }
                 }
             }
-            // Steady playback emits no listener events; without this poll the
-            // time bar would freeze between buffering transitions.
-            publish()
-            persistTick++
-            if (persistTick % 4 == 0) persistPosition()
-            handler.postDelayed(this, TICK_MS)
+            // Steady playback emits no listener events; push lightweight pulses without copying the full snapshot unless state changed.
+            publishProgress()
+            val nowMs = SystemClock.elapsedRealtime()
+            if (nowMs - lastPersistAtMs >= PERSIST_INTERVAL_MS) {
+                lastPersistAtMs = nowMs
+                persistPosition()
+            }
+            handler.postDelayed(this, nextTickDelayMs())
         }
     }
 
-    override fun play(urlOrId: String) {
+    override fun play(urlOrId: String) = playSource(urlOrId, VideoId.startPositionMs(urlOrId), true, false)
+
+    override fun playAt(urlOrId: String, positionMs: Long, playWhenReady: Boolean, reload: Boolean) =
+        playSource(urlOrId, positionMs, playWhenReady, reload)
+
+    private fun playSource(urlOrId: String, explicitStart: Long?, playWhenReady: Boolean, reload: Boolean) {
         if (PageKind.isShorts(urlOrId)) return
         val videoId = VideoId.parse(urlOrId) ?: return
         PlaybackClaim.videoId = videoId
         val requestUrl = VideoId.watchUrl(videoId)
-        val explicitStart = VideoId.startPositionMs(urlOrId)
-        userWantsPlay = true
-        if (videoId == _snapshot.value.videoId && _snapshot.value.prepared) {
+        userWantsPlay = playWhenReady
+        if (!reload && videoId == _snapshot.value.videoId && _snapshot.value.prepared) {
+            val content = contentKind(videoId)
+            val entry = queuePresentation?.takeIf { it.videoId == videoId }?.entryId
+            if (content != loadedContentKind || entry != loadedQueueEntryId) {
+                loadedContentKind = content
+                loadedQueueEntryId = entry
+                activePlayer().setPlaybackSpeed(rememberedSpeed(content))
+            }
             _snapshot.value = _snapshot.value.copy(url = requestUrl)
             if (explicitStart != null) {
                 seekTo(PlaybackProgress.clampStartMs(explicitStart, activePlayer().duration))
             }
-            resumePlayback(activePlayer())
+            if (playWhenReady) resumePlayback(activePlayer()) else activePlayer().pause()
             return
         }
         reportWatchBoundary()
@@ -647,7 +755,7 @@ class PlaybackEngine(
         playJob?.cancel()
         rebuildJob?.cancel()
         fallbackPreparation?.cancel(); fallbackPreparation = null
-        pendingExplicitStartMs = explicitStart
+        pendingStartPositionMs = explicitStart
         resetAudioSupplement()
         playJob = scope.launch {
             loadInternal(
@@ -667,10 +775,8 @@ class PlaybackEngine(
             currentMetadata?.id == videoId && attachedGeneration == playbackGeneration.get() &&
                 firstMediaReady?.isCompleted == true
         }
-            // The failed load never reached first frame: its request's explicit
-            // start (0 included) must survive the retry instead of falling back
-            // to remembered progress.
-            ?: pendingExplicitStartMs
+            // A failed source may never reach its first frame; preserve its requested start (recovery position or explicit 0).
+            ?: pendingStartPositionMs
         userWantsPlay = true
         nextPlaybackGeneration()
         playJob?.cancel()
@@ -684,18 +790,22 @@ class PlaybackEngine(
 
     private var audioPreference: String? = null
 
-    /** Chapters belong to one attached source, independently of source submission. */
+    /** Chapters belong to one attached source; a generation bump drops them. */
     private fun nextPlaybackGeneration(): Long {
         chapterJob?.cancel()
         chapterJob = null
         return playbackGeneration.incrementAndGet()
     }
 
-    /** Menu-open catalog probe: one bounded fresh read per video; never blocks playback. */
+    /** Menu-open catalog probe: one bounded fresh read per video; never on the playback path. */
     private var audioSupplementJob: Job? = null
     @Volatile private var audioSupplement: Pair<Metadata, Stream>? = null
     @Volatile private var audioSupplementVideo: String? = null
+    private var audioQualityJob: Job? = null
+    private var audioQualityProbe: Pair<String, Long>? = null
+    private var audioQualitySupplement: Stream? = null
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun loadInternal(
         videoId: String,
         reExtract: Boolean,
@@ -703,11 +813,16 @@ class PlaybackEngine(
         startPositionMs: Long? = null,
     ) {
         val generation = playbackGeneration.get()
-        val reportingGeneration = com.hhst.youtubelite.data.media.MediaSession.snapshot().generation
+        hasPlayedCurrentMedia = false
+        suppressNextRebuffer = false
+        loadControl.onNewPlayback()
+        val reportingGeneration = MediaSession.snapshot().generation
         val context = beginDiagnostics(videoId, generation)
         val preparing = AppLog.operation(AppLog.Category.PLAYER, "prepare", context.child(), mapOf("reextract" to reExtract))
-        val remoteResume = if (startPositionMs == null && prefs.isEnabled(PreferenceKeys.REMEMBER_LAST_POSITION) &&
-            !com.hhst.youtubelite.data.media.MediaSession.privateBrowsing()) {
+        val content = contentKind(videoId)
+        val queueEntry = queuePresentation?.takeIf { it.videoId == videoId }?.entryId
+        val remoteResume = if (startPositionMs == null && remembersPosition(content) &&
+            !MediaSession.privateBrowsing()) {
             remoteResumePosition?.let { load -> scope.async {
                 try {
                     withTimeoutOrNull(3_000) { load(videoId) }
@@ -722,34 +837,42 @@ class PlaybackEngine(
         if (videoId != _snapshot.value.videoId) {
             audioPreference = null
             pinnedQuality = rememberedQuality()
+            adaptiveAudioPool = emptyList()
         }
+        if (!isMusicSession()) pinnedAudioBitrate = null
+        else if (videoId != _snapshot.value.videoId || !_snapshot.value.prepared) pinnedAudioBitrate = rememberedAudioQuality()
         handler.removeCallbacks(diagnosticTicker); handler.post(diagnosticTicker)
-        val speed = rememberedSpeed()
+        val sameSession = videoId == _snapshot.value.videoId && _snapshot.value.prepared &&
+            content == loadedContentKind && queueEntry == loadedQueueEntryId && !speedHoldActive
+        val speed = if (sameSession) _snapshot.value.speed else rememberedSpeed(content)
         val loop = rememberedLoopMode()
-        // Selector constraints and hold state are per-video: a pin left over
-        // from the previous video (or its interrupted speed hold) must not
-        // apply here. The remembered quality is re-applied after resolve.
+        // Selector constraints and hold state are per-video: a leftover pin or speed hold from the previous video must not apply here.
         speedHoldActive = false
         skipSeekInProgress = false
         sponsorSkip.reset()
         trackSelector.parameters = trackSelector.parameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setPreferredAudioLanguage(null)
+            .setMaxAudioBitrate(pinnedAudioBitrate ?: Int.MAX_VALUE)
             .build()
         val previous = _snapshot.value
         val sameVideo = previous.videoId == videoId
         val pendingPosition = (startPositionMs ?: previous.positionMs).coerceAtLeast(0L)
+        val resetPos = if (sameVideo) pendingPosition else (startPositionMs ?: 0L).coerceAtLeast(0L)
+        val resetBuf = if (sameVideo) pendingPosition else 0L
+        _progress.value = PlaybackProgressPulse(resetPos, resetBuf)
         _snapshot.value = (if (sameVideo) previous else PlaybackSnapshot()).copy(
             videoId = videoId,
             url = VideoId.watchUrl(videoId),
-            positionMs = if (sameVideo) pendingPosition else (startPositionMs ?: 0L).coerceAtLeast(0L),
-            bufferedPositionMs = if (sameVideo) pendingPosition else 0L,
+            positionMs = resetPos,
+            bufferedPositionMs = resetBuf,
             isPlaying = false,
             isBuffering = true,
             userWantsPlay = userWantsPlay,
             speed = speed,
             loopMode = loop,
             qualityLabel = pinnedQuality,
+            audioQualityBitrate = pinnedAudioBitrate,
             prepared = false,
             firstFrameRendered = false,
             ended = false,
@@ -760,66 +883,96 @@ class PlaybackEngine(
         player.repeatMode = loop.repeatMode
         castPlayer?.repeatMode = loop.repeatMode
         try {
-            val extraction = if (reExtract) extractor.extractFresh(videoId, diagnosticContext = context)
+            var extraction = if (reExtract) extractor.extractFresh(videoId, diagnosticContext = context)
                 else extractor.extract(videoId, demand = playbackDemand(), diagnosticContext = context)
-            val stream = withContext(Dispatchers.IO) { extraction.stream.await() }
-            val metadata = withContext(Dispatchers.IO) { extraction.metadata.await() }
+            val prepared = retrySessionPreparation({ stillCurrent(generation) }) { restarted ->
+                if (restarted) {
+                    AppLog.event(AppLog.Category.PLAYER, "prepare_session_restarted", context = context)
+                    extraction = extractor.extract(videoId, demand = playbackDemand(), diagnosticContext = context)
+                }
+                preparePlaybackSource(extraction, { stillCurrent(generation) }) { stream, metadata, streamMs, metadataWaitMs ->
+                    AppLog.event(AppLog.Category.PLAYER, "extraction_complete", mapOf("format_count" to stream.formats.size,
+                        "has_hls" to !stream.hlsUrl.isNullOrBlank(), "has_dash" to !stream.dashUrl.isNullOrBlank(),
+                        "stream_ms" to streamMs, "metadata_wait_ms" to metadataWaitMs), context = context)
+                    val resolveAt = elapsed()
+                    resolveSource(stream, metadata, context, forceMuxed = false).also {
+                        AppLog.detail(AppLog.Category.PLAYER, "source_resolved", mapOf("duration_ms" to elapsed() - resolveAt), context)
+                    }
+                }
+            }
             coroutineContext.ensureActive()
             if (!stillCurrent(generation)) return
-
+            val (stream, extractedMetadata, source) = prepared
+            val metadata = displayMetadata(extractedMetadata)
             muxedFallbackActive = false
-            AppLog.event(AppLog.Category.PLAYER, "extraction_complete", mapOf("format_count" to stream.formats.size, "has_hls" to !stream.hlsUrl.isNullOrBlank(), "has_dash" to !stream.dashUrl.isNullOrBlank()), context = context)
-            val source = withContext(Dispatchers.IO) { resolveSource(stream, metadata, context) }
-            coroutineContext.ensureActive()
-            if (!stillCurrent(generation)) return
             currentStream = stream
             currentMetadata = metadata
-            // Short-lived reporting endpoints travel with this response; hand them
-            // to the session owner while the media identity is still this load.
+            loadedContentKind = content
+            loadedQueueEntryId = queueEntry
+            // Short-lived reporting endpoints travel with this response; hand them to the session owner while the identity is still this load.
             onWatchContext?.invoke(videoId, stream.tracking, reportingGeneration)
             rememberAudio(source.audioFormat)
             adaptiveVideoPool = source.videoFormats
-            // Clear just before the new source attaches: the old one keeps its
-            // pin while the extraction runs and must not adapt up in the gap.
+            adaptiveAudioPool = source.audioFormats
+            // Clear just before the new source attaches: the old one keeps its pin during extraction and must not adapt up in the gap.
             clearVideoConstraints()
             applyPreferredQualityConstraint(source)
+            applyAudioBitrateConstraint()
             sponsorBlock.load(videoId, context)
 
             val durationMs = metadata.duration * 1000L
-            // A settled account read still wins, but an in-flight one must never hold the
-            // source: the read started at load begin, so waiting the full three seconds here
-            // would delay a cached/fast extraction behind the network instead of overlapping it.
-            val remoteMs = remoteResume?.let { withTimeoutOrNull(REMOTE_RESUME_GRACE_MS) { it.await() } }?.takeIf {
-                !metadata.isLive && reportingGeneration == com.hhst.youtubelite.data.media.MediaSession.snapshot().generation
-            }
+            // Never stall source submission behind an in-flight account resume read: use a settled remote position immediately; otherwise start now and apply a late remote position only while still near start.
+            val resumeAt = elapsed()
+            val localPosMs = rememberedPosition(videoId, metadata.duration)
+            val settledRemoteMs = if (metadata.isLive) {
+                remoteResume?.cancel()
+                null
+            } else if (remoteResume?.isCompleted == true) {
+                runCatching { remoteResume.getCompleted() }.getOrNull()
+                    ?.takeIf { reportingGeneration == MediaSession.snapshot().generation }
+            } else null
             coroutineContext.ensureActive()
             if (!stillCurrent(generation)) return
             val startMs = PlaybackProgress.resolveStartMs(
                 startPositionMs,
-                rememberedPosition(videoId, metadata.duration),
+                localPosMs,
                 durationMs,
-                remoteMs,
+                settledRemoteMs,
             )
             AppLog.detail(AppLog.Category.PLAYER, "resume.selected", mapOf("position_ms" to startMs,
-                "source" to when { startPositionMs != null -> "explicit"; remoteMs != null -> "account"; else -> "local" }), context)
+                "wait_ms" to elapsed() - resumeAt,
+                "source" to when { startPositionMs != null -> "explicit"; settledRemoteMs != null -> "account"; else -> "local" }), context)
             val mediaReady = CompletableDeferred<Unit>()
             firstMediaReady = mediaReady
+            pendingStartPositionMs = startMs
             attachedContext = context
             player.setMediaSource(source.mediaSource, startMs)
             player.setPlaybackSpeed(speed)
+            player.volume = if (mutedOutput) 0f else volumeScale
             mediaPrepares.incrementAndGet()
             player.prepare()
             attachedGeneration = generation
-            // System media card / AVRCP read the session player's metadata;
-            // PlaybackService.refresh() mirrors it into the notification too.
-            // Player.mediaMetadata is read-only — title/author ride on the
-            // MediaItem built by MediaSourceResolver instead.
-            // While casting, the receiver keeps the audio; local stays paused
-            // until the host recasts the prepared source onto the TV.
+            if (!metadata.isLive && startPositionMs == null && localPosMs == 0L &&
+                settledRemoteMs == null && remoteResume != null
+            ) {
+                scope.launch {
+                    val lateRemote = runCatching { remoteResume.await() }.getOrNull()
+                        ?.takeIf { reportingGeneration == MediaSession.snapshot().generation }
+                        ?: return@launch
+                    if (!stillCurrent(generation) || attachedGeneration != generation) return@launch
+                    val resolved = PlaybackProgress.resolveStartMs(null, 0L, durationMs, lateRemote)
+                    if (resolved > 5_000L && player.currentPosition < 5_000L) {
+                        player.seekTo(resolved)
+                        AppLog.detail(AppLog.Category.PLAYER, "resume.applied_async",
+                            mapOf("position_ms" to resolved), context)
+                    }
+                }
+            }
+            // Player.mediaMetadata is read-only, so title/author ride on the MediaItem instead (system media card/AVRCP read the session player's metadata).
+            // While casting, the receiver keeps the audio; local stays paused until the host recasts.
             player.playWhenReady = castPlayer == null && userWantsPlay
 
-            // Restore persisted captions only when the key still maps to a
-            // parseable track, or the badge would lie.
+            // Restore persisted captions only when the key still maps to a parseable track, or the badge would lie.
             val subKey = SubtitleSelection.migrate(
                 rememberedSubtitleKey(),
                 stream.subtitles,
@@ -829,18 +982,20 @@ class PlaybackEngine(
             }
 
             val audioChoices = AudioTrackIdentity.choices(stream.formats)
+            val resolvedTrackKey = source.audioFormat?.let { AudioTrackIdentity.key(it) } ?: audioPreference
             _snapshot.value = _snapshot.value.copy(
                 title = metadata.title,
                 author = metadata.author,
                 isLive = metadata.isLive,
                 qualities = trackQualityLabels(),
+                audioQualityBitrate = pinnedAudioBitrate,
+                audioQualities = availableAudioQualities(stream, resolvedTrackKey, source.audioFormats),
                 subtitleKey = subKey,
                 subtitleTracks = stream.subtitles.map {
                     SubtitleTrack(it.languageCode, it.autoGenerated)
                 },
                 audioTracks = audioChoices,
-                audioTrackKey = source.audioFormat?.let { AudioTrackIdentity.key(it) }
-                    ?: audioPreference,
+                audioTrackKey = resolvedTrackKey,
                 durationMs = durationMs,
                 prepared = true,
                 error = null,
@@ -849,13 +1004,16 @@ class PlaybackEngine(
                 audioFormat = source.audioFormat,
             )
             publishRenditionAudio()
+            // Sync live ExoPlayer state now that the prepared fence is open so STATE_READY / isPlaying events during prepare() are not dropped until the next tick.
+            publish()
+            if (activePlayer().isPlaying) {
+                handler.removeCallbacks(ticker)
+                handler.post(ticker)
+            }
             AppLog.event(AppLog.Category.PLAYER, "media_source_submitted", mapOf("duration_ms" to (elapsed() - loadStartedAt)), context = context)
             preparing.finish(DiagnosticOutcome.SUCCESS, "media_source_submitted")
 
-            // During recast the local player is paused and the receiver still
-            // plays the previous video until startCasting succeeds. Binding the
-            // notification now would show the new title for that receiver.
-            // markReceiverIdentity updates it after the handoff.
+            // During recast the receiver still plays the previous video until startCasting succeeds; binding the notification now would show the new title for it.
             if (castPlayer == null) {
                 publishNotification(
                     player = activePlayer(),
@@ -864,9 +1022,8 @@ class PlaybackEngine(
                     videoId = videoId,
                 )
             }
-            maybeFetchOriginalTitle(videoId, metadata.title)
-            // Publish the prepared source immediately. Optional /next must not compete
-            // with initial media reads, or hold the title/controls behind chapter parsing.
+            if (queuePresentation?.videoId != videoId) maybeFetchOriginalTitle(videoId, metadata.title)
+            // Publish the prepared source immediately; optional /next must not compete with initial media reads or hold title/controls behind chapter parsing.
             if (castPlayer != null) mediaReady.complete(Unit)
             chapterJob = scope.launch {
                 if (withTimeoutOrNull(15_000) { mediaReady.await(); true } != true) return@launch
@@ -900,10 +1057,7 @@ class PlaybackEngine(
             }
             preparing.finish(DiagnosticOutcome.FAILURE, "prepare_failed", t)
             if (diagnosticContext === context) playbackOperation?.finish(DiagnosticOutcome.FAILURE, "prepare_failed")
-            // The previous media stays attached on failure. Pausing it prevents
-            // its audio from continuing under the new video's error screen.
-            // A failed local load does not pause the receiver; the active Cast
-            // session keeps playing.
+            // The previous media stays attached on failure; pausing it stops its audio under the new error screen. A failed local load never pauses the receiver.
             player.pause()
             val report = failureReport(t, "prepare")
             _snapshot.value = _snapshot.value.copy(
@@ -935,8 +1089,12 @@ class PlaybackEngine(
         player.stop()
         player.clearMediaItems()
         adaptiveVideoPool = emptyList()
+        adaptiveAudioPool = emptyList()
         pinnedQuality = null
+        pinnedAudioBitrate = null
         resetAudioSupplement()
+        _progress.value = PlaybackProgressPulse()
+        _diagnostics.value = PlaybackDiagnostics()
         _snapshot.value = PlaybackSnapshot()
         diagnosticContext = null; attachedContext = null
         playbackAttempt = null
@@ -956,10 +1114,105 @@ class PlaybackEngine(
         videoVisible = visible
     }
 
-    override fun setAudioOnly(enabled: Boolean) {
+    private var audioOnlyOutput = false
+    private var backgroundVideoSuppressed = false
+    private var autoViewport = PlaybackViewport.PORTRAIT
+    @Volatile private var mutedOutput = false
+    @Volatile private var volumeScale = 1f
+    private var queuePresentation: QueueItem? = null
+    private var musicPlayerPresentation = false
+    private var loadedContentKind = PlaybackContentKind.VIDEO
+    private var loadedQueueEntryId: String? = null
+
+    private fun contentKind(videoId: String) = PlaybackContentKind.from(
+        queuePresentation?.takeIf { it.videoId == videoId }?.music?.kind, shortsMode)
+
+    private fun remembersPosition(content: PlaybackContentKind): Boolean =
+        content.positionPreference?.let(prefs::isEnabled) == true
+    override fun setQueuePresentation(item: QueueItem?, musicPlayer: Boolean) {
+        val wasMusic = isMusicSession()
+        queuePresentation = item
+        musicPlayerPresentation = musicPlayer
+        if (wasMusic != isMusicSession()) {
+            if (!shortsMode) publishRememberedLoop()
+            pinnedAudioBitrate = if (isMusicSession()) rememberedAudioQuality() else null
+            applyAudioBitrateConstraint()
+        }
+    }
+
+    private fun isMusicSession(): Boolean = musicPlayerPresentation
+
+    private fun displayMetadata(metadata: Metadata): Metadata {
+        val item = queuePresentation?.takeIf { it.videoId == metadata.id } ?: return metadata
+        return Metadata().apply {
+            copyFrom(metadata)
+            title = item.title.ifBlank { title }
+            author = item.author?.takeIf { it.isNotBlank() } ?: author
+            thumbnailUrl = item.thumbnailUrl?.takeIf { it.isNotBlank() } ?: thumbnailUrl
+        }
+    }
+
+    override fun setAudioOnly(enabled: Boolean, rebuildIfNeeded: Boolean) {
+        val changed = audioOnlyOutput != enabled
+        audioOnlyOutput = enabled
+        applyVideoTrackDisabled()
+        if (changed && rebuildIfNeeded && !enabled && !shortsMode && adaptiveVideoPool.isEmpty()) {
+            val stream = currentStream
+            val metadata = currentMetadata
+            if (stream != null && metadata != null && metadata.id == _snapshot.value.videoId) {
+                rebuildAtCurrentPosition(
+                    stream,
+                    metadata,
+                    preferredQuality = pinnedQuality,
+                    reloadCast = castPlayer != null,
+                )
+            }
+        }
+    }
+
+    override fun setBackgroundVideoSuppressed(suppressed: Boolean) {
+        if (backgroundVideoSuppressed == suppressed) return
+        backgroundVideoSuppressed = suppressed
+        applyVideoTrackDisabled()
+        playerLog("background_video_suppressed", mapOf("suppressed" to suppressed))
+    }
+
+    override fun setAutoViewport(viewport: PlaybackViewport) {
+        if (autoViewport == viewport) return
+        autoViewport = viewport
+        if (pinnedQuality == null) clearVideoConstraints()
+    }
+
+    private fun applyVideoTrackDisabled() {
         trackSelector.parameters = trackSelector.parameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnlyOutput || backgroundVideoSuppressed)
             .build()
+    }
+
+    private fun currentAutoMaxHeight(): Int {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        val metered = runCatching { cm?.isActiveNetworkMetered == true }.getOrDefault(false)
+        val dataSaver = prefs.isEnabled(PreferenceKeys.DATA_SAVER)
+        val cellularCap = prefs.cellularMaxAutoHeight()
+        val metrics = appContext.resources.displayMetrics
+        val displayCap = AdaptiveQualityPolicy.displayHeightCap(minOf(metrics.widthPixels, metrics.heightPixels))
+        return AdaptiveQualityPolicy.maxAutoVideoHeight(
+            metered = metered,
+            dataSaver = dataSaver,
+            viewport = if (shortsMode) PlaybackViewport.SHORTS else autoViewport,
+            cellularCapHeight = cellularCap,
+            displayMaxHeight = displayCap,
+        )
+    }
+
+    override fun setMuted(muted: Boolean) {
+        mutedOutput = muted
+        player.volume = if (muted) 0f else volumeScale
+    }
+
+    override fun setVolumeScale(scale: Float) {
+        volumeScale = scale.coerceIn(0f, 1f)
+        player.volume = if (mutedOutput) 0f else volumeScale
     }
 
     override fun setVideoSurface(surface: SurfaceView?) {
@@ -972,6 +1225,25 @@ class PlaybackEngine(
         surface?.holder?.addCallback(surfaceLifecycle)
         performance.stabilize(elapsed())
         player.setVideoSurfaceView(surface)
+    }
+
+    /** Media identity was already checked by the analytics listener before this is called. */
+    internal fun onRenderedVideoFrame(output: Any, renderTimeMs: Long): Boolean {
+        val rejection = when {
+            output != videoSurface?.holder?.surface || videoSurface?.holder?.surface?.isValid != true -> "output_changed"
+            renderTimeMs < surfaceClaimAtMs -> "surface_reclaimed"
+            else -> null
+        }
+        if (rejection != null) {
+            playerLog("video_output_frame_ignored", mapOf("reason" to rejection))
+            return false
+        }
+        _snapshot.value = _snapshot.value.copy(firstFrameRendered = true, hasRenderedVideoFrame = true)
+        if (firstFrameMs == null && loadStartedAt > 0) {
+            firstFrameMs = elapsed() - loadStartedAt
+            performance.stabilize(elapsed())
+        }
+        return true
     }
 
     private fun activePlayer(): Player = castPlayer ?: player
@@ -1011,9 +1283,7 @@ class PlaybackEngine(
             attachedContext != null && attachedContext == diagnosticContext &&
             attachedGeneration == playbackGeneration.get()
         val generation = nextPlaybackGeneration()
-        // Closing cancels asynchronous work but retains prepared media for
-        // reopening. Its new surface frames, errors and end events still belong
-        // to this session; a pending replacement must remain invalidated.
+        // Closing cancels async work but retains prepared media for reopening; rebind its generation so its frames/errors/end still belong here while a pending replacement stays invalidated.
         if (retainedSource) attachedGeneration = generation
         playerLog("pending_cancelled", mapOf("retained_source" to retainedSource, "pause_playback" to pausePlayback))
         if (pausePlayback) userWantsPlay = false
@@ -1024,10 +1294,8 @@ class PlaybackEngine(
         if (pausePlayback) runCatching { activePlayer().pause() }
     }
 
-    /** Headset / notification Play and in-player resume share this path. */
     private fun resumePlayback(p: Player) {
-        // Never let both ends roll: handing control to local pauses the TV,
-        // and handing control back to the receiver pauses the phone.
+        // Never let both ends roll: handing control to local pauses the TV, and back to the receiver pauses the phone.
         if (p === player) castPlayer?.pause() else player.pause()
         when {
             !_snapshot.value.prepared && _snapshot.value.videoId != null -> {
@@ -1057,8 +1325,7 @@ class PlaybackEngine(
         val label = qualityLabelOf(video.height, video.fps)
         val pool = if (source.audio == null) currentStream?.formats.orEmpty().filter(StreamSelection::isMuxed)
             else castCandidates()
-        val compatible = pool.filter { it.url.isNotBlank() && isAvc(it) && it.height <= CAST_MAX_HEIGHT }
-            .ifEmpty { pool }
+        val compatible = pool.filter { it.url.isNotBlank() }
         if (pinnedQuality != null) pinnedQuality = label
         _snapshot.value = _snapshot.value.copy(
             qualityLabel = pinnedQuality,
@@ -1072,16 +1339,14 @@ class PlaybackEngine(
 
     /** STATE_ENDED ignores playWhenReady: rewind to 0 and start over. */
     private fun replayFromStart(p: Player) {
-        // Only the local listener consumes skipSeekInProgress (in
-        // onPositionDiscontinuity); the cast listener has none, so setting
-        // the flag for a cast replay would leak it into the next LOCAL user
-        // seek and wrongly suppress sponsorSkip.onUserSeek there.
+        // Only the local listener consumes skipSeekInProgress; setting it for a cast replay would leak into the next local user seek and wrongly suppress sponsorSkip.onUserSeek.
         if (p === player) skipSeekInProgress = true
         p.seekTo(0)
         p.play()
     }
 
     override fun seekTo(positionMs: Long) {
+        suppressNextRebuffer = true
         val p = activePlayer()
         val duration = p.duration
         val target = if (duration > 0) positionMs.coerceAtMost(duration) else positionMs
@@ -1096,11 +1361,10 @@ class PlaybackEngine(
         if (speed != activePlayer().playbackParameters.speed) performance.stabilize(elapsed())
         val clamped = speed.coerceIn(0.25f, 3f)
         activePlayer().setPlaybackSpeed(clamped)
-        // A long-press 2x rate is transient. Persisting it would store a rate
-        // the user did not select.
+        // A long-press 2x rate is transient; persisting it would store a rate the user did not select.
         if (speed != 2f || !speedHoldActive) {
-            if (prefs.isEnabled(PreferenceKeys.REMEMBER_PLAYBACK_SPEED)) {
-                cache.put(KEY_SPEED, clamped.toString(), PREF_TTL_MS)
+            if (loadedContentKind.speedPreference?.let(prefs::isEnabled) == true) {
+                cache.put(loadedContentKind.speedCacheKey, clamped.toString(), PREF_TTL_MS)
             }
         }
     }
@@ -1119,27 +1383,27 @@ class PlaybackEngine(
         player.repeatMode = mode.repeatMode
         castPlayer?.repeatMode = mode.repeatMode
         _snapshot.value = _snapshot.value.copy(loopMode = mode)
-        cache.put(if (shortsMode) KEY_SHORTS_LOOP_MODE else KEY_LOOP_MODE, mode.persistedValue.toString(), PREF_TTL_MS)
+        cache.put(loopModeKey(), mode.persistedValue.toString(), PREF_TTL_MS)
     }
 
     override fun setShortsMode(enabled: Boolean) {
         if (shortsMode == enabled) return
         shortsMode = enabled
+        if (pinnedQuality == null) clearVideoConstraints()
+        publishRememberedLoop()
+    }
+
+    private fun publishRememberedLoop() {
         val mode = rememberedLoopMode()
         player.repeatMode = mode.repeatMode
         castPlayer?.repeatMode = mode.repeatMode
         _snapshot.value = _snapshot.value.copy(loopMode = mode)
     }
 
-    /**
-     * Quality change. A pick is a pure track-selection change (instantaneous,
-     * keeps position/buffer) on multi-track sources; full rebuild only when
-     * the source carries no choice (single rep / muxed / live / pre-prepare).
-     */
+    /** A pick is a pure track-selection change on multi-track sources; full rebuild only when the source carries no choice (single rep / muxed / live / pre-prepare). */
     override fun setQuality(label: String?) {
         if (castPlayer != null && !localDivergedFromReceiver()) {
-            // The receiver's format pool can differ from the paused local tracks. Keep the
-            // requested pin until its source is published, including an explicit return to auto.
+            // The receiver's format pool can differ from the paused local tracks; keep the requested pin until its source is published, including an explicit return to auto.
             pinnedQuality = label
             _snapshot.value = _snapshot.value.copy(qualityLabel = label)
             if (prefs.isEnabled(PreferenceKeys.REMEMBER_QUALITY)) {
@@ -1173,16 +1437,133 @@ class PlaybackEngine(
         )
     }
 
-    /**
-     * Pins the video track selector to [label]'s height; false when the source
-     * has no supported video track and a rebuild is needed.
-     */
+    override fun setAudioQuality(bitrate: Int?) {
+        if (!isMusicSession()) return
+        val stream = currentStream ?: return
+        val metadata = currentMetadata?.takeIf { it.id == _snapshot.value.videoId && _snapshot.value.prepared } ?: return
+        val normalized = bitrate?.takeIf { it > 0 }
+        if (normalized != null && normalized !in _snapshot.value.audioQualities) return
+        val rebuilding = rebuildJob?.isActive == true || _snapshot.value.error != null
+        val activeBitrate = _snapshot.value.audioFormat?.bitrate ?: _diagnostics.value.audioBitrate
+        if (!rebuilding && normalized == pinnedAudioBitrate &&
+            (normalized == null || normalized == activeBitrate)) return
+        pinnedAudioBitrate = normalized
+        _snapshot.value = _snapshot.value.copy(audioQualityBitrate = normalized)
+        if (prefs.isEnabled(PreferenceKeys.REMEMBER_AUDIO_QUALITY)) {
+            if (normalized == null) cache.invalidate(KEY_AUDIO_QUALITY)
+            else cache.put(KEY_AUDIO_QUALITY, normalized.toString(), PREF_TTL_MS)
+        }
+        val catalog = if (audioOnlyOutput) streamWithAudioQualitySupplement(stream, metadata.id) else stream
+        val usesResolvedFormatPool = adaptiveAudioPool.isNotEmpty() || audioOnlyOutput && !muxedFallbackActive &&
+            StreamSelection.directAudioFormats(catalog.formats, _snapshot.value.audioTrackKey).isNotEmpty()
+        if (rebuilding || usesResolvedFormatPool) {
+            rebuildAtCurrentPosition(
+                catalog,
+                metadata,
+                preferredQuality = pinnedQuality,
+                reloadCast = castPlayer != null,
+            )
+        } else {
+            applyAudioBitrateConstraint(normalized)
+            val key = _snapshot.value.audioTrackKey?.takeIf { it.startsWith("hls:") }
+            if (key != null) applyRenditionAudio(key)
+        }
+    }
+
+    override fun onAudioQualityMenuOpened() {
+        val initial = _snapshot.value
+        if (!isMusicSession() || !audioOnlyOutput || muxedFallbackActive || !initial.prepared || initial.isLive == true) return
+        val id = initial.videoId ?: return
+        val identity = id to MediaSession.snapshot().generation
+        if (audioQualityProbe == identity || audioQualityJob?.isActive == true) return
+        val generation = playbackGeneration.get()
+        audioQualityProbe = identity
+        audioQualitySupplement = null
+        val demand = playbackDemand().copy(audioOnly = true)
+        audioQualityJob = scope.launch {
+            _snapshot.value = _snapshot.value.copy(audioQualityLoading = true)
+            try {
+                val extra = withTimeoutOrNull(AUDIO_QUALITY_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { extractor.awaitMedia(id, demand = demand) }
+                } ?: return@launch
+                if (!stillCurrent(generation) || extra.first.id != id ||
+                    MediaSession.snapshot().generation != identity.second
+                ) return@launch
+                audioQualitySupplement = extra.second
+                _snapshot.value = _snapshot.value.copy(audioQualities = availableAudioQualities())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                playerLog("audio_quality_catalog_unavailable", failure = error, critical = false)
+            } finally {
+                if (_snapshot.value.videoId == id) _snapshot.value = _snapshot.value.copy(audioQualityLoading = false)
+            }
+        }
+    }
+
+    private fun streamWithAudioQualitySupplement(stream: Stream, id: String): Stream {
+        val supplement = audioQualitySupplement ?: return stream
+        if (audioQualityProbe != (id to MediaSession.snapshot().generation)) return stream
+        val extra = supplement.formats.filter { it.audioOnly }
+        if (extra.isEmpty()) return stream
+        return Stream().apply {
+            copyFrom(stream)
+            formats = (stream.formats + extra).distinctBy { it.url }
+        }
+    }
+
+    private fun onQualityPolicyInputsChanged() {
+        if (pinnedQuality == null) clearVideoConstraints()
+        applyAudioBitrateConstraint()
+    }
+
+    private fun effectiveAudioBitrate(bitrate: Int? = pinnedAudioBitrate): Int? =
+        bitrate ?: if (prefs.isEnabled(PreferenceKeys.DATA_SAVER)) DATA_SAVER_AUDIO_BITRATE else null
+
+    private fun applyAudioBitrateConstraint(bitrate: Int? = pinnedAudioBitrate) {
+        trackSelector.parameters = trackSelector.parameters.buildUpon()
+            .setMaxAudioBitrate(effectiveAudioBitrate(bitrate) ?: Int.MAX_VALUE)
+            .build()
+    }
+
+    private fun availableAudioQualities(
+        stream: Stream? = currentStream,
+        trackKey: String? = _snapshot.value.audioTrackKey,
+        resolvedFormats: List<Format> = adaptiveAudioPool,
+    ): List<Int> {
+        if (!isMusicSession() || currentMetadata?.isLive == true) return emptyList()
+        val id = _snapshot.value.videoId
+        val catalog = if (stream != null && id != null) streamWithAudioQualitySupplement(stream, id) else stream
+        val direct = if (audioOnlyOutput && !muxedFallbackActive) {
+            StreamSelection.audioQualities(catalog?.formats.orEmpty(), trackKey)
+        } else emptyList()
+        if (direct.isNotEmpty()) return direct
+        val fromResolved = resolvedFormats.map { it.bitrate }.filter { it > 0 }
+        val pool = fromResolved.ifEmpty {
+            buildList {
+                for (group in player.currentTracks.groups) {
+                    if (group.type != C.TRACK_TYPE_AUDIO || !group.isSelected) continue
+                    for (i in 0 until group.length) {
+                        val b = group.getTrackFormat(i).bitrate
+                        if (group.isTrackSupported(i) && b > 0) add(b)
+                    }
+                }
+            }
+        }
+        return pool.sortedDescending().distinctBy { (it + 500) / 1000 }
+    }
+
+    /** Pins the selector to [label]'s height; false when the source has no supported video track and a rebuild is needed. */
     private fun switchQualityByTrack(label: String): Boolean {
         val height = StreamSelection.parseHeight(label)
         if (height <= 0) return false
-        val match = findVideoTrack(height, StreamSelection.parseFps(label)) ?: return false
+        val listed = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { group ->
+            (0 until group.length).map { index -> VideoTrackRef(group, index, group.getTrackFormat(index)) }
+        }.filter { qualityLabelOf(it.format.height, round(it.format.frameRate).toInt()) == label }
+        val match = if (listed.isEmpty()) findVideoTrack(height, StreamSelection.parseFps(label)) ?: return false
+            else listed.firstOrNull { it.group.isTrackSupported(it.index) } ?: throw QualityUnavailableException()
         applyVideoTrackOverride(match)
-        pinnedQuality = qualityLabelOf(match.format.height, kotlin.math.round(match.format.frameRate).toInt())
+        pinnedQuality = qualityLabelOf(match.format.height, round(match.format.frameRate).toInt())
         _snapshot.value = _snapshot.value.copy(qualityLabel = pinnedQuality)
         if (prefs.isEnabled(PreferenceKeys.REMEMBER_QUALITY)) {
             cache.put(KEY_QUALITY, label, PREF_TTL_MS)
@@ -1199,7 +1580,6 @@ class PlaybackEngine(
         val format: MediaFormat,
     )
 
-    /** Align missing qualities to supported tracks using the resolver's fallback policy. */
     private fun findVideoTrack(height: Int, fps: Int): VideoTrackRef? {
         val candidates = mutableListOf<VideoTrackRef>()
         for (group in player.currentTracks.groups) {
@@ -1210,21 +1590,22 @@ class PlaybackEngine(
             }
         }
         return StreamSelection.selectVideoQuality(candidates, "${height}p${if (fps > 0) fps else ""}",
-            { it.format.height }, { kotlin.math.round(it.format.frameRate).toInt() })
+            { it.format.height }, { round(it.format.frameRate).toInt() })
     }
 
-    /**
-     * Drops every video constraint (overrides + size bounds). First step of any
-     * rebuild: a leftover pin from the previous source must not steer the new one.
-     */
+    /** Drops every video constraint; first step of any rebuild so a leftover pin cannot steer the new source. */
     private fun clearVideoConstraints() {
-        trackSelector.parameters = trackSelector.parameters.buildUpon()
+        val maxHeight = currentAutoMaxHeight()
+        val builder = trackSelector.parameters.buildUpon()
             // clearVideoSizeConstraints only resets max; min must go back to 0.
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearVideoSizeConstraints()
             .setMinVideoSize(0, 0)
             .setExceedVideoConstraintsIfNecessary(true)
-            .build()
+        if (maxHeight in 1 until Int.MAX_VALUE) {
+            builder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
+        }
+        trackSelector.parameters = builder.build()
     }
 
     /** Height-only pin without an explicit override; the selector adapts within it. */
@@ -1233,8 +1614,7 @@ class PlaybackEngine(
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .setMaxVideoSize(Int.MAX_VALUE, height)
             .setMinVideoSize(0, height)
-            // Remote manifests may not carry this height. Allow initial selection
-            // until onTracksChanged can align the pin to a supported rendition.
+            // Remote manifests may not carry this height; allow initial selection until onTracksChanged aligns the pin to a supported rendition.
             .setExceedVideoConstraintsIfNecessary(true)
             .build()
     }
@@ -1250,21 +1630,17 @@ class PlaybackEngine(
             .build()
     }
 
-    /**
-     * Track-derived quality state after every tracks change: honest menu
-     * entries, the actually-rendering label, and a re-apply of a pin the
-     * source swap dropped. Missing qualities align to the supported track pool.
-     */
+    /** Re-derives quality state after every tracks change, including re-applying a pin the source swap dropped; missing qualities align to the supported pool. */
     private fun updateQualityFromTracks() {
         if (castPlayer != null && !localDivergedFromReceiver()) return
         val active = selectedVideoTrackFormat()
         val activeLabel = active?.let {
-            qualityLabelOf(it.height, kotlin.math.round(it.frameRate).toInt())
+            qualityLabelOf(it.height, round(it.frameRate).toInt())
         }
         val labels = trackQualityLabels()
         var poolMatch: Format? = null
         if (active != null && adaptiveVideoPool.isNotEmpty()) {
-            val fps = kotlin.math.round(active.frameRate).toInt()
+            val fps = round(active.frameRate).toInt()
             poolMatch = adaptiveVideoPool.firstOrNull {
                 it.height == active.height && it.fps == fps
             } ?: adaptiveVideoPool.firstOrNull { it.height == active.height }
@@ -1273,6 +1649,7 @@ class PlaybackEngine(
             qualities = labels,
             activeQuality = activeLabel,
             videoFormat = poolMatch ?: _snapshot.value.videoFormat,
+            audioQualities = _snapshot.value.audioQualities.ifEmpty { availableAudioQualities() },
         )
         val pin = pinnedQuality ?: return
         val pinHeight = StreamSelection.parseHeight(pin)
@@ -1285,7 +1662,7 @@ class PlaybackEngine(
             }
             return
         }
-        val aligned = qualityLabelOf(match.format.height, kotlin.math.round(match.format.frameRate).toInt())
+        val aligned = qualityLabelOf(match.format.height, round(match.format.frameRate).toInt())
         if (aligned != pin) {
             pinnedQuality = aligned
             _snapshot.value = _snapshot.value.copy(qualityLabel = aligned)
@@ -1296,11 +1673,7 @@ class PlaybackEngine(
         }
     }
 
-    /**
-     * When HLS exposes several audio renditions, those rows are the menu and a
-     * pick is a track override. One player audio track leaves the extractor
-     * list in place.
-     */
+    /** When HLS exposes several audio renditions those rows are the menu and a pick is a track override; one player audio track leaves the extractor list in place. */
     private fun publishRenditionAudio() {
         val entries = playerAudioEntries()
         val choices = AudioTrackIdentity.renditionChoices(entries)
@@ -1355,7 +1728,7 @@ class PlaybackEngine(
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setPreferredAudioLanguage(null)
         if (!selected.isNullOrBlank()) {
-            val match = findRendition(selected) ?: return
+            val match = findRendition(selected, pinnedAudioBitrate.takeIf { isMusicSession() }) ?: return
             val language = selected.removePrefix("hls:").substringBefore(':')
             if (language.isNotEmpty()) builder.setPreferredAudioLanguage(language)
             builder.setOverrideForType(
@@ -1365,18 +1738,21 @@ class PlaybackEngine(
         trackSelector.parameters = builder.build()
     }
 
-    private fun findRendition(trackKey: String): VideoTrackRef? {
+    private fun findRendition(trackKey: String, bitrate: Int?): VideoTrackRef? {
+        var firstMatch: VideoTrackRef? = null
         for (group in player.currentTracks.groups) {
             if (group.type != C.TRACK_TYPE_AUDIO) continue
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
                 val format = group.getTrackFormat(i)
                 if (AudioTrackIdentity.renditionKey(format.language, format.label) == trackKey) {
-                    return VideoTrackRef(group, i, format)
+                    val match = VideoTrackRef(group, i, format)
+                    if (bitrate == null || format.bitrate == bitrate) return match
+                    if (firstMatch == null) firstMatch = match
                 }
             }
         }
-        return null
+        return firstMatch
     }
 
     private fun selectedVideoTrackFormat(): MediaFormat? {
@@ -1389,16 +1765,14 @@ class PlaybackEngine(
         return null
     }
 
-    /** Quality menu entries from the live tracks; pool fallback pre-prepare. */
     private fun trackQualityLabels(): List<String> {
         val labels = mutableListOf<String>()
         for (group in player.currentTracks.groups) {
             if (group.type != C.TRACK_TYPE_VIDEO) continue
             for (i in 0 until group.length) {
-                if (!group.isTrackSupported(i)) continue
                 val f = group.getTrackFormat(i)
                 if (f.height > 0) {
-                    labels += qualityLabelOf(f.height, kotlin.math.round(f.frameRate).toInt())
+                    labels += qualityLabelOf(f.height, round(f.frameRate).toInt())
                 }
             }
         }
@@ -1415,7 +1789,7 @@ class PlaybackEngine(
         "${height}p" + if (fps > 30) "$fps" else ""
 
     override fun setAudioTrack(trackKey: String?) {
-        // A manual dub applies to this video. Every new video starts with Original.
+        // A manual dub applies to this video; every new video starts with Original.
         audioPreference = trackKey
         val renditionMenu = _snapshot.value.audioTracks.any { it.key.startsWith("hls:") }
         if (trackKey?.startsWith("hls:") == true || (trackKey == null && renditionMenu)) {
@@ -1429,9 +1803,7 @@ class PlaybackEngine(
             rebuildAtCurrentPosition(stream, metadata, audioTrackKey = null, reloadCast = true)
             return
         }
-        // The catalog supplement may expose tracks the current pool lacks; rebuild
-        // from that source so the picked track actually decodes. Same identity and
-        // generation: the supplement was read for this video under the live session.
+        // The catalog supplement may expose tracks the current pool lacks; rebuild from it (same identity and generation) so the picked track actually decodes.
         val supplement = audioSupplement
         val target = supplement?.takeIf { (supMetadata, supStream) ->
             supMetadata.id == metadata.id && supStream !== stream &&
@@ -1443,11 +1815,7 @@ class PlaybackEngine(
         )
     }
 
-    /**
-     * The user opened the audio menu while the source exposed fewer named
-     * tracks than the service can provide (intermittent client answers). One
-     * bounded catalog read per video, on demand only, never on the playback path.
-     */
+    /** One bounded catalog read per video when the source exposed fewer named tracks than the service can provide (intermittent client answers); never on the playback path. */
     override fun onAudioMenuOpened() {
         val snapshot = _snapshot.value
         if (snapshot.isLive == true || snapshot.audioTracks.size > 1) return
@@ -1489,12 +1857,13 @@ class PlaybackEngine(
         audioSupplementJob = null
         audioSupplement = null
         audioSupplementVideo = null
+        audioQualityJob?.cancel()
+        audioQualityJob = null
+        audioQualityProbe = null
+        audioQualitySupplement = null
     }
 
-    /**
-     * Caption selection. Off disables the text renderer but keeps the
-     * remembered key so turning captions back on restores the same track.
-     */
+    /** Off disables the text renderer but keeps the remembered key so turning captions back on restores the same track. */
     override fun setSubtitle(trackKey: String?): Boolean {
         val previousKey = _snapshot.value.subtitleKey
         if (trackKey != null &&
@@ -1555,22 +1924,27 @@ class PlaybackEngine(
         }
     }
 
-    /**
-     * Cast-friendly stream pick: H.264 MP4 + AAC decode on every receiver
-     * (sidx-friendly); VP9/AV1/Opus only when nothing else matched, capped at
-     * 1080p so the LAN proxy is not saturated. A muxed stream carries its own
-     * audio and may serve as the video representation alone.
-     */
+    /** Cast-friendly pick: H.264 MP4 + AAC (sidx-friendly, decodes on every receiver); automatic selection caps at 1080p, a muxed stream carries its own audio. */
+    override fun currentHlsCastSource(): HlsCastSource? {
+        val meta = currentMetadata ?: return null
+        val id = _snapshot.value.videoId ?: return null
+        if (meta.id != id || meta.isLive) return null
+        val stream = currentStream ?: return null
+        val url = stream.hlsUrl?.takeIf(String::isNotBlank) ?: return null
+        return HlsCastSource(CastSource(id, meta.title.ifBlank { _snapshot.value.title }, meta.duration,
+            null, null, meta.author, VideoId.thumbnailUrl(id)), url, stream.hlsRequestPlan, _snapshot.value.qualityLabel)
+    }
+
     override fun currentCastSource(): CastSource? {
         val meta = currentMetadata ?: return null
         val id = _snapshot.value.videoId ?: return null
-        // A failed load (extraction error) leaves the previous video's stream
-        // data in place; casting it under the NEW id would play the old video.
+        // A failed load leaves the previous video's stream data in place; casting it under the new id would play the old video.
         if (meta.id != id) return null
         val pool = castCandidates()
         val preferred = _snapshot.value.qualityLabel
         val avcCapped = pool.filter { isAvc(it) && it.height <= CAST_MAX_HEIGHT }
-        val video = StreamSelection.selectVideo(avcCapped, preferred)
+        val video = preferred?.let { StreamSelection.selectVideo(pool, it) }
+            ?: StreamSelection.selectVideo(avcCapped, null)
             ?: pool.firstOrNull { isAvc(it) && it.height <= CAST_MAX_HEIGHT }
             ?: pool.firstOrNull { isAvc(it) }
             ?: pool.firstOrNull { it.height <= CAST_MAX_HEIGHT }
@@ -1584,18 +1958,12 @@ class PlaybackEngine(
             video = video,
             audio = if (audio == video) null else audio,
             author = meta.author,
-            // Public CDN URL. The receiver fetches artwork directly; the LAN
-            // proxy is not required, and CORS does not apply.
+            // Public CDN URL: the receiver fetches artwork directly; no LAN proxy or CORS involved.
             thumbnailUrl = VideoId.thumbnailUrl(id),
         )
     }
 
-    /**
-     * DLNA renderers play one progressive file: pick the best muxed format
-     * (H.264/AAC first, 1080p cap like the chromecast pick). Separate A/V
-     * tracks have no receiver-side remux, so they are not considered; null
-     * means the caller surfaces the no-muxed failure instead of casting.
-     */
+    /** DLNA renderers play one progressive file: best muxed format only (H.264/AAC first, 1080p cap); separate A/V has no receiver-side remux, null means the caller surfaces the no-muxed failure. */
     override fun currentMuxedCastSource(): CastSource? {
         val meta = currentMetadata ?: return null
         val id = _snapshot.value.videoId ?: return null
@@ -1606,7 +1974,8 @@ class PlaybackEngine(
             .orEmpty()
         val preferred = _snapshot.value.qualityLabel
         val avcCapped = pool.filter { isAvc(it) && it.height <= CAST_MAX_HEIGHT }
-        val video = StreamSelection.selectVideo(avcCapped, preferred)
+        val video = preferred?.let { StreamSelection.selectVideo(pool, it) }
+            ?: StreamSelection.selectVideo(avcCapped, null)
             ?: pool.firstOrNull { isAvc(it) && it.height <= CAST_MAX_HEIGHT }
             ?: pool.firstOrNull { isAvc(it) }
             ?: pool.firstOrNull { it.height <= CAST_MAX_HEIGHT }
@@ -1639,11 +2008,7 @@ class PlaybackEngine(
         return pick()
     }
 
-    /**
-     * Video pool for casting: the manifest pool when present, else muxed. All
-     * entries carry sidx ranges — without them the receiver cannot address
-     * segments and downloads the whole stream.
-     */
+    /** Video pool for casting: manifest pool when present, else muxed. All entries must carry sidx ranges — without them the receiver downloads the whole stream. */
     private fun castCandidates(): List<Format> =
         (adaptiveVideoPool.ifEmpty {
             currentStream?.formats?.filter { it.videoOnly }
@@ -1651,10 +2016,7 @@ class PlaybackEngine(
                 ?: emptyList()
         }).filter { it.hasDashRanges }
 
-    /**
-     * Audio for casting: current identity first, then AAC (default receivers
-     * cannot decode Opus). A muxed candidate needs no separate audio.
-     */
+    /** Audio for casting: current identity first, then AAC (default receivers cannot decode Opus); a muxed candidate needs no separate audio. */
     private fun castAudio(video: Format?): Format? {
         if (video != null && !video.videoOnly) return video
         val audioOnly = currentStream?.formats?.filter { it.audioOnly && it.hasDashRanges }
@@ -1662,7 +2024,7 @@ class PlaybackEngine(
             .orEmpty()
         val preferredKey = lastAudioFormat?.let { AudioTrackIdentity.key(it) }
             ?: _snapshot.value.audioTrackKey
-        return CastAudioSelection.select(audioOnly, preferredKey, ::isAac)
+        return CastAudioSelection.select(audioOnly, preferredKey, ::isAac, pinnedAudioBitrate)
     }
 
     private fun isAvc(f: Format): Boolean =
@@ -1673,8 +2035,7 @@ class PlaybackEngine(
 
     override fun attachCastPlayer(delegate: Player?): Boolean {
         val keepLocal = localDivergedFromReceiver() && delegate == null
-        // The listener lives on the CAST player; removing it from the local
-        // one is a silent no-op and leaks one listener per session.
+        // The listener lives on the CAST player; removing it from the local one is a silent no-op and leaks one listener per session.
         castListener?.let { l -> runCatching { castPlayer?.removeListener(l) } }
         castListener = null
         castPlayer = delegate
@@ -1725,21 +2086,17 @@ class PlaybackEngine(
         delegate.setPlaybackSpeed(player.playbackParameters.speed)
         // Local surface blacks out; keep it paused and silent.
         player.pause()
-        // The notification/MediaSession must follow the delegation too, or
-        // headset keys and the play state keep driving the paused local player.
+        // Notification/MediaSession must follow the delegation too, or headset keys and play state keep driving the paused local player.
         publishNotification(delegate)
         publish()
         return false
     }
 
-    /**
-     * Re-extracts [videoId] (the published proxy identity, not necessarily
-     * the phone's current media) and returns a fresh URL for token "v"/"a".
-     */
+    /** Re-extracts [videoId] (the published proxy identity, not necessarily the phone's current media) and returns a fresh URL for token "v"/"a". */
     override fun refreshCastUrl(token: String, videoId: String?, itag: Int?): String? {
         val id = videoId ?: _snapshot.value.videoId ?: return null
         val generation = playbackGeneration.get()
-        val reportingGeneration = com.hhst.youtubelite.data.media.MediaSession.snapshot().generation
+        val reportingGeneration = MediaSession.snapshot().generation
         return runCatching {
             runBlocking {
                 refreshCastMutex.withLock {
@@ -1754,11 +2111,10 @@ class PlaybackEngine(
                                 null
                             }
                             handler.post {
-                                // A proxy may still need its URL after local playback changes.
-                                // Only the captured source may update local state and reporting.
+                                // A proxy may still need its URL after local playback changes; only the captured source may update local state and reporting.
                                 if (stillCurrent(generation) && attachedGeneration == generation &&
                                     _snapshot.value.videoId == id && reportingGeneration ==
-                                    com.hhst.youtubelite.data.media.MediaSession.snapshot().generation) {
+                                    MediaSession.snapshot().generation) {
                                     currentStream = extracted
                                     onWatchContext?.invoke(id, extracted.tracking, reportingGeneration)
                                     if (source != null) {
@@ -1797,17 +2153,10 @@ class PlaybackEngine(
         }?.url
     }
 
-    /**
-     * Applies the remembered quality as track-selection constraints after a
-     * fresh adaptive resolve. A new player/selector starts unconstrained, so
-     * without this the first frames would render at the pool's top quality
-     * before any later constraint lands.
-     */
+    /** Applies the remembered quality as constraints right after resolve; a new selector starts unconstrained, so without this the first frames would render at the pool's top quality. */
     private fun applyPreferredQualityConstraint(source: MediaSourceResolver.Resolved) {
         val label = pinnedQuality ?: return
-        // Direct/synthetic sources already chose a playable fallback. Remote
-        // manifests align once their supported tracks arrive. Keep the saved
-        // preference for the next video; only this session's pin is adjusted.
+        // Direct/synthetic sources already chose a playable fallback; keep the saved preference for the next video — only this session's pin is adjusted.
         val aligned = source.videoFormat?.takeIf { it.height > 0 }?.let {
             qualityLabelOf(it.height, it.fps)
         } ?: label
@@ -1819,28 +2168,28 @@ class PlaybackEngine(
         _snapshot.value = _snapshot.value.copy(qualityLabel = aligned)
     }
 
-    /** Single resolve entry point for both load and cast-refresh paths. */
     private fun resolveSource(
         stream: Stream,
         metadata: Metadata,
         context: DiagnosticContext? = diagnosticContext,
+        forceMuxed: Boolean = muxedFallbackActive,
     ): MediaSourceResolver.Resolved {
         val generation = playbackGeneration.get()
         val slow = if (metadata.isLive || stream.hlsUrl.isNullOrBlank() || stream.hlsRequestPlan == null) null else ({
             handler.post {
                 if (generation == playbackGeneration.get() && currentStream === stream &&
                     !player.isPlaying && fallbackPreparation == null && castPlayer == null &&
-                    !com.hhst.youtubelite.data.media.MediaSession.privateBrowsing() &&
+                    !MediaSession.privateBrowsing() &&
                     !prefs.isEnabled(PreferenceKeys.DATA_SAVER)) {
-                    val identity = com.hhst.youtubelite.data.media.MediaSession.snapshot().generation
+                    val identity = MediaSession.snapshot().generation
                     fallbackPreparation = scope.launch {
                         val started = elapsed()
                         try {
                             val bytes = resolver.prepareHlsFallback(stream) {
                                 if (Thread.currentThread().isInterrupted || snapshot.value.videoId != metadata.id ||
-                                    com.hhst.youtubelite.data.media.MediaSession.snapshot().generation != identity ||
-                                    com.hhst.youtubelite.data.media.MediaSession.privateBrowsing() ||
-                                    prefs.isEnabled(PreferenceKeys.DATA_SAVER)) throw java.io.InterruptedIOException("HLS_PREPARATION_STOPPED")
+                                    MediaSession.snapshot().generation != identity ||
+                                    MediaSession.privateBrowsing() ||
+                                    prefs.isEnabled(PreferenceKeys.DATA_SAVER)) throw InterruptedIOException("HLS_PREPARATION_STOPPED")
                             }
                             playerLog("fallback_manifest_prepared", mapOf("bytes" to bytes, "duration_ms" to elapsed()-started))
                         } catch (cancelled: CancellationException) { throw cancelled }
@@ -1852,12 +2201,15 @@ class PlaybackEngine(
             }
             Unit
         })
-        return resolver.resolve(stream, metadata, preferredQuality = pinnedQuality,
-            audioTrackKey = audioPreference, forceMuxed = muxedFallbackActive,
-            subtitleKey = rememberedSubtitleKey(), diagnosticContext = context, onSlowInitialRead = slow)
+        return resolver.resolve(stream, displayMetadata(metadata), preferredQuality = pinnedQuality,
+            audioTrackKey = audioPreference, forceMuxed = forceMuxed,
+            subtitleKey = rememberedSubtitleKey(), diagnosticContext = context,
+            onSlowInitialRead = slow, preferredAudioBitrate = effectiveAudioBitrate(),
+            preferAudioOnly = isMusicSession() && audioOnlyOutput)
     }
 
     private fun handleEnded() {
+        if (!userWantsPlay) return
         if (playJob?.isActive == true || rebuildJob?.isActive == true) return
         if (attachedGeneration != playbackGeneration.get()) return
         progressWatchdog.reset("completed")
@@ -1883,9 +2235,7 @@ class PlaybackEngine(
         val videoId = _snapshot.value.videoId
         val attempt = playbackAttempt?.takeIf { it.videoId == videoId }
         val metadata = currentMetadata
-        // Ownership: an error fired from media a pending load is replacing
-        // (old video still attached) must not drive recovery — same
-        // metadata/snapshot identity guard as refreshCastUrl.
+        // Ownership: an error from media a pending load is replacing (old video still attached) must not drive recovery — same identity guard as refreshCastUrl.
         if (metadata != null && metadata.id != videoId) return
         if (_snapshot.value.subtitleKey != null && (isTextRendererError(error) || isSubtitleSourceError(error))) {
             recoverFromTextError(error)
@@ -1914,8 +2264,7 @@ class PlaybackEngine(
             "request" to failedRequest?.let { DiagnosticRedaction.resource(it.dataSpec.uri.toString()) },
         ))
 
-        // A failed CDN connection does not invalidate the client or its tokens. Reuse
-        // the already issued HLS path before re-extracting the same direct URLs.
+        // A failed CDN connection does not invalidate the client or its tokens; reuse the already issued HLS path before re-extracting the same direct URLs.
         if (reason == RecoveryReason.TRANSPORT_FAILED &&
             stream != null && metadata != null && !metadata.isLive &&
             _snapshot.value.videoFormat != null && !stream.hlsUrl.isNullOrBlank() &&
@@ -1926,8 +2275,7 @@ class PlaybackEngine(
             return
         }
 
-        // Refresh the source once with the current session and tokens. A transport failure
-        // is evidence about the connection, so it must not reset tokens or blame a client.
+        // Refresh once with the current session and tokens; a transport failure is evidence about the connection, not a reason to reset tokens or blame a client.
         if (reason?.needsLightRefresh == true) {
             if (videoId != null && attempt?.tryLightRefresh() == true) {
                 playerLog("recovery_light_refresh", mapOf("reason" to reason.name, "attempt" to attempt.lightRefreshes))
@@ -1947,14 +2295,12 @@ class PlaybackEngine(
                 }
                 return
             }
-            // A local account/route fence is not a server refusal. Do not consume
-            // the 403 fallback chain or reset the challenge runtime for it.
+            // A local account/route fence is not a server refusal; do not consume the 403 fallback chain or reset the challenge runtime for it.
             reason = reason.afterLightBudget()
         }
 
         if (reason?.rejection != null && stream != null && metadata != null && attempt?.tryBackup() == true) {
-            // The failed request owns its client. Selected video/audio and the current manifest
-            // can belong to different clients, especially after a fresh extraction or prefetch.
+            // The failed request owns its client; selected video/audio and the current manifest can belong to different clients, especially after a fresh extraction or prefetch.
             val profile = rejectedProfile ?: stream.formats.firstOrNull {
                 it.url == failedUri?.toString()
             }?.requestPlan?.client
@@ -1966,10 +2312,7 @@ class PlaybackEngine(
             }
         }
 
-        // Adaptive failure → muxed only if a muxed itag the resolver would
-        // actually select can play (sidx ranges or a poToken). VR formats are
-        // excluded by preferPlayable; counting them viable makes the forceMuxed
-        // rebuild throw instead of reaching the re-extract recovery below.
+        // Adaptive failure → muxed only if a muxed itag the resolver would actually select can play (sidx or poToken); VR formats are excluded by preferPlayable, and counting them viable makes the forceMuxed rebuild throw instead of reaching re-extract recovery.
         if (reason == RecoveryReason.TRANSPORT_FAILED && !muxedFallbackActive && stream != null && metadata != null) {
             val muxedViable = stream.formats.any {
                 StreamSelection.isMuxed(it) && !StreamSelection.isAndroidVr(it) &&
@@ -2007,8 +2350,7 @@ class PlaybackEngine(
         val report = failureReport(error, "playback")
         _snapshot.value = _snapshot.value.copy(
             isBuffering = false,
-            // play()/playOrPause() check this to reload instead of issuing a
-            // no-op playWhenReady against an idle-with-error player.
+            // play()/playOrPause() check this to reload instead of issuing a no-op playWhenReady against an idle-with-error player.
             prepared = false,
             error = report.summary,
             failureReport = report,
@@ -2068,7 +2410,7 @@ class PlaybackEngine(
         val metadata = currentMetadata ?: return
         playerLog("subtitle_disabled", mapOf("error_code" to error.errorCode), error)
         applySubtitle(null)
-        // Disabling the renderer leaves a failed merged source attached. Remove that source too.
+        // Disabling the renderer leaves a failed merged source attached; remove that source too.
         rebuildAtCurrentPosition(stream, metadata, subtitleKey = null)
     }
 
@@ -2086,6 +2428,10 @@ class PlaybackEngine(
         val speed = activePlayer().playbackParameters.speed
         if (preferredQuality != null) pinnedQuality = preferredQuality
         val generation = nextPlaybackGeneration()
+        hasPlayedCurrentMedia = false
+        suppressNextRebuffer = true
+        // The same ID and Surface cannot lend the old source's frame readiness to a rebuild that has not rendered its own video yet.
+        invalidateFirstFrame()
         val context = beginDiagnostics(metadata.id, generation)
         val rebuilding = AppLog.operation(AppLog.Category.PLAYER, "rebuild", context.child(), mapOf("quality" to preferredQuality, "force_muxed" to forceMuxed))
         rebuildJob?.cancel()
@@ -2097,37 +2443,40 @@ class PlaybackEngine(
                         stream, metadata, preferredQuality, audioTrackKey, forceMuxed,
                         subtitleKey,
                         diagnosticContext = context,
+                        preferredAudioBitrate = effectiveAudioBitrate(),
+                        preferAudioOnly = isMusicSession() && audioOnlyOutput,
                     )
                 }
                 coroutineContext.ensureActive()
                 if (!stillCurrent(generation)) return@launch
-                // Audio discovery can rebuild from a different catalog. Keep it
-                // as the active pool for subsequent quality and Default picks.
+                // Audio discovery can rebuild from a different catalog; keep it as the active pool for subsequent quality and Default picks.
                 currentStream = stream
                 currentMetadata = metadata
-                // Clear just before the swap: the old source keeps playing (and
-                // its pin) while the resolve runs and must not adapt up in the gap.
+                // Clear just before the swap: the old source keeps playing (and its pin) while the resolve runs and must not adapt up in the gap.
                 clearVideoConstraints()
                 pinnedQuality = preferredQuality
+                adaptiveVideoPool = source.videoFormats
+                adaptiveAudioPool = source.audioFormats
                 applyPreferredQualityConstraint(source)
+                applyAudioBitrateConstraint()
                 attachedContext = context
                 player.setMediaSource(source.mediaSource, startMs)
                 player.setPlaybackSpeed(speed)
+                player.volume = if (mutedOutput) 0f else volumeScale
+                mediaPrepares.incrementAndGet()
                 player.prepare()
                 attachedGeneration = generation
-                // A rebuild while casting retargets the paused local player
-                // only (quality/audio picks are remembered and take effect
-                // when the session ends); the receiver keeps playing until
-                // onCastManifestReload recasts.
+                // A rebuild while casting retargets the paused local player only (picks are remembered for after the session); the receiver keeps playing until onCastManifestReload recasts.
                 player.playWhenReady = castPlayer == null && userWantsPlay
                 rememberAudio(source.audioFormat)
-                adaptiveVideoPool = source.videoFormats
                 val discoveredAudio = audioSupplement?.takeIf { it.first.id == metadata.id }?.second?.formats.orEmpty()
                 val audioChoices = AudioTrackIdentity.choices(stream.formats + discoveredAudio)
+                val resolvedTrackKey = source.audioFormat?.let { AudioTrackIdentity.key(it) } ?: audioTrackKey
                 _snapshot.value = _snapshot.value.copy(
                     qualityLabel = pinnedQuality,
-                    audioTrackKey = source.audioFormat?.let { AudioTrackIdentity.key(it) }
-                        ?: audioTrackKey,
+                    audioQualityBitrate = pinnedAudioBitrate,
+                    audioQualities = availableAudioQualities(stream, resolvedTrackKey, source.audioFormats),
+                    audioTrackKey = resolvedTrackKey,
                     audioTracks = audioChoices,
                     subtitleKey = subtitleKey,
                     prepared = true,
@@ -2157,10 +2506,7 @@ class PlaybackEngine(
         }
     }
 
-    /**
-     * `use_original_title`: swaps the localized title for the oEmbed canonical
-     * one. Off-main fetch; a stale result is dropped when the video changed.
-     */
+    /** `use_original_title` swaps the localized title for the oEmbed canonical one; off-main fetch, stale results dropped when the video changed. */
     private fun maybeFetchOriginalTitle(videoId: String, localizedTitle: String) {
         val fetcher = titleFetcher ?: return
         if (!prefs.isEnabled(PreferenceKeys.USE_ORIGINAL_TITLE)) return
@@ -2172,42 +2518,49 @@ class PlaybackEngine(
                 original != _snapshot.value.title
             ) {
                 _snapshot.value = _snapshot.value.copy(title = original)
-                // Recast in progress: the receiver still plays the previous video,
-                // so this title is not published on its notification.
+                // Recast in progress: the receiver still plays the previous video, so this title is not published on its notification.
                 publishNotification(activePlayer(), title = original)
             }
         }
     }
 
     private fun persistPosition() {
-        // Load fence: with a load in flight the snapshot's videoId is the NEW
-        // video while position/duration still come from the old player —
-        // persisting would write the old position under the new video's key.
-        if (!_snapshot.value.prepared || com.hhst.youtubelite.data.media.MediaSession.privateBrowsing()) return
+        // Load fence: with a load in flight the snapshot's videoId is the new video while position/duration still come from the old player — persisting would write the old position under the new video's key.
+        if (!_snapshot.value.prepared || _snapshot.value.isLive || MediaSession.privateBrowsing()) return
         val videoId = _snapshot.value.videoId ?: return
         val p = if (localDivergedFromReceiver()) player else activePlayer()
         val ended = p.playbackState == Player.STATE_ENDED
-        when (PlaybackProgress.write(p.currentPosition, p.duration, ended)) {
-            PlaybackProgress.Write.CLEAR -> cache.invalidate(progressKey(videoId))
-            PlaybackProgress.Write.SAVE ->
-                if (prefs.isEnabled(PreferenceKeys.REMEMBER_LAST_POSITION)) {
-                    cache.put(
-                        progressKey(videoId),
-                        ResumePoint(p.currentPosition),
-                        PROGRESS_TTL_MS,
-                    )
+        val pos = p.currentPosition
+        val dur = p.duration
+        val kind = loadedContentKind
+        val writeAction = PlaybackProgress.write(pos, dur, ended)
+        if (writeAction == PlaybackProgress.Write.SKIP) return
+        if (writeAction == PlaybackProgress.Write.SAVE && !remembersPosition(kind)) return
+        val key = progressKey(videoId)
+        positionPersistExecutor.execute {
+            runCatching {
+                when (writeAction) {
+                    PlaybackProgress.Write.CLEAR -> cache.invalidate(key)
+                    PlaybackProgress.Write.SAVE -> cache.put(key, ResumePoint(pos), PROGRESS_TTL_MS)
+                    PlaybackProgress.Write.SKIP -> Unit
                 }
-            PlaybackProgress.Write.SKIP -> Unit
+            }
         }
     }
 
-    private fun rememberedSpeed(): Float =
-        if (prefs.isEnabled(PreferenceKeys.REMEMBER_PLAYBACK_SPEED)) {
-            cache.get(KEY_SPEED, String::class.java)?.toFloatOrNull() ?: 1f
+    private fun rememberedSpeed(content: PlaybackContentKind): Float =
+        if (content.speedPreference?.let(prefs::isEnabled) == true) {
+            cache.get(content.speedCacheKey, String::class.java)?.toFloatOrNull()?.takeIf { it.isFinite() && it in .25f..3f } ?: 1f
         } else 1f
 
+    private fun loopModeKey(): String = when {
+        shortsMode -> KEY_SHORTS_LOOP_MODE
+        isMusicSession() -> KEY_MUSIC_LOOP_MODE
+        else -> KEY_LOOP_MODE
+    }
+
     private fun rememberedLoopMode(): LoopMode =
-        cache.get(if (shortsMode) KEY_SHORTS_LOOP_MODE else KEY_LOOP_MODE, String::class.java)
+        cache.get(loopModeKey(), String::class.java)
             ?.toIntOrNull()
             ?.let(LoopMode::fromPersisted)
             ?.takeUnless { shortsMode && it == LoopMode.QUEUE_RANDOM }
@@ -2218,10 +2571,15 @@ class PlaybackEngine(
             cache.get(KEY_QUALITY, String::class.java)
         } else null
 
+    private fun rememberedAudioQuality(): Int? =
+        if (prefs.isEnabled(PreferenceKeys.REMEMBER_AUDIO_QUALITY)) {
+            cache.get(KEY_AUDIO_QUALITY, String::class.java)?.toIntOrNull()?.takeIf { it > 0 }
+        } else null
+
     private fun playbackDemand(videoId: String? = _snapshot.value.videoId) = PlaybackDemand(
         (if (videoId == _snapshot.value.videoId) pinnedQuality else rememberedQuality())
             ?.let(StreamSelection::parseHeight) ?: 0,
-        audioPreference?.takeIf { videoId == _snapshot.value.videoId && it.startsWith("id:") }?.removePrefix("id:"), false,
+        audioPreference?.takeIf { videoId == _snapshot.value.videoId && it.startsWith("id:") }?.removePrefix("id:"), audioOnlyOutput,
         setOf("avc", "vp9", "vp09", "hvc", "hev") +
             if (CodecCapabilities.isDecodable(
                     Format(codec = "av01", height = 1080))) setOf("av01") else emptySet())
@@ -2235,14 +2593,17 @@ class PlaybackEngine(
 
     override fun prefetchDemand(videoId: String): PlaybackDemand = playbackDemand(videoId)
 
+    override fun prefetchAudioBitrate(videoId: String): Int? =
+        if (videoId == _snapshot.value.videoId) pinnedAudioBitrate else rememberedAudioQuality()
+
     private fun rememberedSubtitleKey(): String? {
         if (cache.get(KEY_SUBTITLE_OFF, String::class.java) != null) return null
         return cache.get(KEY_SUBTITLE, String::class.java)
     }
 
     private fun rememberedPosition(videoId: String, durationSec: Long): Long {
-        if (!prefs.isEnabled(PreferenceKeys.REMEMBER_LAST_POSITION) ||
-            com.hhst.youtubelite.data.media.MediaSession.privateBrowsing()) return 0L
+        if (!remembersPosition(contentKind(videoId)) || currentMetadata?.takeIf { it.id == videoId }?.isLive == true ||
+            MediaSession.privateBrowsing()) return 0L
         val point = cache.get(progressKey(videoId), ResumePoint::class.java) ?: return 0L
         val durationMs = durationSec * 1000
         return if (point.positionMs > PlaybackProgress.SAFE_ZONE_MS &&
@@ -2251,27 +2612,74 @@ class PlaybackEngine(
     }
 
     private fun progressKey(videoId: String): String {
-        val identity = com.hhst.youtubelite.data.media.MediaSession.snapshot()
-        val owner = com.hhst.youtubelite.player.QueueOwner.from(identity.signedIn, identity.accountId, identity.onBehalfOfUser)
+        val identity = MediaSession.snapshot()
+        val owner = QueueOwner.from(identity.signedIn, identity.accountId, identity.onBehalfOfUser)
         return PlaybackProgress.cacheKey(videoId, owner.id)
     }
 
-    private fun publish() {
-        // Load fence: while a load is in flight the snapshot already carries
-        // the NEW video id but the player still holds the previous one —
-        // publishing here would label the old timeline/duration with the new
-        // id (and hide the loading spinner). Listeners and the ticker both
-        // route through this single gate.
+    private fun publishProgress() {
         if (!_snapshot.value.prepared) return
         val p = if (localDivergedFromReceiver()) player else activePlayer()
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val buf = p.bufferedPosition.coerceAtLeast(0L)
+        if (_progress.value.positionMs != pos || _progress.value.bufferedPositionMs != buf) {
+            _progress.value = PlaybackProgressPulse(pos, buf)
+        }
+        val s = _snapshot.value
+        val isPlaying = p.isPlaying
+        val isBuffering = p.playbackState == Player.STATE_BUFFERING
+        val durationMs = p.duration.takeIf { it > 0 } ?: s.durationMs
+        val speed = p.playbackParameters.speed
+        val ended = p.playbackState == Player.STATE_ENDED
+        val countdown = sponsorSkip.countdownSec
+        val chip = sponsorSkip.chipActive
+        val chipHighlight = sponsorSkip.chipIsHighlight
+        val epoch = discontinuityEpoch.get()
+        if (s.isPlaying != isPlaying ||
+            s.isBuffering != isBuffering ||
+            s.userWantsPlay != userWantsPlay ||
+            s.durationMs != durationMs ||
+            s.speed != speed ||
+            s.ended != ended ||
+            s.sponsorCountdownSec != countdown ||
+            s.sponsorChip != chip ||
+            s.sponsorChipHighlight != chipHighlight ||
+            s.discontinuityEpoch != epoch
+        ) {
+            _snapshot.value = s.copy(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                userWantsPlay = userWantsPlay,
+                positionMs = pos,
+                durationMs = durationMs,
+                bufferedPositionMs = buf,
+                speed = speed,
+                ended = ended,
+                sponsorCountdownSec = countdown,
+                sponsorChip = chip,
+                sponsorChipHighlight = chipHighlight,
+                discontinuityEpoch = epoch,
+            )
+        }
+    }
+
+    private fun publish() {
+        // Load fence: while a load is in flight the snapshot carries the new video id but the player still holds the previous one — publishing would label the old timeline with the new id (and hide the loading spinner). Listeners and the ticker both route through this gate.
+        if (!_snapshot.value.prepared) return
+        val p = if (localDivergedFromReceiver()) player else activePlayer()
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val buf = p.bufferedPosition.coerceAtLeast(0L)
+        if (_progress.value.positionMs != pos || _progress.value.bufferedPositionMs != buf) {
+            _progress.value = PlaybackProgressPulse(pos, buf)
+        }
         val s = _snapshot.value
         _snapshot.value = s.copy(
             isPlaying = p.isPlaying,
             isBuffering = p.playbackState == Player.STATE_BUFFERING,
             userWantsPlay = userWantsPlay,
-            positionMs = p.currentPosition.coerceAtLeast(0L),
+            positionMs = pos,
             durationMs = p.duration.takeIf { it > 0 } ?: s.durationMs,
-            bufferedPositionMs = p.bufferedPosition.coerceAtLeast(0L),
+            bufferedPositionMs = buf,
             speed = p.playbackParameters.speed,
             ended = p.playbackState == Player.STATE_ENDED,
             sponsorCountdownSec = sponsorSkip.countdownSec,
@@ -2310,7 +2718,9 @@ class PlaybackEngine(
             return
         }
         val id = videoId ?: return
-        notificationController?.onLoaded(player, title, author, VideoId.thumbnailUrl(id))
+        val item = queuePresentation?.takeIf { it.videoId == id }
+        notificationController?.onLoaded(player, item?.title?.ifBlank { title } ?: title, item?.author ?: author,
+            item?.thumbnailUrl ?: VideoId.thumbnailUrl(id))
     }
 
     private fun localDivergedFromReceiver(): Boolean {
@@ -2323,7 +2733,7 @@ class PlaybackEngine(
         Log.w(TAG, "playback failed", t)
         val causes = generateSequence(t) { it.cause }.take(12).toList()
         val verification = causes.filterIsInstance<PlaybackResolutionException>()
-            .any { it.error.kind == com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION }
+            .any { it.error.kind == RequestFailure.VERIFICATION }
         return appContext.getString(when {
             verification -> R.string.player_verification_required
             causes.any { it.message == "LIVE_STREAM_SOURCE_UNAVAILABLE" } -> R.string.player_live_unavailable
@@ -2352,10 +2762,10 @@ class PlaybackEngine(
             "first_frame" to state.firstFrameRendered, "play_when_ready" to userWantsPlay,
             "live" to state.isLive, "quality" to state.qualityLabel, "active_quality" to state.activeQuality,
             "video" to format(state.videoFormat), "audio" to format(state.audioFormat),
-            "video_decoder" to state.diagnostics.videoDecoder, "audio_decoder" to state.diagnostics.audioDecoder,
-            "video_codec" to state.diagnostics.videoCodec, "audio_codec" to state.diagnostics.audioCodec,
-            "video_width" to state.diagnostics.width, "video_height" to state.diagnostics.height,
-            "video_bitrate" to state.diagnostics.videoBitrate, "audio_bitrate" to state.diagnostics.audioBitrate,
+            "video_decoder" to _diagnostics.value.videoDecoder, "audio_decoder" to _diagnostics.value.audioDecoder,
+            "video_codec" to _diagnostics.value.videoCodec, "audio_codec" to _diagnostics.value.audioCodec,
+            "video_width" to _diagnostics.value.width, "video_height" to _diagnostics.value.height,
+            "video_bitrate" to _diagnostics.value.videoBitrate, "audio_bitrate" to _diagnostics.value.audioBitrate,
             "account_state" to (plan?.session?.account?.name ?: resolution?.diagnostics?.accountState),
             "configuration_source" to (plan?.session?.configurationSource ?: resolution?.diagnostics?.configurationSource),
             "network_generation" to (plan?.session?.networkGeneration ?: resolution?.diagnostics?.networkGeneration),
@@ -2391,28 +2801,55 @@ class PlaybackEngine(
 
     companion object {
         private const val TAG = "PlaybackEngine"
-        private const val TICK_MS = 250L
+        private const val AUDIO_QUALITY_TIMEOUT_MS = 5000L
+        internal const val TICK_FAST_MS = 250L
+        internal const val TICK_IDLE_MS = 1_000L
+        internal const val SPONSOR_LOOKAHEAD_MS = 5_000L
+        internal const val TAIL_FAST_WINDOW_MS = 20_000L
+        private const val PERSIST_INTERVAL_MS = 5_000L
         private const val CAST_MAX_HEIGHT = 1080
         private val PROGRESS_TTL_MS = TimeUnit.DAYS.toMillis(3)
-        private const val KEY_SPEED = "player:speed"
         private const val KEY_QUALITY = "player:quality"
+        private const val KEY_AUDIO_QUALITY = "player:audio_quality"
         private const val KEY_LOOP_MODE = "player:loop_mode"
         private const val KEY_SHORTS_LOOP_MODE = "player:shorts_loop_mode"
+        private const val KEY_MUSIC_LOOP_MODE = "player:music_loop_mode"
         private const val KEY_SUBTITLE = "player:subtitle_language"
-        /** How long a still-running account resume read may delay source submission. */
-        private const val REMOTE_RESUME_GRACE_MS = 600L
         private const val KEY_SUBTITLE_OFF = "player:subtitle_off"
+        internal const val DATA_SAVER_AUDIO_BITRATE = 96_000
     }
 }
 
-/** Bound compressed samples too: a 50 s high-bitrate buffer can exhaust a 256 MB heap. */
-internal fun mediaBufferBudgetBytes(maxHeapBytes: Long): Int =
-    (maxHeapBytes / 8).coerceIn(16L * 1024 * 1024, 64L * 1024 * 1024).toInt()
+@UnstableApi
+internal fun computeProgressTickMs(
+    highFrequencyUi: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    segments: List<SponsorBlockManager.Segment>,
+    isLive: Boolean,
+): Long {
+    if (highFrequencyUi) return PlaybackEngine.TICK_FAST_MS
+    if (!isLive && durationMs > 0L && (durationMs - positionMs) in 0L..PlaybackEngine.TAIL_FAST_WINDOW_MS) {
+        return PlaybackEngine.TICK_FAST_MS
+    }
+    if (segments.any { seg ->
+            positionMs in (seg.startMs - PlaybackEngine.SPONSOR_LOOKAHEAD_MS)..(seg.endMs + 1_000L)
+        }
+    ) {
+        return PlaybackEngine.TICK_FAST_MS
+    }
+    return PlaybackEngine.TICK_IDLE_MS
+}
 
-/** Keep the time windows, but let the byte budget stop high-bitrate read-ahead. */
+/** Bound compressed samples to avoid excessive read-ahead waste on skips/seeks. */
+internal fun mediaBufferBudgetBytes(maxHeapBytes: Long): Int =
+    (maxHeapBytes / 8).coerceIn(16L * 1024 * 1024, 48L * 1024 * 1024).toInt()
+
+/** Smoothness-first read-ahead (25-50s), stable startup/rebuffer cushions (1.0s / 2.5s), and 10s keyframe back-buffer. */
 @UnstableApi
 internal fun defaultLoadControl(): DefaultLoadControl = DefaultLoadControl.Builder()
-    .setBufferDurationsMs(50_000, 60_000, 500, 4_000)
+    .setBufferDurationsMs(25_000, 50_000, 1_000, 2_500)
+    .setBackBuffer(10_000, true)
     .setTargetBufferBytes(mediaBufferBudgetBytes(Runtime.getRuntime().maxMemory()))
-    .setPrioritizeTimeOverSizeThresholds(false)
+    .setPrioritizeTimeOverSizeThresholds(true)
     .build()

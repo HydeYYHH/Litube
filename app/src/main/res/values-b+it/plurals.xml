@@ -5,4 +5,12 @@
         <item quantity="many">e altri %1$d collegamenti</item>
         <item quantity="other">e altri %1$d collegamenti</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s visualizzazione</item>
+        <item quantity="other">%1$s visualizzazioni</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s video</item>
+        <item quantity="other">%1$s video</item>
+    </plurals>
 </resources>

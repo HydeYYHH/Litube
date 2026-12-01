@@ -1,9 +1,9 @@
 package com.hhst.youtubelite.channel
 
-import android.content.Intent
 import android.net.TrafficStats
 import android.os.Process
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -14,15 +14,18 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.App
 import com.hhst.youtubelite.channel.data.ChannelScenario
+import com.hhst.youtubelite.channel.domain.ChannelAction
 import com.hhst.youtubelite.channel.domain.ChannelNavigationRequest
+import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.search.SearchResultsActivity
 import com.hhst.youtubelite.search.data.FixtureSearchRepository
+import com.hhst.youtubelite.search.domain.SearchAction
 import com.hhst.youtubelite.search.domain.SearchNavigationRequest
+import com.hhst.youtubelite.search.domain.SearchResultType
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import com.hhst.youtubelite.core.DeviceEvidence
 
 class ChannelScreenAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -133,7 +136,7 @@ class ChannelScreenAndroidTest {
         compose.onNodeWithTag("channel-thumb-bunny").performClick()
         host.onActivity { assertEquals(ChannelNavigationRequest.Watch("bunny"), it.lastNavigationRequest) }
         awaitNode("watch-screen")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitNode("channel-home-list")
     }
 
@@ -148,7 +151,7 @@ class ChannelScreenAndroidTest {
         results.onActivity { assertEquals(SearchNavigationRequest.Channel(first.channelId), it.lastNavigationRequest) }
         awaitNode("channel-page")
         awaitNode("channel-home-list")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitNode("search-results-list")
         compose.onNodeWithTag("search-query").assertTextEquals("open movie")
         results.onActivity { assertFalse(it.isFinishing) }
@@ -169,8 +172,8 @@ class ChannelScreenAndroidTest {
         compose.onNodeWithTag("channel-search-video-dream").assertDoesNotExist()
         host.onActivity {
             assertEquals("studio", it.channelViewModel.uiState.value.channelId)
-            it.channelViewModel.onAction(com.hhst.youtubelite.channel.domain.ChannelAction.QueryChanged("draft"))
-            it.channelViewModel.onAction(com.hhst.youtubelite.channel.domain.ChannelAction.OpenFullDescription)
+            it.channelViewModel.onAction(ChannelAction.QueryChanged("draft"))
+            it.channelViewModel.onAction(ChannelAction.OpenFullDescription)
         }
         awaitNode("channel-about-panel")
         host.recreate()
@@ -186,7 +189,7 @@ class ChannelScreenAndroidTest {
         compose.onNodeWithTag("channel-search-list").performScrollToNode(hasTestTag("channel-search-thumb-bunny"))
         compose.onNodeWithTag("channel-search-thumb-bunny").performClick()
         awaitNode("watch-screen")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitNode("channel-search-list")
         host.onActivity { assertEquals("bunny", it.channelViewModel.uiState.value.submittedQuery) }
         DeviceEvidence.captureScene("discovery-channel-search-host")
@@ -196,7 +199,7 @@ class ChannelScreenAndroidTest {
         val host = ActivityScenario.launch<SearchResultsActivity>(SearchResultsActivity.intent(ApplicationProvider.getApplicationContext(), "blender"))
         search = host
         awaitNode("search-results-list")
-        host.onActivity { it.searchViewModel.onAction(com.hhst.youtubelite.search.domain.SearchAction.SelectResultType(com.hhst.youtubelite.search.domain.SearchResultType.Channels)) }
+        host.onActivity { it.searchViewModel.onAction(SearchAction.SelectResultType(SearchResultType.Channels)) }
         awaitNode("search-channels-list")
         compose.onNodeWithTag("search-channel-name-studio", true).performClick()
         awaitNode("channel-header")
@@ -204,15 +207,15 @@ class ChannelScreenAndroidTest {
         compose.onNodeWithTag("channel-description").performClick()
         awaitNode("channel-about-panel")
         DeviceEvidence.captureScene("discovery-about-host")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitNode("channel-header")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitNode("search-channels-list")
         host.recreate()
         awaitNode("search-channels-list")
         host.onActivity {
             assertEquals("blender", it.searchViewModel.uiState.value.query)
-            assertEquals(com.hhst.youtubelite.search.domain.SearchResultType.Channels, it.searchViewModel.uiState.value.filters.type)
+            assertEquals(SearchResultType.Channels, it.searchViewModel.uiState.value.filters.type)
         }
     }
 

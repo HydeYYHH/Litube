@@ -4,13 +4,9 @@ package com.hhst.youtubelite.cast.protocol
 
 import org.json.JSONObject
 
-/**
- * Parsed snapshot of one Cast MEDIA_STATUS entry. The wire format uses **seconds as doubles**;
- * this class converts to **milliseconds at the parse boundary** and nothing above it ever sees
- * seconds.
- */
+/** Parsed Cast MEDIA_STATUS entry; wire uses seconds-as-doubles, converted to ms at the parse boundary only. */
 class MediaStatus private constructor(
-    /** `mediaSessionId` - required on every transport command; -1 until the receiver assigns one. */
+    /** `mediaSessionId` required on every transport command; -1 until the receiver assigns one. */
     val mediaSessionId: Int,
     /** "PLAYING", "PAUSED", "BUFFERING" or "IDLE"; null when the entry carried no state. */
     val playerState: String?,
@@ -30,11 +26,7 @@ class MediaStatus private constructor(
 
     companion object {
 
-        /**
-         * Parse one entry of a MEDIA_STATUS payload (`{"type":"MEDIA_STATUS","status":[{...}]}`).
-         * Null when the entry is not a JSON object - the status array is legitimately empty, e.g.
-         * after the media session ended or on a rejected LOAD.
-         */
+        /** One MEDIA_STATUS entry; null when not a JSON object (status array legitimately empty: session ended, rejected LOAD). */
         fun parse(status: JSONObject?): MediaStatus? {
             if (status == null) {
                 return null

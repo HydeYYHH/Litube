@@ -1,14 +1,18 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.android
 
 import android.os.Bundle
+import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.downloader.core.AssetKind
 import com.hhst.youtubelite.downloader.core.MuxResult
 import com.hhst.youtubelite.downloader.data.DownloadRepository
@@ -50,11 +54,11 @@ class DownloadMemoryAndroidTest {
         val monitor = Executors.newSingleThreadScheduledExecutor()
         monitor.scheduleAtFixedRate({ peak.accumulateAndGet(runtime.totalMemory() - runtime.freeMemory(), ::maxOf) }, 0, 20, TimeUnit.MILLISECONDS)
         val record = linkedMapOf<String, Any>("inputBytes" to originalLengths, "heapLimitBytes" to runtime.maxMemory())
-        val started = android.os.SystemClock.elapsedRealtime()
+        val started = SystemClock.elapsedRealtime()
         try {
             val result = DownloadFinalizerImpl().muxAndVerify(inputs, output, false)
             assertTrue("mux $result", result is MuxResult.Ok)
-            record["muxMs"] = android.os.SystemClock.elapsedRealtime() - started
+            record["muxMs"] = SystemClock.elapsedRealtime() - started
             record["outputBytes"] = output.length()
             record["durationUs"] = (result as MuxResult.Ok).durationUs
             val ready = CountDownLatch(1)
@@ -78,8 +82,8 @@ class DownloadMemoryAndroidTest {
                 assertNull(error.get())
                 assertTrue(frames.get() > 0)
                 instrumentation.runOnMainSync { player.seekTo(90_000) }
-                val deadline = android.os.SystemClock.elapsedRealtime() + 20_000
-                while (frames.get() < 2 && error.get() == null && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
+                val deadline = SystemClock.elapsedRealtime() + 20_000
+                while (frames.get() < 2 && error.get() == null && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
                 assertNull(error.get())
                 assertTrue("Seek frame timed out", frames.get() >= 2)
                 record["decodedAndSeeked"] = true
@@ -88,8 +92,8 @@ class DownloadMemoryAndroidTest {
         } finally {
             monitor.shutdownNow()
             record["peakHeapBytes"] = peak.get()
-            File(app.filesDir, "download-memory-acceptance.json").writeText(com.hhst.youtubelite.core.TestJson.any(record))
-            instrumentation.sendStatus(2, Bundle().apply { putString("downloadMemory", com.hhst.youtubelite.core.TestJson.any(record)) })
+            File(app.filesDir, "download-memory-acceptance.json").writeText(TestJson.any(record))
+            instrumentation.sendStatus(2, Bundle().apply { putString("downloadMemory", TestJson.any(record)) })
             output.delete()
         }
     }

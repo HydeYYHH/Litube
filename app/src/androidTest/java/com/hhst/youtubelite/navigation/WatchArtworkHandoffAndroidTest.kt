@@ -47,7 +47,8 @@ class WatchArtworkHandoffAndroidTest {
             WatchTransition.prepare(card, "cleanPoster", intent)
             assertEquals(bounds, WatchTransition.origin(intent))
             assertSame(clean, YoutubeThumbnail.cachedForDisplay(url))
-            assertEquals(Color.RED, WatchTransition.backdrop!!.getPixel(16, 16))
+            assertTrue(WatchTransition.hasPreparedBackdrop(intent))
+            assertNull("Translucent window transition avoids synchronous software backdrop capture", WatchTransition.backdrop)
         }
     }
 
@@ -68,16 +69,15 @@ class WatchArtworkHandoffAndroidTest {
             val prepared = Intent()
             WatchTransition.prepare(browse, "no-thumbnail", prepared)
             assertNull("A text/link entrance must not invent thumbnail geometry", WatchTransition.origin(prepared))
-            val source = requireNotNull(WatchTransition.backdrop(prepared))
-            assertEquals(Color.BLUE, source.getPixel(50, 50))
-            assertSame(source, WatchTransition.backdrop(Intent(prepared)))
-            assertNull("Direct notification/external launches cannot reuse an older page", WatchTransition.backdrop(Intent()))
+            assertTrue(WatchTransition.hasPreparedBackdrop(prepared))
+            assertTrue(WatchTransition.hasPreparedBackdrop(Intent(prepared)))
+            assertFalse("Direct notification/external launches cannot reuse an older page", WatchTransition.hasPreparedBackdrop(Intent()))
 
             browse.setBackgroundColor(Color.GREEN)
             val next = Intent()
             WatchTransition.prepare(browse, "next-entrance", next)
-            assertNull("An older intent cannot pick up the newest entrance's page", WatchTransition.backdrop(prepared))
-            assertEquals(Color.GREEN, requireNotNull(WatchTransition.backdrop(next)).getPixel(50, 50))
+            assertFalse("An older intent cannot pick up the newest entrance's page", WatchTransition.hasPreparedBackdrop(prepared))
+            assertTrue(WatchTransition.hasPreparedBackdrop(next))
         }
     }
 }

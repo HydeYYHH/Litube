@@ -1,37 +1,41 @@
 package com.hhst.youtubelite.player
 
-import com.hhst.youtubelite.diagnostics.AppLog
-import android.app.PictureInPictureParams
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.drawable.Icon
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
-import android.os.PowerManager
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Rational
-import android.widget.Toast
 import androidx.annotation.RequiresApi
-import com.hhst.youtubelite.core.PipSupport
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.PipAutoEnter
+import com.hhst.youtubelite.core.PipSupport
+import com.hhst.youtubelite.data.media.ContentSource
+import com.hhst.youtubelite.data.media.PlaybackSample
+import com.hhst.youtubelite.data.media.PlaybackWatchReporting
+import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.player.service.NotificationPermission
+
 import com.hhst.youtubelite.player.surface.PlayerUi
+import com.hhst.youtubelite.ui.NativeActivity
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
+import org.koin.java.KoinJavaComponent
 
-import com.hhst.youtubelite.R
-
-abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
+abstract class PlaybackActivity : NativeActivity() {
     private val prefs: ExtensionManager by inject()
     protected val playerViewModel: PlayerViewModel by inject()
 
@@ -47,10 +51,7 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
     @Volatile
     private var playerHeight = 0
 
-    /**
-     * Instrumentation hook: holds PiP eligibility without a live stream so API 31+
-     * [PictureInPictureParams.setAutoEnterEnabled] can be asserted against real overlays.
-     */
+    /** Instrumentation hook: holds PiP eligibility without a live stream so API 31+ setAutoEnterEnabled can be asserted against real overlays. */
     fun setPlayerPipEligible(eligible: Boolean) {
         pipEligibilityLocked = eligible
         playerActive = eligible
@@ -76,8 +77,7 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
                     if (!prefs.isEnabled(PreferenceKeys.ENABLE_BACKGROUND_PLAY)) return
                     playerViewModel.playAudioOnlyInBackground()
                     syncPipParams()
-                    // The process-scoped player and media service outlive this
-                    // activity. Finishing removes the pinned window immediately.
+                    // The process-scoped player and media service outlive this activity; finishing removes the pinned window immediately.
                     finish()
                 }
                 ACTION_PIP_TOGGLE -> playerViewModel.onPlayPause()
@@ -92,8 +92,7 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
         super.startActivity(intent)
     }
 
-    // Overriding a deprecated member is intentional: this is the only hook
-    // that covers every launch path for the PiP suppression window.
+    // Overriding a deprecated member is intentional: it is the only hook covering every launch path for the PiP suppression window.
     @Suppress("DEPRECATION", "OverridingDeprecatedMember")
     @Deprecated(
         "Deprecated in Java",
@@ -105,16 +104,22 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val createAt = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
-        PlaybackSession.register(playerViewModel)
-        // Session-owned progress reporting: the loop samples this playback as long
-        // as the process keeps it, not just while an activity is started.
+        AppLog.detail(AppLog.Category.PLAYER, "startup.playback_base",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - createAt))
+        val modelAt = SystemClock.elapsedRealtime()
+        val model = playerViewModel
+        AppLog.detail(AppLog.Category.PLAYER, "startup.player_view_model",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - modelAt))
+        PlaybackSession.register(model)
+        // Session-owned progress reporting: the loop samples this playback as long as the process keeps it, not just while an activity is started.
         val reportingPlayer = playerViewModel
-        org.koin.java.KoinJavaComponent.getKoin()
-            .get<com.hhst.youtubelite.data.media.PlaybackWatchReporting>().attach {
+        KoinJavaComponent.getKoin()
+            .get<PlaybackWatchReporting>().attach {
                 val state = reportingPlayer.uiState.value
-                com.hhst.youtubelite.data.media.PlaybackSample(state.videoId, reportingPlayer.positionState.value,
-                    state.durationMs, state.isPlaying, state.discontinuityEpoch)
+                PlaybackSample(state.videoId, reportingPlayer.positionState.value,
+                    state.durationMs, state.isPlaying, state.discontinuityEpoch, ended = state.ended)
             }
         PipAutoEnter.register(this)
         ContextCompat.registerReceiver(this, pipActionsReceiver,
@@ -125,18 +130,15 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
                 addAction(ACTION_PIP_NEXT)
             }, ContextCompat.RECEIVER_NOT_EXPORTED)
         if (prefs.isEnabled(PreferenceKeys.ENABLE_BACKGROUND_PLAY) &&
-            !com.hhst.youtubelite.data.media.ContentSource.fixtures) {
+            !ContentSource.fixtures) {
             // Offline fixture hosts never play, so they never post the notification.
             NotificationPermission.requestIfNeeded(this)
         }
-        // syncPipParams otherwise only runs on the next player-state change:
-        // toggling ENABLE_PIP mid-playback would still auto-enter on Home
-        // until then. resetToDefault broadcasts "*" (reset all keys).
+        // syncPipParams otherwise only runs on the next player-state change: toggling ENABLE_PIP mid-playback would still auto-enter on Home until then.
         val pipPrefListener: (String) -> Unit = { key ->
             if (key == PreferenceKeys.ENABLE_PIP || key == PreferenceKeys.ENABLE_BACKGROUND_PLAY || key == "*") {
                 runOnUiThread {
-                    // Manual-PiP button state (PlayerUiState.pipAvailable) is
-                    // otherwise stale until the next video starts.
+                    // Manual-PiP button state would otherwise be stale until the next video starts.
                     playerViewModel.refreshPipAvailability()
                     syncPipParams()
                 }
@@ -146,16 +148,17 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
         pipPrefListenerRef = pipPrefListener
         lifecycleScope.launch { playerViewModel.uiState.collect { state ->
             if (!pipEligibilityLocked) {
-                playerActive = state.visible && !state.mini
-                // Buffering with a live play intent still owns a PiP entry: a
-                // video still resolving its stream must not lose auto-PiP
-                // because isPlaying has not flipped yet.
+                playerActive = state.visible && !state.mini &&
+                    (!state.isMusicPlayer || state.musicVideoView)
+                // Buffering with a live play intent still owns a PiP entry: a video still resolving its stream must not lose auto-PiP because isPlaying has not flipped yet.
                 playerPlaying = state.isPlaying || state.loading
                 playerWidth = state.videoWidth
                 playerHeight = state.videoHeight
             }
             syncPipParams()
         } }
+        AppLog.detail(AppLog.Category.PLAYER, "startup.playback_activity",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - createAt))
     }
 
     override fun onResume() {
@@ -188,8 +191,7 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
         }
     }
 
-    /** PiP enters/exits without a recreate (configChanges); push it to Compose. */
-    // The two-arg hook is the framework dispatch path; the one-arg form lacks the config.
+    /** PiP enters/exits without a recreate (configChanges); push it to Compose. The two-arg hook is the framework dispatch path; the one-arg form lacks the config. */
     @Suppress("DEPRECATION", "OverridingDeprecatedMember")
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
@@ -233,13 +235,13 @@ abstract class PlaybackActivity : com.hhst.youtubelite.ui.NativeActivity() {
         val playPauseAction = PlayerUi.playPauseAction(state)
         return buildList {
             if (prefs.isEnabled(PreferenceKeys.ENABLE_BACKGROUND_PLAY)) {
-                add(action(ACTION_PIP_AUDIO, R.drawable.ic_headphones, R.string.player_audio_only))
+                add(action(ACTION_PIP_AUDIO, R.drawable.ic_player_headphones, R.string.player_audio_only))
             } else {
-                add(action(ACTION_PIP_PREVIOUS, R.drawable.ic_pip_previous, R.string.action_previous)
+                add(action(ACTION_PIP_PREVIOUS, R.drawable.ic_player_previous, R.string.action_previous)
                     .apply { isEnabled = state.hasPrevious })
             }
             add(action(ACTION_PIP_TOGGLE, playPauseAction.playerIcon, playPauseAction.label))
-            add(action(ACTION_PIP_NEXT, R.drawable.ic_pip_next, R.string.action_next)
+            add(action(ACTION_PIP_NEXT, R.drawable.ic_player_next, R.string.action_next)
                 .apply { isEnabled = state.hasNext })
         }
     }

@@ -4,4 +4,12 @@
         <item quantity="one">اور %1$d مزید لنک</item>
         <item quantity="other">اور %1$d مزید لنکس</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s بار دیکھا گیا</item>
+        <item quantity="other">%1$s بار دیکھا گیا</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s ویڈیو</item>
+        <item quantity="other">%1$s ویڈیوز</item>
+    </plurals>
 </resources>

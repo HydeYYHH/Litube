@@ -4,23 +4,24 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.player.engine.OfflineWatchFixture
 import com.hhst.youtubelite.watch.domain.WatchContent
 import com.hhst.youtubelite.watch.domain.WatchOverlay
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Before
-import org.junit.After
 
 class TransientUiAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    @Before fun enterPhoneWindow() = com.hhst.youtubelite.core.PhoneWindow.enter()
+    @Before fun enterPhoneWindow() = PhoneWindow.enter()
 
     @After fun exitPhoneWindow() {
-        com.hhst.youtubelite.core.PhoneWindow.exit()
+        PhoneWindow.exit()
     }
 
     @Test fun modalInteractionPreservesPlayback() {

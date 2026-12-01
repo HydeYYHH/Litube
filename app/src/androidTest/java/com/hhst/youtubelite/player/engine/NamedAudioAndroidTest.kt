@@ -1,20 +1,21 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
 
-import android.content.Intent
-import android.net.Uri
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
-import com.hhst.youtubelite.watch.WatchActivity
 import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.core.JsonCache
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extractor.*
 import com.hhst.youtubelite.player.PlayerViewModel
@@ -22,6 +23,7 @@ import com.hhst.youtubelite.player.datasource.AudioTrackIdentity
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
+import com.hhst.youtubelite.watch.WatchActivity
 import fi.iki.elonen.NanoHTTPD
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,7 +46,7 @@ class NamedAudioAndroidTest {
         val app = instrumentation.targetContext
         val engine = GlobalContext.get().get<PlaybackApi>() as PlaybackEngine
         val scenario = ActivityScenario.launch<WatchActivity>(
-            com.hhst.youtubelite.watch.WatchActivity.intent(app, id))
+            WatchActivity.intent(app, id))
         val player = engine.javaClass.getDeclaredField("player").apply { isAccessible = true }.get(engine) as ExoPlayer
         try {
             instrumentation.runOnMainSync {
@@ -69,7 +71,7 @@ class NamedAudioAndroidTest {
                 val stream = engine.javaClass.getDeclaredField("currentStream").apply { isAccessible = true }.get(engine) as? Stream
                 val supplement = engine.javaClass.getDeclaredField("audioSupplement").apply { isAccessible = true }.get(engine) as? Pair<*, *>
                 audioFormats = stream?.formats.orEmpty() + (supplement?.second as? Stream)?.formats.orEmpty()
-                val manifest = player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest
+                val manifest = player.currentManifest as? HlsManifest
                 sourceEvidence = mapOf(
                     "hlsClient" to stream?.hlsRequestPlan?.client?.name,
                     "formats" to stream?.formats?.map { mapOf("itag" to it.itag, "audioOnly" to it.audioOnly,
@@ -86,7 +88,7 @@ class NamedAudioAndroidTest {
                     },
                 )
             }
-            DeviceEvidence.writeJson("named-audio-source.json", com.hhst.youtubelite.core.TestJson.any(mapOf(
+            DeviceEvidence.writeJson("named-audio-source.json", TestJson.any(mapOf(
                 "videoId" to id, "ready" to ready, "tracks" to engine.snapshot.value.audioTracks,
                 "selected" to engine.snapshot.value.audioTrackKey, "error" to engine.snapshot.value.error,
                 "source" to sourceEvidence)))
@@ -133,7 +135,7 @@ class NamedAudioAndroidTest {
                 if (!returned) Thread.sleep(100)
             }
             assertTrue("Returning to original audio failed", returned)
-            DeviceEvidence.writeJson("issue-337-live-switch.json", com.hhst.youtubelite.core.TestJson.any(mapOf("videoId" to id,
+            DeviceEvidence.writeJson("issue-337-live-switch.json", TestJson.any(mapOf("videoId" to id,
                 "tracks" to engine.snapshot.value.audioTracks.size, "original" to original, "dub" to dub.key,
                 "switched" to switched, "returned" to returned)))
         } finally {

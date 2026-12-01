@@ -1,11 +1,13 @@
 package com.hhst.youtubelite.player.datasource
 
-import okhttp3.Call
-import okhttp3.Response
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Call
+import okhttp3.Response
 
 /** Bounds DNS/connect/TLS/headers without a duration limit on the media body. */
 internal object MediaOpenTimeout {
@@ -21,10 +23,12 @@ internal object MediaOpenTimeout {
         }, timeoutMs, TimeUnit.MILLISECONDS)
         val slow = onSlowOpen?.let { notify -> timer.schedule({
             if (!call.isCanceled() && state.get() == 0) runCatching(notify)
-        }, 400, TimeUnit.MILLISECONDS) }
+        }, 1_500, TimeUnit.MILLISECONDS) }
         try {
-            val response = try { call.execute() } catch (failure: java.io.IOException) {
-                if (state.get() == 2) throw SocketTimeoutException("MEDIA_OPEN_TIMEOUT").apply { initCause(failure) }
+            val response = try { call.execute() } catch (failure: IOException) {
+                // OkHttp's initial-read timeout may fire on the same deadline as this alarm; classify both races as the same exhausted open budget.
+                if (state.get() == 2 || failure is InterruptedIOException && failure.message == "timeout")
+                    throw SocketTimeoutException("MEDIA_OPEN_TIMEOUT").apply { initCause(failure) }
                 throw failure
             }
             if (!state.compareAndSet(0, 1)) {

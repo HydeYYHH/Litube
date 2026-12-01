@@ -4,4 +4,12 @@
         <item quantity="one">und %1$d weiterer Link</item>
         <item quantity="other">und %1$d weitere Links</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s Aufruf</item>
+        <item quantity="other">%1$s Aufrufe</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s Video</item>
+        <item quantity="other">%1$s Videos</item>
+    </plurals>
 </resources>

@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.diagnostics
 
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -10,7 +11,7 @@ internal class DiagnosticTasks {
 
     fun <T> call(timeoutMs: Long, task: () -> T): T? {
         if (timeoutMs <= 0 || Thread.currentThread().isInterrupted) return null
-        val future = try { executor.submit<T> { task() } } catch (_: java.util.concurrent.RejectedExecutionException) { return null }
+        val future = try { executor.submit<T> { task() } } catch (_: RejectedExecutionException) { return null }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {

@@ -14,22 +14,20 @@ import java.util.ArrayDeque
 import java.util.HashSet
 
 /**
- * mDNS discovery of Google Cast receivers via [NsdManager]; Play Services is not used so the
- * stack stays self-contained. [NsdManager.resolveService] allows only one in-flight resolve per
- * listener on many Android versions, so found services resolve strictly one at a time.
- * Devices are deduped by host IP to avoid duplicate picker rows after stop/start or TXT updates.
+ * mDNS discovery via [NsdManager] (no Play Services). resolveService allows only one in-flight
+ * resolve per listener on many Android versions, so resolves run strictly one at a time;
+ * devices are deduped by host IP to avoid duplicate picker rows.
  */
 class CastV2Discovery(context: Context) {
 
     fun interface Listener {
-        /** Found and resolved on the main thread; `port` is the CASTV2 TLS port. */
         fun onDeviceFound(name: String, host: String, port: Int)
     }
 
     private val context: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Pending resolves + in-flight flag; guarded by [lock] (NsdManager callbacks are on a binder thread). */
+    /** resolveQueue/resolveInFlight guarded by [lock]: NsdManager callbacks arrive on a binder thread. */
     private val lock = Any()
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var resolveInFlight = false
@@ -43,7 +41,6 @@ class CastV2Discovery(context: Context) {
     @Volatile
     private var listener: Listener? = null
 
-    /** Begin discovery until [stop]; safe to call once per round. */
     fun start(listener: Listener) {
         if (discoveryListener != null) stop()
         val startedGeneration = ++generation
@@ -109,7 +106,6 @@ class CastV2Discovery(context: Context) {
         }
     }
 
-    /** Idempotent; silences any late callbacks. */
     fun stop() {
         ++generation
         listener = null
@@ -120,7 +116,6 @@ class CastV2Discovery(context: Context) {
             try {
                 manager.stopServiceDiscovery(discovered)
             } catch (e: Exception) {
-                // already stopped / never started
             }
         }
         synchronized(lock) {
@@ -193,8 +188,7 @@ class CastV2Discovery(context: Context) {
         }
         val port = if (serviceInfo.port > 0) serviceInfo.port else DEFAULT_CAST_PORT
         val name = friendlyName(serviceInfo)
-        // Audio-only receivers advertise Cast and accept LOAD but cannot render video DASH;
-        // dropping in discovery keeps the Listener contract untouched.
+        // Audio-only receivers advertise Cast and accept LOAD but cannot render video DASH; dropping in discovery keeps the Listener contract untouched.
         if (!hasVideoOut(attribute(serviceInfo, TXT_CAPABILITIES))) {
             AppLog.detail(AppLog.Category.CAST, "device_filtered", mapOf("reason" to "audio_only"))
             return
@@ -212,19 +206,15 @@ class CastV2Discovery(context: Context) {
     companion object {
         private const val SERVICE_TYPE = "_googlecast._tcp"
 
-        /** TXT record key for the user-visible friendly name. */
         private const val TXT_FRIENDLY_NAME = "fn"
 
         /** TXT record key for the decimal capabilities bitmask; bit 0 = VIDEO_OUT. */
         private const val TXT_CAPABILITIES = "ca"
 
-        /** `ca` bit 0: can render video; audio-only receivers lack it. */
         private const val CAPABILITY_VIDEO_OUT = 1L
 
-        /** CASTV2 default; used only if a resolve somehow reports no port. */
         private const val DEFAULT_CAST_PORT = 8009
 
-        /** TXT "fn" is the user-visible name; the service name is a device-id fallback. */
         private fun friendlyName(serviceInfo: NsdServiceInfo): String {
             val friendly = attribute(serviceInfo, TXT_FRIENDLY_NAME)
             if (friendly != null && friendly.isNotEmpty()) {
@@ -240,8 +230,7 @@ class CastV2Discovery(context: Context) {
                 null
             }
 
-        /** Fails open: a missing or unparseable `ca` counts as video-capable — hiding a real TV
-         * whose TXT record could not be read is worse than listing a soundbar. */
+        /** Fails open: missing/unparseable `ca` counts as video-capable — hiding a real TV beats listing a soundbar. */
         internal fun hasVideoOut(caValue: ByteArray?): Boolean {
             if (caValue == null || caValue.isEmpty()) {
                 return true

@@ -13,6 +13,7 @@ import com.hhst.youtubelite.comments.domain.CommentsRepository
 import com.hhst.youtubelite.comments.domain.RepliesPage
 import com.hhst.youtubelite.comments.presentation.CommentsViewModel
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,8 +33,9 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CommentsRequestCountTest {
+    private val models = mutableListOf<CommentsViewModel>()
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
-    @After fun cleanup() { Dispatchers.resetMain() }
+    @After fun cleanup() { models.forEach(CommentsViewModel::dispose); Dispatchers.resetMain() }
 
     private class CountingRepository(
         private val commentsHandler: suspend (String?, CommentSort) -> CommentsPage,
@@ -58,6 +60,120 @@ class CommentsRequestCountTest {
 
     private fun reply(id: String) = CommentReply(id, CommentAuthor("Replier $id", "@$id", "art"), "1 hour ago", "Reply $id", "1")
 
+    @Test fun authorizationRefreshReopensOnlyExpandedRepliesAndReplacesTheirOldCursor() = runTest {
+        var refresh = false
+        val gate = CompletableDeferred<Unit>()
+        val repository = CountingRepository(
+            commentsHandler = { _, _ -> CommentsPage("1", listOf(thread("c1", replyKey = "reply-root", replyCount = 3)), null) },
+            repliesHandler = { _, cursor ->
+                if (!refresh) RepliesPage(listOf(reply("r1")), "old-next")
+                else if (cursor == null) { gate.await(); RepliesPage(listOf(reply("r1")), "fresh-next") }
+                else { assertEquals("fresh-next", cursor); RepliesPage(listOf(reply("r2")), null) }
+            },
+        )
+        val vm = CommentsViewModel(repository, SavedStateHandle(), "video").also(models::add)
+        advanceUntilIdle()
+        vm.onAction(CommentAction.ToggleReplies("c1"))
+        advanceUntilIdle()
+        refresh = true
+        vm.refreshAuthorization()
+        runCurrent()
+        val restoring = (vm.uiState.value.content as CommentsContent.Ready).threads.single()
+        assertTrue(restoring.replies.isEmpty())
+        assertNull(restoring.repliesNextCursor)
+        assertTrue(restoring.repliesLoading)
+        repeat(4) { vm.onAction(CommentAction.ToggleReplies("c1")) }
+        runCurrent()
+        assertEquals(listOf("c1" to null, "c1" to null), repository.repliesCalls)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        vm.onAction(CommentAction.LoadMoreReplies("c1"))
+        advanceUntilIdle()
+        assertEquals(listOf("c1" to null, "c1" to null, "c1" to "fresh-next"), repository.repliesCalls)
+        val restored = (vm.uiState.value.content as CommentsContent.Ready).threads.single()
+        assertEquals(listOf("r1", "r2"), restored.replies.map { it.id })
+        assertFalse(restored.repliesLoading)
+        vm.dispose()
+    }
+
+    @Test fun authorizationRefreshDefersCollapsedRepliesUntilTheyAreOpened() = runTest {
+        val repository = CountingRepository(
+            commentsHandler = { _, _ -> CommentsPage("1", listOf(thread("c1", replyKey = "reply-root", replyCount = 3)), null) },
+            repliesHandler = { _, _ -> RepliesPage(listOf(reply("r1")), "next") },
+        )
+        val vm = CommentsViewModel(repository, SavedStateHandle(), "video").also(models::add)
+        advanceUntilIdle()
+        vm.onAction(CommentAction.ToggleReplies("c1"))
+        advanceUntilIdle()
+        vm.onAction(CommentAction.ToggleReplies("c1"))
+        vm.refreshAuthorization()
+        advanceUntilIdle()
+        assertEquals(1, repository.repliesCalls.size)
+        assertTrue((vm.uiState.value.content as CommentsContent.Ready).threads.single().replies.isEmpty())
+        assertNull((vm.uiState.value.content as CommentsContent.Ready).threads.single().repliesNextCursor)
+        vm.onAction(CommentAction.ToggleReplies("c1"))
+        advanceUntilIdle()
+        assertEquals(listOf("c1" to null, "c1" to null), repository.repliesCalls)
+        vm.dispose()
+    }
+
+    @Test fun aCancelledReplyReadClearsItsLoadingStateAndCanResumeOnReopen() = runTest {
+        var cancel = true
+        val repository = CountingRepository(
+            commentsHandler = { _, _ -> CommentsPage("1", listOf(thread("c1", replyKey = "reply-root", replyCount = 3)), null) },
+            repliesHandler = { _, _ ->
+                if (cancel) throw CancellationException("Discussion changed")
+                RepliesPage(listOf(reply("r1")), null)
+            },
+        )
+        val vm = CommentsViewModel(repository, SavedStateHandle(), "video").also(models::add)
+        advanceUntilIdle()
+        vm.onAction(CommentAction.ToggleReplies("c1"))
+        advanceUntilIdle()
+        assertFalse((vm.uiState.value.content as CommentsContent.Ready).threads.single().repliesLoading)
+        cancel = false
+        vm.ensureLoaded()
+        advanceUntilIdle()
+        assertEquals(listOf("c1" to null, "c1" to null), repository.repliesCalls)
+        assertEquals("r1", (vm.uiState.value.content as CommentsContent.Ready).threads.single().replies.single().id)
+        vm.dispose()
+    }
+
+    @Test fun aFailedAuthorizationRefreshCannotSubmitItsPreviousRootOrReplyCursor() = runTest {
+        var refresh = false
+        var failSecond = false
+        val repository = CountingRepository(
+            commentsHandler = { cursor, _ ->
+                if (cursor == "fresh-root" && failSecond) throw IOException("Second page unavailable")
+                val id = if (cursor == null) "c1" else "c2"
+                CommentsPage("2", listOf(thread(id, replyKey = "reply-root", replyCount = 3)),
+                    if (cursor == null) if (refresh) "fresh-root" else "old-root" else null)
+            },
+            repliesHandler = { _, _ -> RepliesPage(listOf(reply("r1")), if (refresh) "fresh-reply" else "old-reply") },
+        )
+        val vm = CommentsViewModel(repository, SavedStateHandle(), "video").also(models::add)
+        advanceUntilIdle()
+        vm.onAction(CommentAction.LoadMore)
+        advanceUntilIdle()
+        vm.onAction(CommentAction.ToggleReplies("c1"))
+        advanceUntilIdle()
+        refresh = true
+        failSecond = true
+        vm.refreshAuthorization()
+        advanceUntilIdle()
+        val failed = vm.uiState.value.content as CommentsContent.Ready
+        assertNull(failed.nextCursor)
+        assertNull(failed.threads.first().repliesNextCursor)
+        assertFalse(failed.threads.first().repliesLoading)
+        failSecond = false
+        vm.onAction(CommentAction.LoadMoreReplies("c1"))
+        advanceUntilIdle()
+        assertEquals(listOf(null, "old-root", null, "fresh-root", null, "fresh-root"), repository.commentsCalls.map { it.first })
+        assertEquals(listOf("c1" to null, "c1" to null), repository.repliesCalls)
+        assertEquals("fresh-reply", (vm.uiState.value.content as CommentsContent.Ready).threads.first().repliesNextCursor)
+        vm.dispose()
+    }
+
     private fun pagingRepository() = CountingRepository({ cursor, _ ->
         val start = cursor?.toInt() ?: 0
         val ids = (start until minOf(start + 2, 5)).map { "t$it" }
@@ -72,7 +188,7 @@ class CommentsRequestCountTest {
 
     @Test fun firstOpenMakesExactlyOneRequest() = runTest {
         val repo = CountingRepository({ _, _ -> CommentsPage("1", listOf(thread("c1")), null) })
-        CommentsViewModel(repo, SavedStateHandle(), "v")
+        CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         assertEquals(listOf(null to CommentSort.Top), repo.commentsCalls)
     }
@@ -82,7 +198,7 @@ class CommentsRequestCountTest {
             if (cursor == null) CommentsPage("12", emptyList(), "next")
             else CommentsPage("12", listOf(thread("c1")), null)
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         val pending = vm.uiState.value.content as CommentsContent.Ready
         assertTrue(pending.threads.isEmpty())
@@ -96,7 +212,7 @@ class CommentsRequestCountTest {
 
     @Test fun onlyAnExhaustedEmptyContinuationShowsNoComments() = runTest {
         val repo = CountingRepository({ cursor, _ -> CommentsPage("12", emptyList(), if (cursor == null) "next" else null) })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -111,7 +227,7 @@ class CommentsRequestCountTest {
             page++
             CommentsPage("12", listOf(thread(if (recover) "recovered" else "c1")), "page-$page")
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         repeat(10) {
             if (!(vm.uiState.value.content as CommentsContent.Ready).loadMoreFailed) vm.onAction(CommentAction.LoadMore)
@@ -131,7 +247,7 @@ class CommentsRequestCountTest {
     @Test fun reopeningAClosedPanelRestartsOnlyACancelledFirstRead() = runTest {
         val gate = CompletableDeferred<Unit>()
         val repo = CountingRepository({ _, _ -> gate.await(); CommentsPage("1", listOf(thread("c1")), null) })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         runCurrent()
         assertEquals(1, repo.commentsCalls.size)
         vm.cancelTransient()
@@ -152,7 +268,7 @@ class CommentsRequestCountTest {
         val repo = CountingRepository({ cursor, sort ->
             CommentsPage("9", listOf(thread("c-$sort-${cursor ?: "first"}")), if (cursor == null) "next" else null)
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.SelectSort(CommentSort.Newest))
         advanceUntilIdle()
@@ -163,7 +279,7 @@ class CommentsRequestCountTest {
     @Test fun selectingAnotherVideoIssuesOneRequestAndForgetsLoadedDepth() = runTest {
         val repo = pagingRepository()
         val handle = SavedStateHandle()
-        val vm = CommentsViewModel(repo, handle, "v")
+        val vm = CommentsViewModel(repo, handle, "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -174,7 +290,7 @@ class CommentsRequestCountTest {
         assertEquals(3, repo.commentsCalls.size)
         assertNull(repo.commentsCalls.last().first)
         assertEquals(listOf("t0", "t1"), readyThreads(vm).map { it.id })
-        val restored = CommentsViewModel(repo, restoredHandle(handle), "ignored")
+        val restored = CommentsViewModel(repo, restoredHandle(handle), "ignored").also(models::add)
         advanceUntilIdle()
         assertEquals(4, repo.commentsCalls.size)
         assertEquals(listOf("t0", "t1"), readyThreads(restored).map { it.id })
@@ -183,12 +299,12 @@ class CommentsRequestCountTest {
     @Test fun recreationRefetchesOnlyTheLoadedDepth() = runTest {
         val repo = pagingRepository()
         val handle = SavedStateHandle()
-        val vm = CommentsViewModel(repo, handle, "v")
+        val vm = CommentsViewModel(repo, handle, "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
         assertEquals(2, repo.commentsCalls.size)
-        val restored = CommentsViewModel(repo, restoredHandle(handle), "ignored")
+        val restored = CommentsViewModel(repo, restoredHandle(handle), "ignored").also(models::add)
         advanceUntilIdle()
         assertEquals(4, repo.commentsCalls.size)
         assertEquals(listOf("t0", "t1", "t2", "t3"), readyThreads(restored).map { it.id })
@@ -201,7 +317,7 @@ class CommentsRequestCountTest {
                 if (cursor == null) RepliesPage(emptyList(), null) else error("no further pages")
             },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -226,7 +342,7 @@ class CommentsRequestCountTest {
                 }
             },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -254,7 +370,7 @@ class CommentsRequestCountTest {
                 }
             },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -274,7 +390,7 @@ class CommentsRequestCountTest {
             commentsHandler = { _, _ -> CommentsPage("1", listOf(thread("c1", replyKey = "rk", replyCount = 9)), null) },
             repliesHandler = { _, _ -> RepliesPage(listOf(reply("r1")), "rk") },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -294,7 +410,7 @@ class CommentsRequestCountTest {
                 else RepliesPage(listOf(reply("r2")), "rk")
             },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -315,7 +431,7 @@ class CommentsRequestCountTest {
                 thread("closed", replyKey = "other", replyCount = 2)), null) },
             repliesHandler = { _, _ -> gate.await(); RepliesPage(listOf(reply("r1")), null) },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("open"))
         runCurrent()
@@ -342,7 +458,7 @@ class CommentsRequestCountTest {
                 else -> error("never")
             }
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -369,7 +485,7 @@ class CommentsRequestCountTest {
                 }
             },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -392,7 +508,7 @@ class CommentsRequestCountTest {
             gate.await()
             CommentsPage("1", listOf(thread("t-${cursor ?: "first"}")), null)
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         runCurrent()
         assertEquals(1, repo.commentsCalls.size)
         // A fast switch (the Shorts swipe case) cancels the read before it lands.
@@ -416,7 +532,7 @@ class CommentsRequestCountTest {
                 else -> error("never")
             }
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -435,7 +551,7 @@ class CommentsRequestCountTest {
             commentsHandler = { _, _ -> CommentsPage("1", listOf(thread("c1", replyKey = "rk", replyCount = 3)), null) },
             repliesHandler = { _, _ -> RepliesPage(emptyList(), null) },
         )
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         advanceUntilIdle()
@@ -453,7 +569,7 @@ class CommentsRequestCountTest {
             if (cursor != null) gate.await()
             CommentsPage("2", listOf(thread(if (cursor == null) "a" else "b")), if (cursor == null) "next" else null)
         })
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "v")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "v").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         runCurrent()

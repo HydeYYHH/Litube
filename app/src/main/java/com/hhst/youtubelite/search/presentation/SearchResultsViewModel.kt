@@ -3,25 +3,36 @@ package com.hhst.youtubelite.search.presentation
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.core.AppNotice
 import com.hhst.youtubelite.core.ContinuationHistory
+import com.hhst.youtubelite.core.WriteFeedback
+import com.hhst.youtubelite.core.trafficChallenge
+import com.hhst.youtubelite.data.media.MediaAvatarDirectory
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.diagnostics.writeFailureNotice
+import com.hhst.youtubelite.saves.domain.SaveRepository
+import com.hhst.youtubelite.saves.presentation.SaveSheetController
 import com.hhst.youtubelite.search.data.SearchScenario
 import com.hhst.youtubelite.search.domain.*
+import com.hhst.youtubelite.search.domain.SearchPage
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
+import com.hhst.youtubelite.watch.domain.VideoActions
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import com.hhst.youtubelite.core.AppNotice
-import com.hhst.youtubelite.core.trafficChallenge
 
 class SearchResultsViewModel(
     private val repository: SearchRepository,
@@ -29,9 +40,9 @@ class SearchResultsViewModel(
     query: String,
     scenario: SearchScenario = SearchScenario.Results,
     private var signedIn: Boolean? = null,
-    private val videoActions: com.hhst.youtubelite.watch.domain.VideoActions? = null,
-    saveRepository: com.hhst.youtubelite.saves.domain.SaveRepository? = null,
-    private val avatars: com.hhst.youtubelite.data.media.MediaAvatarDirectory? = null,
+    private val videoActions: VideoActions? = null,
+    saveRepository: SaveRepository? = null,
+    private val avatars: MediaAvatarDirectory? = null,
 ) : ViewModel() {
     private val restoredQuery = savedState.get<String>("query") ?: query
     private val restoredFilters = SearchFilters(
@@ -39,6 +50,12 @@ class SearchResultsViewModel(
             .getOrDefault(SearchResultType.All),
         uploaded = runCatching { SearchUploadDate.valueOf(savedState.get<String>(KEY_DATE) ?: "") }
             .getOrDefault(SearchUploadDate.Anytime),
+        selection = savedState.get<ArrayList<String>>(KEY_SELECTION)?.let { values -> runCatching {
+            require(values.size in 4..20)
+            SearchSelection(SearchItemKind.valueOf(values[0]), SearchUploadDate.valueOf(values[1]),
+                SearchDuration.valueOf(values[2]), values.drop(4).mapTo(mutableSetOf()) { SearchFeature.valueOf(it) },
+                SearchOrder.valueOf(values[3]))
+        }.getOrNull() },
     )
     private val restoredOverlay = when (savedState.get<String>(KEY_OVERLAY)) {
         "search" -> SearchOverlay.Search
@@ -65,7 +82,7 @@ class SearchResultsViewModel(
     val actionNotices = notices.receiveAsFlow()
     /** Live save flow for the result menus; null in fixture builds, where typed exits stay the seam. */
     val saveSheet = saveRepository?.let {
-        com.hhst.youtubelite.saves.presentation.SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
+        SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
     }
     private var loadJob: Job? = null
     private var generation = 0
@@ -75,7 +92,7 @@ class SearchResultsViewModel(
     private var menuJob: Job? = null
     private var menuRevision = 0L
     private var sessionEpoch = 0L
-    val writes = com.hhst.youtubelite.core.WriteFeedback()
+    val writes = WriteFeedback()
     private var feedbackJob: Job? = null
     private var metadataJob: Job? = null
     private val metadataSlots = Semaphore(3)
@@ -112,7 +129,9 @@ class SearchResultsViewModel(
         persistOverlay(restoredOverlay)
         persistFilters(restoredFilters)
         savedState[KEY_FILTERS_OPEN] = _state.value.filtersOpen
-        if (scenario.loadsResults() && _state.value.content is SearchContent.Loading) load()
+        if (restoredQuery.isBlank()) {
+            _state.update { it.copy(content = SearchContent.Empty("")) }; editSearch(true, "")
+        } else if (scenario.loadsResults() && _state.value.content is SearchContent.Loading) load()
     }
 
     fun onAction(action: SearchAction) {
@@ -120,24 +139,30 @@ class SearchResultsViewModel(
             is SearchAction.VisibleResults -> if (action.query == _state.value.query && action.filters == _state.value.filters) {
                 val page = (_state.value.content as? SearchContent.Results)?.page
                 if (page != null) {
-                    val rows = (if (action.filters.type == SearchResultType.Shorts) page.shorts else page.results).associateBy { it.id }
+                    val rows = (if (action.filters.type == SearchResultType.Shorts) page.shorts else page.shorts + page.results).associateBy { it.id }
                     fillMissingMetadata(action.videoIds.mapNotNull(rows::get), generation)
                 }
             }
+            is SearchAction.RetrySource -> loadMore(cursorOverride = action.cursor)
+            is SearchAction.OpenMusic -> navigation.trySend(SearchNavigationRequest.Music(action.entry))
+            is SearchAction.MusicMenu -> navigation.trySend(SearchNavigationRequest.Music(action.entry, menu = true))
             SearchAction.LoadMore -> loadMore()
             SearchAction.AutomaticLoadMore -> loadMore(automatic = true)
             SearchAction.OpenSearch -> editSearch(true, uiState.value.query)
             SearchAction.CloseSearch -> editSearch(false, uiState.value.draftQuery)
-            // Stale IME events can outlive the closed panel (older APIs); a draft
-            // change must never re-open a closed search overlay.
+            // Stale IME events can outlive the closed panel (older APIs); never re-open it.
             is SearchAction.QueryChanged -> if (uiState.value.searchOpen) editSearch(true, action.query)
             is SearchAction.SubmitSearch -> {
                 val query = action.query.trim()
                 if (query.isNotEmpty()) updateQuery(query)
             }
-            is SearchAction.OpenResult -> navigation.trySend(
-                if (uiState.value.filters.type == SearchResultType.Shorts) SearchNavigationRequest.Shorts(action.videoId)
-                else SearchNavigationRequest.Watch(action.videoId))
+            is SearchAction.OpenResult -> {
+                val page = (uiState.value.content as? SearchContent.Results)?.page
+                val short = uiState.value.filters.type == SearchResultType.Shorts ||
+                    (page != null && page.shorts.any { it.id == action.videoId } && page.results.none { it.id == action.videoId })
+                navigation.trySend(if (short) SearchNavigationRequest.Shorts(action.videoId)
+                    else SearchNavigationRequest.Watch(action.videoId))
+            }
             is SearchAction.OpenPlaylist -> navigation.trySend(SearchNavigationRequest.Playlist(action.playlistId))
             is SearchAction.OpenPlaylistMenu -> overlay(SearchOverlay.PlaylistMenu(action.playlistId))
             SearchAction.SharePlaylist -> {
@@ -158,8 +183,8 @@ class SearchResultsViewModel(
                             currentCoroutineContext().ensureActive()
                             if (requestSession == sessionEpoch) _state.update { it.copy(subscriptions = it.subscriptions + (action.channelId to target)) }
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) { if (requestSession == sessionEpoch) notices.trySend(AppNotice.SignIn) }
-                        catch (error: com.hhst.youtubelite.watch.domain.UnconfirmedActionException) { if (requestSession == sessionEpoch) notices.trySend(report("search_subscribe", error, action.channelId)) }
+                        catch (_: SignInRequiredException) { if (requestSession == sessionEpoch) notices.trySend(AppNotice.SignIn) }
+                        catch (error: UnconfirmedActionException) { if (requestSession == sessionEpoch) notices.trySend(report("search_subscribe", error, action.channelId)) }
                         catch (error: Exception) { if (requestSession == sessionEpoch) notices.trySend(report("search_subscribe", error, action.channelId)) }
                         finally { if (requestSession == sessionEpoch) _state.update { it.copy(subscriptionsPending = it.subscriptionsPending - action.channelId) } }
                     }
@@ -198,6 +223,24 @@ class SearchResultsViewModel(
             SearchAction.CloseFilters -> showFilters(false)
             is SearchAction.SelectResultType -> selectType(action.type)
             is SearchAction.SelectUploadDate -> selectDate(action.date)
+            is SearchAction.SelectFilter -> if (!_state.value.refreshing && _state.value.content !is SearchContent.Loading) {
+                _state.value.filterGroups.asSequence().flatMap { it.options.asSequence() }
+                    .firstOrNull { it.id == action.optionId && it.available }?.let { option ->
+                        load(keepContent = true, optionId = action.optionId, expected = option.selection?.filters())
+                    }
+            }
+            is SearchAction.RemoveFeature -> {
+                val state = _state.value
+                val selection = state.filters.selection
+                if (!state.refreshing && selection != null && action.feature in selection.features) {
+                    load(keepContent = true, requestedFilters = state.filters.copy(
+                        selection = selection.copy(features = selection.features - action.feature),
+                    ))
+                }
+            }
+            SearchAction.ResetFilters -> {
+                load(keepContent = true, requestedFilters = SearchFilters())
+            }
             SearchAction.VoiceSearch -> navigation.trySend(SearchNavigationRequest.VoiceSearch)
             SearchAction.OpenPageMenu -> navigation.trySend(SearchNavigationRequest.PageMenu)
             SearchAction.DismissVerification -> _state.update { it.copy(verification = null) }
@@ -209,20 +252,28 @@ class SearchResultsViewModel(
     /** One typed retry after a completed `/sorry` verification; the host launcher calls this with the solved challenge. */
     fun verificationCompleted(challengeUrl: String?) {
         if (challengeUrl == null || uiState.value.verification?.challengeUrl != challengeUrl) return
+        val page = (uiState.value.content as? SearchContent.Results)?.page
+        val retry = page?.sources?.firstOrNull { it.verification?.challengeUrl == challengeUrl }?.retry
         onAction(SearchAction.DismissVerification)
-        onAction(SearchAction.Retry)
+        if (retry != null) loadMore(cursorOverride = retry) else onAction(SearchAction.Retry)
     }
 
     fun updateQuery(query: String) {
         editSearch(false, query)
-        if (query == uiState.value.query) return
+        if (query == uiState.value.query) {
+            val content = uiState.value.content
+            if (content == SearchContent.Failed || content is SearchContent.Results && content.page.sources.any { it.failed }) {
+                load(keepContent = true)
+            }
+            return
+        }
         savedState["query"] = query
         _state.update { it.copy(query = query) }
         load()
     }
 
     private fun report(operation: String, error: Exception, channelId: String): AppNotice =
-        com.hhst.youtubelite.diagnostics.writeFailureNotice(operation, error, mapOf("channel_id" to channelId))
+        writeFailureNotice(operation, error, mapOf("channel_id" to channelId))
 
     private fun menuItem(state: SearchUiState, videoId: String): SearchResult? {
         val page = (state.content as? SearchContent.Results)?.page ?: return null
@@ -305,8 +356,8 @@ class SearchResultsViewModel(
                 }
                 notices.trySend(AppNotice.Message("Removed from recommendations"))
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) { if (ownsFeedback()) notices.trySend(AppNotice.SignIn) }
-            catch (error: Exception) { if (ownsFeedback()) notices.trySend(com.hhst.youtubelite.diagnostics.writeFailureNotice(
+            catch (_: SignInRequiredException) { if (ownsFeedback()) notices.trySend(AppNotice.SignIn) }
+            catch (error: Exception) { if (ownsFeedback()) notices.trySend(writeFailureNotice(
                 "search_feedback_${action.name.lowercase()}", error,
                 mapOf("video_id" to videoId, "channel_id" to result.channelId),
                 message = "Couldn't update recommendations. Try again.")) }
@@ -314,8 +365,16 @@ class SearchResultsViewModel(
     }
 
     private fun selectType(type: SearchResultType) {
-        if (uiState.value.filters.type == type) return
-        val filters = uiState.value.filters.copy(type = type)
+        val kind = when (type) {
+            SearchResultType.All -> SearchItemKind.ALL
+            SearchResultType.Channels -> SearchItemKind.CHANNEL
+            SearchResultType.Playlists -> SearchItemKind.PLAYLIST
+            SearchResultType.Shorts -> SearchItemKind.SHORTS
+            SearchResultType.Videos -> SearchItemKind.VIDEO
+            else -> SearchItemKind.ALL
+        }
+        if (uiState.value.filters.type == type && uiState.value.filters.selection?.type.let { it == null || it == kind }) return
+        val filters = uiState.value.filters.copy(type = type, selection = if (type in setOf(SearchResultType.Songs, SearchResultType.Albums, SearchResultType.Artists, SearchResultType.Podcasts, SearchResultType.Episodes)) null else uiState.value.filters.selection?.copy(type = kind))
         persistFilters(filters)
         _state.update { it.copy(filters = filters, signedInPreview = signedIn ?: (type == SearchResultType.All)) }
         load()
@@ -323,11 +382,22 @@ class SearchResultsViewModel(
 
     private fun selectDate(date: SearchUploadDate) {
         if (uiState.value.filters.uploaded == date) return
-        val filters = uiState.value.filters.copy(uploaded = date)
+        val filters = uiState.value.filters.copy(uploaded = date, selection = uiState.value.filters.selection?.copy(uploaded = date))
         persistFilters(filters)
-        _state.update { it.copy(filters = filters) }
-        load()
+        load(keepContent = true, requestedFilters = filters)
     }
+
+    private fun SearchSelection.filters(): SearchFilters = SearchFilters(
+        type = when (type) {
+            SearchItemKind.VIDEO, SearchItemKind.MOVIE -> SearchResultType.Videos
+            SearchItemKind.CHANNEL -> SearchResultType.Channels
+            SearchItemKind.PLAYLIST -> SearchResultType.Playlists
+            SearchItemKind.SHORTS -> SearchResultType.Shorts
+            SearchItemKind.ALL -> SearchResultType.All
+        },
+        uploaded = uploaded,
+        selection = this,
+    )
 
     private fun editSearch(open: Boolean, draft: String) {
         savedState["draftQuery"] = draft
@@ -373,14 +443,21 @@ class SearchResultsViewModel(
     private fun persistFilters(filters: SearchFilters) {
         savedState[KEY_TYPE] = filters.type.name
         savedState[KEY_DATE] = filters.uploaded.name
+        savedState[KEY_SELECTION] = filters.selection?.let { selection ->
+            arrayListOf(selection.type.name, selection.uploaded.name, selection.duration.name, selection.order.name)
+                .apply { addAll(selection.features.sortedBy { it.name }.map { it.name }) }
+        }
     }
 
-    private fun load(keepContent: Boolean = false) {
-        // Only a refresh of this identity may recover the painted results.
+    private fun load(keepContent: Boolean = false, optionId: String? = null, expected: SearchFilters? = null,
+        requestedFilters: SearchFilters? = null) {
         val retained = uiState.value.content.takeIf { keepContent &&
-            (it is SearchContent.Results || it is SearchContent.Empty) }
+            (it is SearchContent.Results || it is SearchContent.Empty) }?.let { content ->
+            if (content is SearchContent.Results) content.copy(loadingMore = false,
+                loadMoreFailed = content.loadMoreFailed || content.loadingMore) else content
+        }
         val query = uiState.value.query
-        val filters = uiState.value.filters
+        val filters = requestedFilters ?: uiState.value.filters
         loadJob?.cancel()
         pageJob?.cancel()
         metadataJob?.cancel()
@@ -393,25 +470,46 @@ class SearchResultsViewModel(
         avatarJob = Job(viewModelScope.coroutineContext[Job])
         avatarRequested.clear()
         val requestGeneration = ++generation
-        _state.update { it.copy(content = SearchContent.Loading, menuLoading = false, menuFailed = false) }
+        _state.update { it.copy(content = retained ?: SearchContent.Loading, refreshing = retained != null,
+            menuLoading = false, menuFailed = false,
+            filterGroups = if (retained != null) it.filterGroups else emptyList()) }
         loadJob = viewModelScope.launch {
             try {
-                val page = repository.search(query, filters)
-                if (requestGeneration != generation) return@launch
-                continuations.clear()
-                _state.update { it.copy(content = if (page.results.isEmpty() && page.playlists.isEmpty() && page.channels.isEmpty() && page.shorts.isEmpty() && page.nextCursor == null) SearchContent.Empty(query) else SearchContent.Results(page)) }
-                fillMissingAvatars(page)
-                // Warm only the first screen. The list requests the remaining rows as they approach it.
-                fillMissingMetadata((if (filters.type == SearchResultType.Shorts) page.shorts else page.results).take(3), requestGeneration)
-                // A restored open menu can only read its endpoint once results exist.
-                (uiState.value.overlay as? SearchOverlay.ItemMenu)?.let { loadMenu(it.videoId) }
+                val updates = if (optionId == null) repository.searchUpdates(query, filters)
+                else flowOf(if (expected == null) repository.selectFilter(query, optionId)
+                    else repository.selectFilter(query, optionId, expected))
+                var first = true
+                updates.collect { incoming ->
+                    if (requestGeneration != generation) return@collect
+                    val applied = incoming.appliedFilters ?: filters
+                    val current = (_state.value.content as? SearchContent.Results)?.page
+                    val page = if (first || current == null) incoming else incoming.withRepairedRows(current)
+                    if (first) continuations.clear()
+                    persistFilters(applied)
+                    _state.update { it.copy(filters = applied, filterGroups = page.filterGroups, refreshing = false,
+                        verification = page.sources.firstNotNullOfOrNull { source -> source.verification } ?: it.verification,
+                        content = page.content(query)) }
+                    fillMissingAvatars(page)
+                    // Warm only the first screen. The list requests remaining rows as they approach it.
+                    fillMissingMetadata((if (applied.type == SearchResultType.Shorts) page.shorts else page.results).take(3), requestGeneration)
+                    if (page.sources.none { it.loading }) {
+                        (uiState.value.overlay as? SearchOverlay.ItemMenu)?.let { loadMenu(it.videoId) }
+                    }
+                    first = false
+                }
             } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation) {
+                    if (requestedFilters != null) persistFilters(uiState.value.filters)
+                    _state.update { it.copy(content = retained ?: SearchContent.Failed, refreshing = false) }
+                }
                 throw cancelled
             } catch (failure: Exception) {
                 if (requestGeneration != generation) return@launch
-                val challenge = (failure as? com.hhst.youtubelite.data.media.MediaException)
+                val challenge = (failure as? MediaException)
                     ?.let(::trafficChallenge)
-                _state.update { it.copy(content = retained ?: SearchContent.Failed, verification = challenge ?: it.verification) }
+                if (requestedFilters != null) persistFilters(uiState.value.filters)
+                _state.update { it.copy(content = retained ?: SearchContent.Failed, refreshing = false,
+                    verification = challenge ?: it.verification) }
                 if (retained != null) notices.trySend(AppNotice.Message("Couldn't refresh results. Try again."))
             }
         }
@@ -433,8 +531,8 @@ class SearchResultsViewModel(
             .forEach { row ->
                 val task = viewModelScope.launch(parent, start = CoroutineStart.LAZY) rowRead@{
                     try {
-                        // No local retry: the transport owns bounded retry, and a
-                        // successful /player response can legitimately omit an optional field.
+                        // No local retry: the transport owns bounded retry and a successful
+                        // /player response can legitimately omit an optional field.
                         val response = metadataSlots.withPermit { repository.metadata(row) }
                         if (generation != requestGeneration) return@rowRead
                         val resolved = row.withMissingDisplayFrom(response)
@@ -443,7 +541,6 @@ class SearchResultsViewModel(
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) {
                         if (requestGeneration == generation) metadataFailed += row.id
-                        // The partial card remains usable; re-entry or refresh can try again.
                     }
                     finally {
                         if (metadataTasks[row.id] == coroutineContext[Job]) metadataTasks.remove(row.id)
@@ -474,16 +571,21 @@ class SearchResultsViewModel(
         if (changed) (_state.value.content as? SearchContent.Results)?.page?.let(::fillMissingAvatars)
     }
 
-    private fun needsMetadata(row: SearchResult): Boolean =
-        row.views.isBlank() || row.channel.isBlank() || row.channelId.isBlank() ||
+    private fun needsMetadata(row: SearchResult): Boolean {
+        val state = _state.value
+        val page = (state.content as? SearchContent.Results)?.page
+        val short = state.filters.type == SearchResultType.Shorts ||
+            (page != null && page.shorts.any { it.id == row.id } && page.results.none { it.id == row.id })
+        return (row.views.isBlank() && (row.viewCount ?: -1) < 0) || row.channel.isBlank() || row.channelId.isBlank() ||
             row.badge != "LIVE" && (row.duration.isBlank() ||
-                _state.value.filters.type != SearchResultType.Shorts && row.age.isBlank())
+                !short && row.age.isBlank())
+    }
 
     /**
      * One shared, cached directory read per channel; the rewrite only touches rows
      * still missing their avatar, so a stale application is identity-safe.
      */
-    private fun fillMissingAvatars(page: com.hhst.youtubelite.search.domain.SearchPage) {
+    private fun fillMissingAvatars(page: SearchPage) {
         val directory = avatars ?: return
         val resolved = (page.results + page.shorts)
             .filter { it.avatar.isNullOrBlank() && it.channelId.isNotBlank() && it.channelId !in avatarRequested }
@@ -523,9 +625,10 @@ class SearchResultsViewModel(
         }
     }
 
-    private fun loadMore(automatic: Boolean = false) {
+    private fun loadMore(automatic: Boolean = false, cursorOverride: String? = null) {
+        if (_state.value.refreshing) return
         val ready = _state.value.content as? SearchContent.Results ?: return
-        val cursor = ready.page.nextCursor ?: return
+        val cursor = cursorOverride ?: ready.page.nextCursor ?: return
         if (ready.loadingMore) return
         if (automatic && ready.automaticPagingPaused) return
         val requestedGeneration = generation
@@ -537,7 +640,7 @@ class SearchResultsViewModel(
                 val page = repository.next(query, filters, cursor)
                 if (requestedGeneration != generation) return@launch
                 val currentPage = (_state.value.content as? SearchContent.Results)?.page ?: return@launch
-                val combined = currentPage.copy(
+                val combined = if (page.accumulated) page.withRepairedRows(currentPage) else currentPage.copy(
                     results = mergeResults(currentPage.results, page.results),
                     playlists = (currentPage.playlists + page.playlists).distinctBy { it.id },
                     channels = (currentPage.channels + page.channels).distinctBy { it.id },
@@ -545,16 +648,23 @@ class SearchResultsViewModel(
                     nextCursor = continuations.nextAfter(cursor, page.nextCursor),
                 )
                 val addedCards = combined.results.size > currentPage.results.size || combined.shorts.size > currentPage.shorts.size ||
-                    combined.channels.size > currentPage.channels.size || combined.playlists.size > currentPage.playlists.size
-                _state.update { state -> state.copy(content =
-                    if (combined.results.isEmpty() && combined.shorts.isEmpty() && combined.channels.isEmpty() &&
-                        combined.playlists.isEmpty() && combined.nextCursor == null) SearchContent.Empty(query)
-                    else SearchContent.Results(combined, emptyAutoLoads = if (addedCards) 0 else ready.emptyAutoLoads + 1)) }
+                    combined.channels.size > currentPage.channels.size || combined.playlists.size > currentPage.playlists.size || combined.music.size > currentPage.music.size
+                _state.update { state -> state.copy(
+                    verification = combined.sources.firstNotNullOfOrNull { it.verification } ?: state.verification,
+                    filterGroups = combined.filterGroups,
+                    content = combined.content(query, emptyAutoLoads = if (addedCards) 0 else ready.emptyAutoLoads + 1),
+                ) }
                 fillMissingAvatars(combined)
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (requestedGeneration == generation) _state.update { state ->
+                    state.copy(content = (state.content as? SearchContent.Results)?.copy(
+                        loadingMore = false, loadMoreFailed = true) ?: state.content)
+                }
+                throw cancelled
+            }
             catch (failure: Exception) {
                 if (requestedGeneration != generation) return@launch
-                val challenge = (failure as? com.hhst.youtubelite.data.media.MediaException)
+                val challenge = (failure as? MediaException)
                     ?.let(::trafficChallenge)
                 _state.update { state -> state.copy(content = (state.content as? SearchContent.Results)?.copy(
                     loadingMore = false, loadMoreFailed = true) ?: state.content, verification = challenge ?: state.verification) }
@@ -563,6 +673,18 @@ class SearchResultsViewModel(
     }
 
     override fun onCleared() { navigation.close() }
+
+    private fun SearchPage.content(query: String, emptyAutoLoads: Int = 0): SearchContent =
+        if (results.isEmpty() && shorts.isEmpty() && channels.isEmpty() && playlists.isEmpty() &&
+            music.isEmpty() && sources.none { it.failed || it.loading } && nextCursor == null) SearchContent.Empty(query)
+        else SearchContent.Results(this, emptyAutoLoads = emptyAutoLoads)
+
+    private fun SearchPage.withRepairedRows(previous: SearchPage): SearchPage {
+        val videoMetadata = previous.results.associateBy { it.id }
+        val shortMetadata = previous.shorts.associateBy { it.id }
+        return copy(results = results.map { videoMetadata[it.id]?.withMissingDisplayFrom(it) ?: it },
+            shorts = shorts.map { shortMetadata[it.id]?.withMissingDisplayFrom(it) ?: it })
+    }
 
     private fun mergeResults(loaded: List<SearchResult>, incoming: List<SearchResult>): List<SearchResult> {
         val unique = linkedMapOf<String, SearchResult>()
@@ -575,6 +697,7 @@ class SearchResultsViewModel(
         const val KEY_MENU_VIDEO = "menuVideo"
         const val KEY_TYPE = "filterType"
         const val KEY_DATE = "filterUpload"
+        const val KEY_SELECTION = "filterSelection"
         const val KEY_FILTERS_OPEN = "filtersOpen"
     }
 }

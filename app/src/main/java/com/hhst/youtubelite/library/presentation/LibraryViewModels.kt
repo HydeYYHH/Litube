@@ -3,10 +3,16 @@ package com.hhst.youtubelite.library.presentation
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.account.domain.AccountMenuAction
 import com.hhst.youtubelite.core.AppNotice
-import com.hhst.youtubelite.core.WriteFeedback
+import com.hhst.youtubelite.core.ContentSnapshots
 import com.hhst.youtubelite.core.ContinuationHistory
+import com.hhst.youtubelite.core.PageSnapshotIdentity
+import com.hhst.youtubelite.core.WriteFeedback
 import com.hhst.youtubelite.core.trafficChallenge
+import com.hhst.youtubelite.data.media.LocalLibraryStore
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.library.data.LibraryRepository
 import com.hhst.youtubelite.library.data.LibraryScenario
 import com.hhst.youtubelite.library.data.SignedOutPrompts
@@ -23,19 +29,31 @@ import com.hhst.youtubelite.library.domain.LibraryNavigationRequest
 import com.hhst.youtubelite.library.domain.LibraryOverlay
 import com.hhst.youtubelite.library.domain.LibraryUiState
 import com.hhst.youtubelite.library.domain.RemovedHistoryEntry
+import com.hhst.youtubelite.library.domain.withMusicDetails
 import com.hhst.youtubelite.library.domain.YouPage
+import com.hhst.youtubelite.library.domain.YouPageSnapshot
+import com.hhst.youtubelite.saves.domain.SaveRepository
+import com.hhst.youtubelite.saves.presentation.SaveSheetController
+import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
+import com.hhst.youtubelite.watch.domain.WatchProvisionalStore
 import com.hhst.youtubelite.watch.domain.toProvisional
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private fun List<HistoryEntry>.restoring(removed: RemovedHistoryEntry): List<HistoryEntry> {
     if (any { it.videoId == removed.entry.videoId }) return this
@@ -49,23 +67,33 @@ private fun List<HistoryEntry>.restoring(removed: RemovedHistoryEntry): List<His
     return toMutableList().apply { add(index, removed.entry) }
 }
 
-/** Library screens keep one VM per page, mirroring the search host. */
+private fun mergeHistory(loaded: List<HistoryEntry>, incoming: List<HistoryEntry>): List<HistoryEntry> {
+    val byId = loaded.associateByTo(linkedMapOf()) { it.id }
+    incoming.forEach { entry ->
+        byId[entry.id] = byId[entry.id]?.withMusicDetails(entry) ?: entry
+    }
+    return byId.values.toList()
+}
+
 class YouViewModel(
     private val repository: LibraryRepository,
     private val savedState: SavedStateHandle,
     private val scenario: LibraryScenario,
     private var signedIn: Boolean,
-    saveRepository: com.hhst.youtubelite.saves.domain.SaveRepository? = null,
+    saveRepository: SaveRepository? = null,
+    private val snapshots: ContentSnapshots? = null,
+    private val snapshotIdentity: () -> PageSnapshotIdentity? = { null },
+    private val seedDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(LibraryUiState(signedIn = signedIn, query = savedState[QUERY_KEY] ?: "", overlay = savedState.libraryOverlay()))
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
-    private val navigation = kotlinx.coroutines.channels.Channel<LibraryNavigationRequest>(Channel.BUFFERED)
-    val navigationRequests: kotlinx.coroutines.flow.Flow<LibraryNavigationRequest> = navigation.receiveAsFlow()
-    private val notices = kotlinx.coroutines.channels.Channel<AppNotice>(Channel.BUFFERED)
-    val actionNotices: kotlinx.coroutines.flow.Flow<AppNotice> = notices.receiveAsFlow()
+    private val navigation = Channel<LibraryNavigationRequest>(Channel.BUFFERED)
+    val navigationRequests: Flow<LibraryNavigationRequest> = navigation.receiveAsFlow()
+    private val notices = Channel<AppNotice>(Channel.BUFFERED)
+    val actionNotices: Flow<AppNotice> = notices.receiveAsFlow()
     /** Live save flow for the history-shelf menu; null in fixture builds, where typed exits stay the seam. */
     val saveSheet = saveRepository?.let {
-        com.hhst.youtubelite.saves.presentation.SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
+        SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
     }
     val writes = WriteFeedback()
     private var actionJob: Job? = null
@@ -73,6 +101,7 @@ class YouViewModel(
     private var sessionEpoch = 0L
 
     private var loadJob: Job? = null
+    private var snapshotJob: Job? = null
     private var historyShelfJob: Job? = null
     private var playlistsShelfJob: Job? = null
     private var generation = 0
@@ -109,7 +138,8 @@ class YouViewModel(
         saveSheet?.resetSession()
         showOverlay(LibraryOverlay.None)
         _uiState.update { it.copy(signedIn = value, verification = null, undo = null, historyRetrying = false, playlistsRetrying = false,
-            content = LibraryContent.SignedOut(SignedOutPrompts.forContent("you"))) }
+            refreshing = false, refreshFailed = false,
+            content = if (value || repository.supportsLocal) LibraryContent.Loading else LibraryContent.SignedOut(SignedOutPrompts.forContent("you"))) }
         if (value || repository.supportsLocal) refresh()
     }
 
@@ -136,22 +166,22 @@ class YouViewModel(
                 val account = (_uiState.value.content as? LibraryContent.Ready)?.page?.account
                 showOverlay(LibraryOverlay.None)
                 when (action.action) {
-                    com.hhst.youtubelite.account.domain.AccountMenuAction.ViewChannel ->
-                        account?.let { navigation.trySend(LibraryNavigationRequest.Channel(it.channelId)) }
-                    com.hhst.youtubelite.account.domain.AccountMenuAction.SwitchAccount ->
+                    AccountMenuAction.ViewChannel ->
+                        account?.takeIf { it.channelId.isNotBlank() }?.let { navigation.trySend(LibraryNavigationRequest.Channel(it.channelId)) }
+                    AccountMenuAction.SwitchAccount ->
                         navigation.trySend(if (signedIn || repository.hasSavedAccounts) LibraryNavigationRequest.SwitchAccount else LibraryNavigationRequest.SignIn)
-                    com.hhst.youtubelite.account.domain.AccountMenuAction.SignOut ->
+                    AccountMenuAction.SignOut ->
                         navigation.trySend(LibraryNavigationRequest.SignOut)
-                    com.hhst.youtubelite.account.domain.AccountMenuAction.Settings ->
+                    AccountMenuAction.Settings ->
                         navigation.trySend(LibraryNavigationRequest.Settings)
-                    com.hhst.youtubelite.account.domain.AccountMenuAction.About ->
+                    AccountMenuAction.About ->
                         navigation.trySend(LibraryNavigationRequest.About)
                 }
             }
             LibraryAction.OpenHistory -> navigation.trySend(LibraryNavigationRequest.OpenHistory)
             LibraryAction.OpenPlaylists -> navigation.trySend(LibraryNavigationRequest.OpenPlaylists)
             LibraryAction.OpenWatchLater -> navigation.trySend(LibraryNavigationRequest.Playlist(
-                if (deviceActive()) com.hhst.youtubelite.data.media.LocalLibraryStore.WATCH_LATER else "WL"))
+                if (deviceActive()) LocalLibraryStore.WATCH_LATER else "WL"))
             // Liked has no device lane: it stays an account-only exit.
             LibraryAction.OpenLiked -> if (!deviceActive()) navigation.trySend(LibraryNavigationRequest.Playlist("LL"))
             LibraryAction.OpenQueue -> navigation.trySend(LibraryNavigationRequest.OpenQueue)
@@ -159,7 +189,7 @@ class YouViewModel(
             is LibraryAction.OpenVideo -> {
                 (_uiState.value.content as? LibraryContent.Ready)?.page?.history
                     ?.firstOrNull { it.videoId == action.videoId }
-                    ?.let { com.hhst.youtubelite.watch.domain.WatchProvisionalStore.put(it.toProvisional()) }
+                    ?.let { WatchProvisionalStore.put(it.toProvisional()) }
                 navigation.trySend(LibraryNavigationRequest.Watch(action.videoId))
             }
             is LibraryAction.OpenChannel -> navigation.trySend(LibraryNavigationRequest.Channel(action.channelId))
@@ -180,13 +210,13 @@ class YouViewModel(
                 }
             }
             is LibraryAction.Destination -> {
-                if (action.tab == com.hhst.youtubelite.ui.components.MainTab.You) return
+                if (action.tab == MainTab.You) return
                 navigation.trySend(LibraryNavigationRequest.Destination(action.tab))
             }
             LibraryAction.VoiceSearch -> navigation.trySend(LibraryNavigationRequest.VoiceSearch)
             LibraryAction.UndoHistoryRemove -> undoHistoryRemove()
             LibraryAction.DismissUndo -> _uiState.update { it.copy(undo = null) }
-            LibraryAction.DismissVerification -> _uiState.update { it.copy(verification = null) }
+            LibraryAction.DismissVerification -> _uiState.update { it.copy(verification = null, refreshFailed = false) }
             is LibraryAction.OpenVerification -> navigation.trySend(LibraryNavigationRequest.OpenVerification(action.challengeUrl))
             // History-page management actions are unreachable from the You page.
             LibraryAction.OpenManageHistory, LibraryAction.PauseHistory, LibraryAction.ResumeHistory,
@@ -223,11 +253,11 @@ class YouViewModel(
                         undo = removed)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) {
+            catch (_: SignInRequiredException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.SignIn)
                 }
-            } catch (_: com.hhst.youtubelite.watch.domain.UnconfirmedActionException) {
+            } catch (_: UnconfirmedActionException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.Message("The server did not confirm this removal. Please refresh before trying again."))
                 }
@@ -296,7 +326,10 @@ class YouViewModel(
                 if (request != generation) return@launch
                 val merge: (YouPage) -> YouPage = if (history) {
                     repository.history().let { loaded ->
-                        { page: YouPage -> page.copy(history = loaded.entries, historyFailed = false) }
+                        { page: YouPage ->
+                            val entries = if (loaded.sourceRetryPending) mergeHistory(page.history, loaded.entries) else loaded.entries
+                            page.copy(history = entries, historyFailed = loaded.sourceRetryPending)
+                        }
                     }
                 } else {
                     repository.playlists().let { loaded ->
@@ -324,29 +357,74 @@ class YouViewModel(
     private fun refresh() {
         if (!signedIn && !repository.supportsLocal) return
         loadJob?.cancel()
+        snapshotJob?.cancel()
         historyShelfJob?.cancel()
         playlistsShelfJob?.cancel()
         val request = ++generation
         val previousWrite = actionJob
+        val retain = _uiState.value.content is LibraryContent.Ready
+        val requestIdentity = if (signedIn) snapshotIdentity() else null
+        val store = snapshots
+        if (!retain && store != null && requestIdentity != null) {
+            snapshotJob = viewModelScope.launch {
+                val cached = withContext(seedDispatcher) {
+                    store.read(KIND_YOU, requestIdentity.owner, requestIdentity.query("you"), YouPageSnapshot::class.java)
+                }?.firstOrNull() ?: return@launch
+                if (request == generation && _uiState.value.content is LibraryContent.Loading) {
+                    _uiState.update {
+                        it.copy(
+                            content = LibraryContent.Ready(YouPage(cached.account, cached.history, cached.playlists)),
+                            refreshing = true,
+                        )
+                    }
+                }
+            }
+        }
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(content = LibraryContent.Loading, historyRetrying = false, playlistsRetrying = false) }
+            _uiState.update { it.copy(content = if (retain) it.content else LibraryContent.Loading,
+                refreshing = retain, refreshFailed = false, historyRetrying = false, playlistsRetrying = false) }
             runCatching {
                 previousWrite?.join()
                 currentCoroutineContext().ensureActive()
                 repository.you().also { currentCoroutineContext().ensureActive() }
             }.fold(
-                onSuccess = { page -> if (request == generation) _uiState.update { it.copy(content = LibraryContent.Ready(page)) } },
-                onFailure = { failure -> if (failure is CancellationException) throw failure
+                onSuccess = { page ->
+                    if (request == generation) {
+                        snapshotJob?.cancel()
+                        _uiState.update {
+                            it.copy(content = LibraryContent.Ready(page), refreshing = false, verification = null)
+                        }
+                        if (store != null && requestIdentity != null && !page.account.local) withContext(seedDispatcher) {
+                            val owner = currentCoroutineContext()[Job]!!
+                            val snap = YouPageSnapshot(page.account, page.history.take(30), page.playlists.take(30))
+                            store.writeCurrent(KIND_YOU, requestIdentity.owner, requestIdentity.query("you"),
+                                listOf(snap), YouPageSnapshot::class.java) {
+                                owner.isActive && request == generation && requestIdentity == snapshotIdentity()
+                            }
+                        }
+                    }
+                },
+                onFailure = { failure ->
+                    if (failure is CancellationException) {
+                        if (request == generation) _uiState.update {
+                            it.copy(content = if (retain) it.content else LibraryContent.Failed, refreshing = false)
+                        }
+                        throw failure
+                    }
                     if (request != generation) return@fold
-                    val challenge = (failure as? com.hhst.youtubelite.data.media.MediaException)
+                    snapshotJob?.cancel()
+                    val hasContent = _uiState.value.content is LibraryContent.Ready
+                    val challenge = (failure as? MediaException)
                         ?.let(::trafficChallenge)
-                    _uiState.update { it.copy(content = LibraryContent.Failed, verification = challenge ?: it.verification) } },
+                    _uiState.update { it.copy(content = if (hasContent) it.content else LibraryContent.Failed,
+                        refreshing = false, refreshFailed = hasContent, verification = challenge ?: it.verification) } },
             )
         }
     }
 
     companion object {
         private const val QUERY_KEY = "library_query"
+        private const val KIND_YOU = "you-page"
     }
 }
 
@@ -355,18 +433,18 @@ class HistoryViewModel(
     private val savedState: SavedStateHandle,
     private val scenario: LibraryScenario,
     private var signedIn: Boolean = true,
-    saveRepository: com.hhst.youtubelite.saves.domain.SaveRepository? = null,
+    saveRepository: SaveRepository? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(HistoryUiState(query = savedState[QUERY_KEY] ?: "", overlay = savedState.libraryOverlay(),
         live = saveRepository != null, confirmClear = savedState.get<Boolean>("confirmClear") == true))
     val uiState: StateFlow<HistoryUiState> = _uiState.asStateFlow()
-    private val navigation = kotlinx.coroutines.channels.Channel<LibraryNavigationRequest>(Channel.BUFFERED)
-    val navigationRequests: kotlinx.coroutines.flow.Flow<LibraryNavigationRequest> = navigation.receiveAsFlow()
-    private val notices = kotlinx.coroutines.channels.Channel<AppNotice>(Channel.BUFFERED)
-    val actionNotices: kotlinx.coroutines.flow.Flow<AppNotice> = notices.receiveAsFlow()
+    private val navigation = Channel<LibraryNavigationRequest>(Channel.BUFFERED)
+    val navigationRequests: Flow<LibraryNavigationRequest> = navigation.receiveAsFlow()
+    private val notices = Channel<AppNotice>(Channel.BUFFERED)
+    val actionNotices: Flow<AppNotice> = notices.receiveAsFlow()
     /** Live save flow for the entry menu; null in fixture builds, where typed exits stay the seam. */
     val saveSheet = saveRepository?.let {
-        com.hhst.youtubelite.saves.presentation.SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
+        SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
     }
     val writes = WriteFeedback()
     private var actionJob: Job? = null
@@ -406,16 +484,16 @@ class HistoryViewModel(
         saveSheet?.resetSession()
         savedState["confirmClear"] = false
         showOverlay(LibraryOverlay.None)
-        _uiState.update { it.copy(confirmClear = false, undo = null, verification = null) }
-        _uiState.update { it.copy(content = HistoryContent.SignedOut(SignedOutPrompts.forContent("history")),
-            append = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+        _uiState.update { it.copy(confirmClear = false, undo = null, verification = null, refreshing = false, refreshFailed = false) }
+        _uiState.update { it.copy(content = if (value || repository.supportsLocal) HistoryContent.Loading else HistoryContent.SignedOut(SignedOutPrompts.forContent("history")),
+            append = AppendState.Idle) }
         if (value || repository.supportsLocal) refresh()
     }
 
     fun onAction(action: LibraryAction) {
         when (action) {
             LibraryAction.Retry -> refresh()
-            LibraryAction.DismissVerification -> _uiState.update { it.copy(verification = null) }
+            LibraryAction.DismissVerification -> _uiState.update { it.copy(verification = null, refreshFailed = false) }
             is LibraryAction.OpenVerification -> navigation.trySend(LibraryNavigationRequest.OpenVerification(action.challengeUrl))
             LibraryAction.LoadHistoryNext -> loadHistoryNext()
             LibraryAction.OpenSearch -> showOverlay(LibraryOverlay.Search)
@@ -447,7 +525,7 @@ class HistoryViewModel(
                 (_uiState.value.content as? HistoryContent.Ready)?.page?.entries
                     .orEmpty()
                     .firstOrNull { it.videoId == action.videoId }
-                    ?.let { com.hhst.youtubelite.watch.domain.WatchProvisionalStore.put(it.toProvisional()) }
+                    ?.let { WatchProvisionalStore.put(it.toProvisional()) }
                 navigation.trySend(LibraryNavigationRequest.Watch(action.videoId))
             }
             is LibraryAction.OpenChannel -> navigation.trySend(LibraryNavigationRequest.Channel(action.channelId))
@@ -469,8 +547,7 @@ class HistoryViewModel(
             LibraryAction.VoiceSearch -> navigation.trySend(LibraryNavigationRequest.VoiceSearch)
             LibraryAction.UndoHistoryRemove -> undoHistoryRemove()
             LibraryAction.DismissUndo -> _uiState.update { it.copy(undo = null) }
-            // Unreachable from the history screen: it has no account menu, tab row or playlist
-            // rows. No `else`: a new action must fail to compile here.
+            // Unreachable from the history screen: no account menu, tab row, or playlist rows. No `else`: a new action must fail to compile here.
             LibraryAction.OpenAccountMenu, is LibraryAction.AccountSelected,
             LibraryAction.OpenHistory, LibraryAction.OpenPlaylists,
             LibraryAction.OpenWatchLater, LibraryAction.OpenLiked, LibraryAction.OpenDownloads, LibraryAction.OpenQueue,
@@ -484,11 +561,11 @@ class HistoryViewModel(
     private fun loadHistoryNext() {
         val ready = _uiState.value.content as? HistoryContent.Ready ?: return
         val cursor = ready.page.nextKey ?: return
-        if (_uiState.value.append == com.hhst.youtubelite.home.domain.AppendState.Loading) return
+        if (_uiState.value.refreshing || _uiState.value.append == AppendState.Loading) return
         appendJob?.cancel()
         val requestGeneration = generation
         val previousWrite = actionJob
-        _uiState.update { it.copy(append = com.hhst.youtubelite.home.domain.AppendState.Loading) }
+        _uiState.update { it.copy(append = AppendState.Loading) }
         appendJob = viewModelScope.launch {
             try {
                 previousWrite?.join()
@@ -500,20 +577,21 @@ class HistoryViewModel(
                 val existingIds = ready.page.entries.mapTo(hashSetOf()) { it.id }
                 emptyAppends = if (page.entries.any { it.id !in existingIds }) 0 else emptyAppends + 1
                 val nextKey = continuations.nextAfter(cursor, page.nextKey)
-                val nextAppend = if (nextKey != null && emptyAppends >= MAX_EMPTY_APPENDS)
-                    com.hhst.youtubelite.home.domain.AppendState.Failed else com.hhst.youtubelite.home.domain.AppendState.Idle
+                val nextAppend = if (nextKey != null && (page.sourceRetryPending || emptyAppends >= MAX_EMPTY_APPENDS))
+                    AppendState.Failed else AppendState.Idle
                 _uiState.update { current ->
                     val existing = (current.content as? HistoryContent.Ready)?.page ?: return@update current
                     current.copy(content = HistoryContent.Ready(existing.copy(
-                        entries = (existing.entries + page.entries).distinctBy { it.id },
-                        nextKey = nextKey)),
+                        entries = mergeHistory(existing.entries, page.entries),
+                        nextKey = nextKey,
+                        sourceRetryPending = page.sourceRetryPending)),
                         append = nextAppend)
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                if (requestGeneration == generation) _uiState.update {
-                    it.copy(append = com.hhst.youtubelite.home.domain.AppendState.Failed)
-                }
+            } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation) _uiState.update { it.copy(append = AppendState.Failed) }
+                throw cancelled
+            } catch (_: Exception) {
+                if (requestGeneration == generation) _uiState.update { it.copy(append = AppendState.Failed) }
             }
         }
     }
@@ -536,11 +614,11 @@ class HistoryViewModel(
                 notices.trySend(AppNotice.Message(
                     if (paused) "Watch history paused." else "Watch history resumed."))
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) {
+            catch (_: SignInRequiredException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.SignIn)
                 }
-            } catch (_: com.hhst.youtubelite.watch.domain.UnconfirmedActionException) {
+            } catch (_: UnconfirmedActionException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.Message("The server did not confirm this change. Please refresh before trying again."))
                 }
@@ -574,15 +652,15 @@ class HistoryViewModel(
                 appendJob?.cancel()
                 emptyAppends = 0
                 continuations.clear()
-                _uiState.update { it.copy(content = HistoryContent.Empty(), undo = null,
-                    append = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+                _uiState.update { it.copy(content = HistoryContent.Empty(), undo = null, refreshing = false, refreshFailed = false,
+                    append = AppendState.Idle) }
                 notices.trySend(AppNotice.Message("Watch history cleared."))
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) {
+            catch (_: SignInRequiredException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.SignIn)
                 }
-            } catch (_: com.hhst.youtubelite.watch.domain.UnconfirmedActionException) {
+            } catch (_: UnconfirmedActionException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.Message("The server did not confirm this removal. Please refresh before trying again."))
                 }
@@ -622,11 +700,11 @@ class HistoryViewModel(
                         undo = removed)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) {
+            catch (_: SignInRequiredException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.SignIn)
                 }
-            } catch (_: com.hhst.youtubelite.watch.domain.UnconfirmedActionException) {
+            } catch (_: UnconfirmedActionException) {
                 if (request == sessionEpoch) {
                     notices.trySend(AppNotice.Message("The server did not confirm this removal. Please refresh before trying again."))
                 }
@@ -687,8 +765,13 @@ class HistoryViewModel(
         emptyAppends = 0
         val request = ++generation
         val previousWrite = actionJob
+        val retain = when (_uiState.value.content) {
+            is HistoryContent.Ready, is HistoryContent.Empty -> true
+            else -> false
+        }
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(content = HistoryContent.Loading, append = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+            _uiState.update { it.copy(content = if (retain) it.content else HistoryContent.Loading,
+                refreshing = retain, refreshFailed = false, append = AppendState.Idle) }
             runCatching {
                 previousWrite?.join()
                 currentCoroutineContext().ensureActive()
@@ -701,13 +784,21 @@ class HistoryViewModel(
                         page.entries.isEmpty() && page.nextKey == null -> HistoryContent.Empty()
                         else -> HistoryContent.Ready(page)
                     }
-                    _uiState.update { it.copy(content = content) }
+                    _uiState.update { it.copy(content = content, refreshing = false, verification = null,
+                        append = if (page.sourceRetryPending) AppendState.Failed else AppendState.Idle) }
                 },
-                onFailure = { failure -> if (failure is CancellationException) throw failure
+                onFailure = { failure ->
+                    if (failure is CancellationException) {
+                        if (request == generation) _uiState.update {
+                            it.copy(content = if (retain) it.content else HistoryContent.Failed, refreshing = false)
+                        }
+                        throw failure
+                    }
                     if (request != generation) return@fold
-                    val challenge = (failure as? com.hhst.youtubelite.data.media.MediaException)
+                    val challenge = (failure as? MediaException)
                         ?.let(::trafficChallenge)
-                    _uiState.update { it.copy(content = HistoryContent.Failed, verification = challenge ?: it.verification) } },
+                    _uiState.update { it.copy(content = if (retain) it.content else HistoryContent.Failed,
+                        refreshing = false, refreshFailed = retain, verification = challenge ?: it.verification) } },
             )
         }
     }
@@ -726,8 +817,8 @@ class CollectionViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(CollectionUiState(query = savedState[QUERY_KEY] ?: "", overlay = savedState.libraryOverlay()))
     val uiState: StateFlow<CollectionUiState> = _uiState.asStateFlow()
-    private val navigation = kotlinx.coroutines.channels.Channel<LibraryNavigationRequest>(Channel.BUFFERED)
-    val navigationRequests: kotlinx.coroutines.flow.Flow<LibraryNavigationRequest> = navigation.receiveAsFlow()
+    private val navigation = Channel<LibraryNavigationRequest>(Channel.BUFFERED)
+    val navigationRequests: Flow<LibraryNavigationRequest> = navigation.receiveAsFlow()
 
     private var loadJob: Job? = null
     private var appendJob: Job? = null
@@ -753,15 +844,16 @@ class CollectionViewModel(
         ++generation
         loadJob?.cancel()
         appendJob?.cancel()
-        _uiState.update { it.copy(verification = null, content = CollectionContent.SignedOut(SignedOutPrompts.forContent("playlists")),
-            append = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+        _uiState.update { it.copy(verification = null, refreshing = false, refreshFailed = false,
+            content = if (value || repository.supportsLocal) CollectionContent.Loading else CollectionContent.SignedOut(SignedOutPrompts.forContent("playlists")),
+            append = AppendState.Idle) }
         if (value || repository.supportsLocal) refresh()
     }
 
     fun onAction(action: LibraryAction) {
         when (action) {
             LibraryAction.Retry -> refresh()
-            LibraryAction.DismissVerification -> _uiState.update { it.copy(verification = null) }
+            LibraryAction.DismissVerification -> _uiState.update { it.copy(verification = null, refreshFailed = false) }
             is LibraryAction.OpenVerification -> navigation.trySend(LibraryNavigationRequest.OpenVerification(action.challengeUrl))
             LibraryAction.LoadCollectionNext -> loadCollectionNext()
             LibraryAction.OpenSearch -> showOverlay(LibraryOverlay.Search)
@@ -779,8 +871,7 @@ class CollectionViewModel(
             LibraryAction.SignIn -> navigation.trySend(LibraryNavigationRequest.SignIn)
             is LibraryAction.OpenPlaylist -> navigation.trySend(LibraryNavigationRequest.Playlist(action.playlistId))
             LibraryAction.VoiceSearch -> navigation.trySend(LibraryNavigationRequest.VoiceSearch)
-            // Unreachable from the collection screen: it has no account menu, tab row, video
-            // rows or history management. No `else`: a new action must fail to compile here.
+            // Unreachable from the collection screen: no account menu, tab row, or history management. No `else`: a new action must fail to compile here.
             LibraryAction.OpenAccountMenu, is LibraryAction.AccountSelected,
             LibraryAction.OpenHistory, LibraryAction.OpenPlaylists,
             LibraryAction.OpenWatchLater, LibraryAction.OpenLiked, LibraryAction.OpenDownloads, LibraryAction.OpenQueue,
@@ -797,10 +888,10 @@ class CollectionViewModel(
     private fun loadCollectionNext() {
         val ready = _uiState.value.content as? CollectionContent.Ready ?: return
         val cursor = ready.nextKey ?: return
-        if (_uiState.value.append == com.hhst.youtubelite.home.domain.AppendState.Loading) return
+        if (_uiState.value.refreshing || _uiState.value.append == AppendState.Loading) return
         appendJob?.cancel()
         val requestGeneration = generation
-        _uiState.update { it.copy(append = com.hhst.youtubelite.home.domain.AppendState.Loading) }
+        _uiState.update { it.copy(append = AppendState.Loading) }
         appendJob = viewModelScope.launch {
             try {
                 val page = repository.playlistsNext(cursor)
@@ -809,7 +900,7 @@ class CollectionViewModel(
                 emptyAppends = if (page.playlists.any { it.id !in existingIds }) 0 else emptyAppends + 1
                 val nextKey = continuations.nextAfter(cursor, page.nextKey)
                 val nextAppend = if (nextKey != null && emptyAppends >= MAX_EMPTY_APPENDS)
-                    com.hhst.youtubelite.home.domain.AppendState.Failed else com.hhst.youtubelite.home.domain.AppendState.Idle
+                    AppendState.Failed else AppendState.Idle
                 _uiState.update { current ->
                     val existing = (current.content as? CollectionContent.Ready) ?: return@update current
                     current.copy(content = existing.copy(
@@ -817,11 +908,11 @@ class CollectionViewModel(
                         nextKey = nextKey),
                         append = nextAppend)
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                if (requestGeneration == generation) _uiState.update {
-                    it.copy(append = com.hhst.youtubelite.home.domain.AppendState.Failed)
-                }
+            } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation) _uiState.update { it.copy(append = AppendState.Failed) }
+                throw cancelled
+            } catch (_: Exception) {
+                if (requestGeneration == generation) _uiState.update { it.copy(append = AppendState.Failed) }
             }
         }
     }
@@ -844,21 +935,33 @@ class CollectionViewModel(
         appendJob?.cancel()
         emptyAppends = 0
         val request = ++generation
+        val retain = when (_uiState.value.content) {
+            is CollectionContent.Ready, is CollectionContent.Empty -> true
+            else -> false
+        }
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(content = CollectionContent.Loading, append = com.hhst.youtubelite.home.domain.AppendState.Idle) }
-            runCatching { repository.playlists() }.fold(
+            _uiState.update { it.copy(content = if (retain) it.content else CollectionContent.Loading,
+                refreshing = retain, refreshFailed = false, append = AppendState.Idle) }
+            runCatching { repository.playlists().also { currentCoroutineContext().ensureActive() } }.fold(
                 onSuccess = { page ->
                     if (request != generation) return@fold
                     continuations.clear()
                     val content = if (page.playlists.isEmpty() && page.nextKey == null) CollectionContent.Empty()
                         else CollectionContent.Ready(page.playlists, page.nextKey)
-                    _uiState.update { it.copy(content = content) }
+                    _uiState.update { it.copy(content = content, refreshing = false, verification = null) }
                 },
-                onFailure = { failure -> if (failure is CancellationException) throw failure
+                onFailure = { failure ->
+                    if (failure is CancellationException) {
+                        if (request == generation) _uiState.update {
+                            it.copy(content = if (retain) it.content else CollectionContent.Failed, refreshing = false)
+                        }
+                        throw failure
+                    }
                     if (request != generation) return@fold
-                    val challenge = (failure as? com.hhst.youtubelite.data.media.MediaException)
+                    val challenge = (failure as? MediaException)
                         ?.let(::trafficChallenge)
-                    _uiState.update { it.copy(content = CollectionContent.Failed, verification = challenge ?: it.verification) } },
+                    _uiState.update { it.copy(content = if (retain) it.content else CollectionContent.Failed,
+                        refreshing = false, refreshFailed = retain, verification = challenge ?: it.verification) } },
             )
         }
     }

@@ -1,30 +1,30 @@
 package com.hhst.youtubelite.shorts.presentation
 
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -32,19 +32,33 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.content.KeywordContent
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.ui.components.AppTextButton
+import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
 import com.hhst.youtubelite.library.presentation.LibraryError
 import com.hhst.youtubelite.shorts.domain.ShortItem
 import com.hhst.youtubelite.shorts.domain.ShortsAction
 import com.hhst.youtubelite.shorts.domain.ShortsContent
 import com.hhst.youtubelite.shorts.domain.ShortsUiState
-import com.hhst.youtubelite.ui.design.AppIconButton
+import com.hhst.youtubelite.ui.design.ActionProgress
 import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.AppIconButton
 import com.hhst.youtubelite.ui.design.AppText
+import com.hhst.youtubelite.ui.design.Artwork
+import com.hhst.youtubelite.ui.design.DarkAppPalette
 import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.LocalAppColors
+import com.hhst.youtubelite.ui.design.SkeletonBox
+import com.hhst.youtubelite.ui.design.SkeletonCircle
+import com.hhst.youtubelite.ui.design.SkeletonPill
+import com.hhst.youtubelite.ui.design.SkeletonRadius
+import com.hhst.youtubelite.ui.design.SkeletonTextLine
 import com.hhst.youtubelite.ui.design.SubscribeButton
-import androidx.compose.ui.res.stringResource
 import com.hhst.youtubelite.ui.design.appDescription
-import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
+import com.hhst.youtubelite.ui.design.rememberShimmerBrush
+import com.hhst.youtubelite.ui.theme.AppTheme
+import com.hhst.youtubelite.watch.domain.VideoRating
 
 @Composable
 fun ShortsScreen(state: ShortsUiState, onAction: (ShortsAction) -> Unit, modifier: Modifier = Modifier,
@@ -55,38 +69,63 @@ fun ShortsScreen(state: ShortsUiState, onAction: (ShortsAction) -> Unit, modifie
     Box(modifier.fillMaxSize().background(Color.Black).testTag("shorts-screen")) {
         when (val content = state.content) {
             ShortsContent.Loading -> ShortsSkeleton()
-            ShortsContent.Failed -> androidx.compose.runtime.CompositionLocalProvider(
-                com.hhst.youtubelite.ui.design.LocalAppColors provides com.hhst.youtubelite.ui.design.DarkAppPalette,
+            ShortsContent.Failed -> CompositionLocalProvider(
+                LocalAppColors provides DarkAppPalette,
             ) {
-                com.hhst.youtubelite.ui.theme.AppTheme(darkTheme = true) {
+                AppTheme(darkTheme = true) {
                     LibraryError("shorts-error") { onAction(ShortsAction.Retry) }
                 }
             }
             ShortsContent.Empty -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 AppText(stringResource(R.string.ui_no_shorts_available), color = Color.White, size = 16, line = 22)
             }
-            is ShortsContent.Ready -> ShortsPager(content.page.items, state.currentItemId, onAction, videoContent, isVideoReady, playbackControls, state, onSwipeStart, onSwipeCancel)
+            is ShortsContent.Ready -> if (content.page.items.isEmpty()) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    AppText(stringResource(R.string.keyword_filter_hidden), color = Color.White, size = 16, line = 22)
+                    if (content.page.nextKey != null) AppTextButton(onClick = { onAction(ShortsAction.LoadMore) }, enabled = !state.appendLoading) {
+                        AppText(stringResource(R.string.load_more), color = Color.White)
+                    }
+                }
+            } else ShortsPager(content.page.items, state.currentItemId, onAction, videoContent, isVideoReady, playbackControls, state, onSwipeStart, onSwipeCancel)
         }
     }
 }
 
 @Composable
 private fun ShortsSkeleton() {
-    val ghost = Color(0xFF272727)
-    Box(Modifier.fillMaxSize().background(Color.Black).testTag("shorts-skeleton").clearAndSetSemantics {}
-        .windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 80.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val brush = rememberShimmerBrush(darkSurface = true)
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.Black).testTag("shorts-skeleton").clearAndSetSemantics {}
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        SkeletonCircle(
+            40.dp,
+            brush,
+            Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+        )
+        Column(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = 16.dp, end = 64.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(36.dp).background(ghost, CircleShape))
-                Box(Modifier.width(112.dp).height(16.dp).background(ghost, RoundedCornerShape(4.dp)))
+                SkeletonCircle(32.dp, brush)
+                SkeletonBox(Modifier.width(108.dp).height(14.dp), SkeletonRadius.SUBTITLE, brush)
+                SkeletonPill(width = 76.dp, height = 28.dp, brush = brush)
             }
-            Box(Modifier.fillMaxWidth().height(16.dp).background(ghost, RoundedCornerShape(4.dp)))
-            Box(Modifier.fillMaxWidth(0.65f).height(16.dp).background(ghost, RoundedCornerShape(4.dp)))
+            SkeletonTextLine(0.92f, 15.dp, SkeletonRadius.TITLE, brush)
+            SkeletonTextLine(0.60f, 15.dp, SkeletonRadius.TITLE, brush)
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            repeat(4) { Box(Modifier.size(40.dp).background(ghost, CircleShape)) }
+        Column(
+            Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = minOf(76.dp, maxHeight / 5)),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            repeat(3) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SkeletonCircle(40.dp, brush)
+                    SkeletonBox(Modifier.width(26.dp).height(10.dp), SkeletonRadius.SUBTITLE, brush)
+                }
+            }
         }
     }
 }
@@ -107,16 +146,14 @@ private fun ShortsPager(items: List<ShortItem>, startItemId: String?, onAction: 
         val index = items.indexOfFirst { it.id == state.currentItemId }
         if (index >= 0 && index != pagerState.settledPage) pagerState.scrollToPage(index)
     }
-    // Keyed on the pager only: hydration and appends mutate `items`, and a
-    // restart here would replay SelectItem for the settled page.
+    // Keyed on the pager only: hydration and appends mutate `items`, and a restart here would replay SelectItem for the settled page.
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { page ->
             currentItems.getOrNull(page)?.let { currentAction(ShortsAction.SelectItem(it.id)) }
             if (page >= currentItems.size - 3) currentAction(ShortsAction.LoadMore)
         }
     }
-    // A swipe silences the settled short while it is in progress; one that
-    // settles back onto the short it started on resumes it.
+    // A swipe silences the settled short while in progress; one that settles back onto the short it started on resumes it.
     LaunchedEffect(pagerState) {
         var holding = false
         snapshotFlow { pagerState.isScrollInProgress }.collect { scrolling ->
@@ -131,9 +168,7 @@ private fun ShortsPager(items: List<ShortItem>, startItemId: String?, onAction: 
         }
     }
     Box(Modifier.fillMaxSize()) {
-    // Keep one neighbor composed so a fast fling lands on its cover instead of
-    // an unpainted window background; the video surface still attaches to the
-    // settled page only.
+    // Keep one neighbor composed so a fast fling lands on its cover instead of an unpainted window background; the video surface still attaches to the settled page only.
     VerticalPager(state = pagerState, key = { items[it].id }, beyondViewportPageCount = 1,
         modifier = Modifier.fillMaxSize().testTag("shorts-pager")) { page ->
         ShortPage(items[page], onAction, if (page == pagerState.settledPage) videoContent else null,
@@ -142,17 +177,21 @@ private fun ShortsPager(items: List<ShortItem>, startItemId: String?, onAction: 
             playbackControls = if (page == pagerState.settledPage) playbackControls?.let { controls ->
                 { id -> controls(id, !pagerState.isScrollInProgress && id == state.currentItemId) }
             } else null,
-            rating = state.ratings[items[page].id] ?: com.hhst.youtubelite.watch.domain.VideoRating.None,
+            rating = state.ratings[items[page].id] ?: VideoRating.None,
             subscribed = state.subscriptions[items[page].channelId] == true,
             subscribePending = items[page].channelId in state.subscriptionsPending,
             ratingPending = items[page].id in state.ratingsPending)
     }
-    if (state.appendFailed) AppText(androidx.compose.ui.res.stringResource(R.string.retry),
+    if (state.appendFailed) AppText(stringResource(R.string.retry),
         Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(bottom = 16.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF272727))
             .clickable(role = Role.Button) { onAction(ShortsAction.RetryMore) }
             .heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 12.dp)
             .testTag("shorts-append-retry"), color = Color.White)
+    else if (state.filterPagePending) AppTextButton(onClick = { onAction(ShortsAction.LoadMore) },
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).testTag("shorts-filter-more")) {
+        AppText(stringResource(R.string.load_more), color = Color.White)
+    }
     }
 }
 
@@ -161,15 +200,22 @@ private fun ShortPage(item: ShortItem, onAction: (ShortsAction) -> Unit, videoCo
     showArtwork: Boolean = true,
     videoReady: Boolean = false,
     playbackControls: (@Composable (String) -> Unit)? = null,
-    rating: com.hhst.youtubelite.watch.domain.VideoRating = com.hhst.youtubelite.watch.domain.VideoRating.None,
+    rating: VideoRating = VideoRating.None,
     subscribed: Boolean = false, subscribePending: Boolean = false, ratingPending: Boolean = false, menuVisible: Boolean = true) {
+    val filterState by KeywordFilters.state.collectAsState()
+    val displayTitle = rememberDeArrowTitle(item.id, item.title)
+    val filtered = !KeywordContent.allows(item) || filterState.rules.blocks(displayTitle)
+    LaunchedEffect(item.id, filtered) {
+        if (filtered) onAction(ShortsAction.ContentFiltered(item.id))
+    }
+    if (filtered) return
     Box(Modifier.fillMaxSize().testTag("short-page-${item.id}")) {
         videoContent?.invoke(item.id)
         if (!videoReady) {
             val cover = Modifier.fillMaxSize().background(Color.Black).testTag("short-cover-${item.id}")
             // Live pages only reveal decoder output, including neighbors during a swipe.
             if (!showArtwork) Box(cover)
-            else com.hhst.youtubelite.ui.design.Artwork(item.artwork,
+            else Artwork(item.artwork,
                 cover.appDescription(R.string.a11y_play_title, item.title), contentScale = ContentScale.Fit)
         }
         Box(Modifier.matchParentSize().background(
@@ -184,8 +230,8 @@ private fun ShortPage(item: ShortItem, onAction: (ShortsAction) -> Unit, videoCo
         Column(Modifier.align(Alignment.BottomEnd).width(railWidth)
             .padding(end = 8.dp, bottom = minOf(76.dp, maxHeight / 5))
             .heightIn(max = (maxHeight - 48.dp).coerceAtLeast(0.dp)).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            RailAction(AppIcon.Like, stringResource(R.string.ui_like_1_s , item.title), item.likes,
-                tinted = rating == com.hhst.youtubelite.watch.domain.VideoRating.Like, pending = ratingPending,
+            RailAction(if (rating == VideoRating.Like) AppIcon.LikeFilled else AppIcon.Like, stringResource(R.string.ui_like_1_s , item.title), item.likes,
+                tinted = rating == VideoRating.Like, pending = ratingPending,
                 onClick = { onAction(ShortsAction.Like(item.id)) })
             Spacer(Modifier.height(12.dp))
             RailAction(AppIcon.Comment, stringResource(R.string.ui_comments_for_1_s , item.title), item.comments, onClick = {
@@ -213,7 +259,7 @@ private fun ShortPage(item: ShortItem, onAction: (ShortsAction) -> Unit, videoCo
                     pending = subscribePending, onDarkSurface = true,
                     testTag = "short-subscribe-${item.id}", channelId = item.channelId)
             }
-            AppText(rememberDeArrowTitle(item.id, item.title), Modifier.padding(top = 8.dp).testTag("short-title-${item.id}"),
+            AppText(displayTitle, Modifier.padding(top = 8.dp).testTag("short-title-${item.id}"),
                 size = 14, line = 20, color = Color.White, maxLines = 3)
         }
         }
@@ -225,7 +271,7 @@ private fun RailAction(icon: AppIcon, description: String, label: String, onClic
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(40.dp).clickable(enabled = !pending, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-            if (pending) com.hhst.youtubelite.ui.design.ActionProgress(color = Color.White)
+            if (pending) ActionProgress(color = Color.White)
             else AppIcon(icon, color = if (tinted) DesignTokens.Red else Color.White)
         }
         if (label.isNotEmpty()) {
@@ -236,14 +282,4 @@ private fun RailAction(icon: AppIcon, description: String, label: String, onClic
             Spacer(Modifier.height(16.dp))
         }
     }
-}
-
-@Composable
-private fun Image(asset: String, modifier: Modifier, description: String) {
-    com.hhst.youtubelite.ui.design.Artwork(asset, modifier.semantics { contentDescription = description })
-}
-
-@Composable
-private fun Artwork(asset: String, modifier: Modifier) {
-    com.hhst.youtubelite.ui.design.Artwork(asset, modifier)
 }

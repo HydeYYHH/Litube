@@ -4,16 +4,18 @@ import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.post.data.FixturePostRepository
 import com.hhst.youtubelite.post.data.PostScenario
 import com.hhst.youtubelite.post.domain.*
-import com.hhst.youtubelite.watch.domain.VideoRating
 import com.hhst.youtubelite.post.presentation.PostDetailViewModel
+import com.hhst.youtubelite.watch.domain.VideoRating
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.*
@@ -49,14 +51,14 @@ class PostDetailViewModelTest {
     @Test fun authorizationRefreshKeepsContentAndWaitsBeforeWriting() = runTest {
         val identity = PostIdentity("studio", "post")
         val original = FixturePostRepository.sampleDetail(identity)!!
-        val opening = kotlinx.coroutines.CompletableDeferred<PostDetail>()
+        val opening = CompletableDeferred<PostDetail>()
         var reads = 0
         var writes = 0
         val repository = object : PostRepository by FixturePostRepository(), PostActions {
             override suspend fun post(identity: PostIdentity): PostDetail = if (++reads == 1) original else opening.await()
             override suspend fun rate(identity: PostIdentity, rating: VideoRating, previous: VideoRating): PostDetail {
                 writes++
-                return original.copy(rating = com.hhst.youtubelite.watch.domain.VideoRating.Like)
+                return original.copy(rating = VideoRating.Like)
             }
             override suspend fun vote(identity: PostIdentity, option: Int, selected: Boolean): PostDetail = error("Unexpected vote")
         }
@@ -86,7 +88,7 @@ class PostDetailViewModelTest {
         var writes = 0
         val repository = object : PostRepository by FixturePostRepository(), PostActions {
             override suspend fun post(identity: PostIdentity): PostDetail {
-                if (fail) throw java.io.IOException("offline")
+                if (fail) throw IOException("offline")
                 return original
             }
             override suspend fun rate(identity: PostIdentity, rating: VideoRating, previous: VideoRating): PostDetail { writes++; return original }
@@ -110,7 +112,7 @@ class PostDetailViewModelTest {
     }
 
     @Test fun productionRatingWaitsForConfirmationAndRejectsDuplicateTaps() = runTest {
-        val reply = kotlinx.coroutines.CompletableDeferred<PostDetail>()
+        val reply = CompletableDeferred<PostDetail>()
         var calls = 0
         val repository = object : PostRepository by FixturePostRepository(), PostActions {
             override suspend fun rate(identity: PostIdentity, rating: VideoRating, previous: VideoRating): PostDetail { calls++; return reply.await() }
@@ -126,11 +128,11 @@ class PostDetailViewModelTest {
         assertTrue(vm.uiState.value.actionPending)
         assertEquals(PostDetailAction.Like, vm.uiState.value.pendingAction)
         assertEquals(original, vm.uiState.value.post)
-        reply.complete(original.copy(rating = com.hhst.youtubelite.watch.domain.VideoRating.Like))
+        reply.complete(original.copy(rating = VideoRating.Like))
         advanceUntilIdle()
         assertFalse(vm.uiState.value.actionPending)
         assertNull(vm.uiState.value.pendingAction)
-        assertEquals(com.hhst.youtubelite.watch.domain.VideoRating.Like, vm.uiState.value.post?.rating)
+        assertEquals(VideoRating.Like, vm.uiState.value.post?.rating)
     }
 
     @Test fun missingPostAuthorizationRequestsSignInWithoutChangingTheRating() = runTest {

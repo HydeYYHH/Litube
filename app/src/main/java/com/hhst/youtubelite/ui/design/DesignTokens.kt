@@ -1,29 +1,45 @@
 package com.hhst.youtubelite.ui.design
 
-import androidx.activity.compose.setContent
+import android.graphics.Bitmap
 
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
+import java.util.EnumMap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -36,18 +52,23 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.unit.Density
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.hhst.youtubelite.R
-import androidx.annotation.StringRes
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.ui.components.VerifiedAccountAvatar
+import com.hhst.youtubelite.ui.theme.AppAppearance
+import com.hhst.youtubelite.ui.theme.AppStyle
+import com.hhst.youtubelite.ui.theme.AppTheme as ThemeAppTheme
 import kotlin.math.ceil
 
 object DesignTokens {
-    // Colors resolve through the shared palette so every screen follows one theme entry.
     val Background: Color @Composable get() = LocalAppColors.current.background
-    val Panel: Color @Composable get() = com.hhst.youtubelite.ui.theme.AppStyle.Panel
+    val Panel: Color @Composable get() = AppStyle.Panel
     val Ink: Color @Composable get() = LocalAppColors.current.ink
     val Secondary: Color @Composable get() = LocalAppColors.current.secondary
     /** Grey inset containers (chips, fields, cards); use [Panel] for an overlay's body. */
@@ -79,24 +100,26 @@ object DesignTokens {
 /** The one theme entry: follows the appearance setting and shares the color palette. */
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
-    val darkTheme = com.hhst.youtubelite.ui.theme.AppAppearance.dark ?: androidx.compose.foundation.isSystemInDarkTheme()
+    val darkTheme = AppAppearance.dark ?: isSystemInDarkTheme()
     val context = LocalContext.current
     // Re-read on every resume: the system animator scale may change while the process lives.
     val motion = remember { mutableStateOf(readMotionScale(context.contentResolver)) }
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+    LifecycleResumeEffect(Unit) {
         motion.value = readMotionScale(context.contentResolver)
         onPauseOrDispose { }
     }
-    CompositionLocalProvider(LocalAppColors provides if (darkTheme) DarkAppPalette else LightAppPalette,
-        LocalMotionScale provides motion.value, LocalHideShorts provides rememberHideShorts()) {
-        com.hhst.youtubelite.ui.theme.AppTheme(darkTheme = darkTheme) { content() }
+    CompositionLocalProvider(LocalMotionScale provides motion.value, LocalHideShorts provides rememberHideShorts()) {
+        ThemeAppTheme(darkTheme = darkTheme) { NavigationScrollScope { content() } }
     }
 }
 
-fun androidx.activity.ComponentActivity.setAppContent(content: @Composable () -> Unit) {
+fun ComponentActivity.setAppContent(content: @Composable () -> Unit) {
+    val verifiedAvatar = !ContentRepositories.fixtures(intent)
     setContent {
         AppTheme {
-            Box(Modifier.fillMaxSize().background(DesignTokens.Background)) { content() }
+            VerifiedAccountAvatar(verifiedAvatar) {
+                Box(Modifier.fillMaxSize().background(DesignTokens.Background)) { content() }
+            }
         }
     }
 }
@@ -107,17 +130,17 @@ fun Modifier.messageCardShadow() = drawWithCache {
     val sigma = 8.dp.toPx()
     val blur = ((sigma - 0.5f) / 0.57735f).coerceAtLeast(0f)
     val padding = ceil(blur * 2).toInt()
-    val bitmap = android.graphics.Bitmap.createBitmap(ceil(size.width).toInt() + 2 * padding,
-        ceil(size.height).toInt() + 2 * padding, android.graphics.Bitmap.Config.ARGB_8888)
-    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    val bitmap = Bitmap.createBitmap(ceil(size.width).toInt() + 2 * padding,
+        ceil(size.height).toInt() + 2 * padding, Bitmap.Config.ARGB_8888)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x33000000
-        maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
     }
     val left = padding.toFloat()
     val top = padding + 4.dp.toPx()
-    android.graphics.Canvas(bitmap).drawRoundRect(left, top, left + size.width, top + size.height, 12.dp.toPx(), 12.dp.toPx(), paint)
+    Canvas(bitmap).drawRoundRect(left, top, left + size.width, top + size.height, 12.dp.toPx(), 12.dp.toPx(), paint)
     val shadow = bitmap.asImageBitmap()
-    onDrawBehind { drawImage(shadow, topLeft = androidx.compose.ui.geometry.Offset(-left, -left)) }
+    onDrawBehind { drawImage(shadow, topLeft = Offset(-left, -left)) }
 }
 
 @Composable
@@ -130,22 +153,6 @@ fun AppText(
     BasicText(text, modifier, style = DesignTokens.text(size, line, weight, color).copy(textAlign = align ?: TextAlign.Start,
         lineHeight = exactLineHeight ?: line.sp),
         maxLines = maxLines, overflow = TextOverflow.Ellipsis)
-}
-
-fun Modifier.headerShadow() = drawWithCache {
-    val blur = ((1.dp.toPx() - 0.5f) / 0.57735f).coerceAtLeast(0.01f)
-    val padding = ceil(blur * 2).toInt()
-    val bitmap = android.graphics.Bitmap.createBitmap(ceil(size.width).toInt() + 2 * padding,
-        ceil(size.height).toInt() + 2 * padding + 4.dp.roundToPx(), android.graphics.Bitmap.Config.ARGB_8888)
-    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x33000000
-        maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
-    }
-    val origin = padding.toFloat()
-    android.graphics.Canvas(bitmap).drawRect(origin + 2.dp.toPx(), origin + 6.dp.toPx(),
-        origin + size.width - 2.dp.toPx(), origin + size.height + 2.dp.toPx(), paint)
-    val shadow = bitmap.asImageBitmap()
-    onDrawBehind { drawImage(shadow, topLeft = androidx.compose.ui.geometry.Offset(-origin, -origin)) }
 }
 
 @Composable
@@ -169,38 +176,39 @@ fun Modifier.appPaneTitle(@StringRes id: Int, vararg args: Any): Modifier {
     return semantics { paneTitle = title }
 }
 
+private val iconPathCache = EnumMap<AppIcon, List<Path>>(AppIcon::class.java)
+
+private fun cachedIconPaths(icon: AppIcon): List<Path> = synchronized(iconPathCache) {
+    iconPathCache.getOrPut(icon) {
+        icon.paths.map { raw ->
+            val path = PathParser().parsePathString(raw).toPath().asAndroidPath()
+            if (icon.sourceUnit != 24f) {
+                val matrix = Matrix()
+                matrix.postScale(24f / icon.sourceUnit, 24f / icon.sourceUnit)
+                matrix.postTranslate(0f, -icon.sourceTop * 24f / icon.sourceUnit)
+                path.transform(matrix)
+            }
+            path.asComposePath()
+        }
+    }
+}
+
 @Composable
 fun AppIcon(icon: AppIcon, modifier: Modifier = Modifier, color: Color = DesignTokens.Ink) {
-    val paths = remember(icon) { icon.paths.map { raw ->
-        val path = PathParser().parsePathString(raw).toPath().asAndroidPath()
-        if (icon.sourceUnit != 24f) {
-            // Map a non-24 source viewport (e.g. viewBox "0 -960 960 960") into 24 units:
-            val matrix = android.graphics.Matrix()
-            matrix.postScale(24f / icon.sourceUnit, 24f / icon.sourceUnit)
-            matrix.postTranslate(0f, -icon.sourceTop * 24f / icon.sourceUnit)
-            path.transform(matrix)
-        }
-        path
-    } }
+    val paths = remember(icon) { cachedIconPaths(icon) }
     val mirrored = icon.mirrorsInRtl && LocalLayoutDirection.current == LayoutDirection.Rtl
-    Spacer(modifier.size(24.dp).drawWithCache {
-        // Cache at the displayed pixel size so vector edges retain anti-aliasing on every renderer.
-        val bitmap = android.graphics.Bitmap.createBitmap(ceil(size.width).toInt().coerceAtLeast(1),
-            ceil(size.height).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color.toArgb()
-            if (icon.strokeWidth > 0f) {
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = icon.strokeWidth
-                strokeCap = android.graphics.Paint.Cap.ROUND
-                strokeJoin = android.graphics.Paint.Join.ROUND
-            }
-        }
-        val canvas = android.graphics.Canvas(bitmap).apply { scale(size.width / 24f, size.height / 24f) }
-        paths.forEach { canvas.drawPath(it, paint) }
-        val raster = bitmap.asImageBitmap()
-        onDrawBehind {
-            if (mirrored) scale(scaleX = -1f, scaleY = 1f) { drawImage(raster) } else drawImage(raster)
+    val drawStyle = remember(icon.strokeWidth) {
+        if (icon.strokeWidth > 0f) Stroke(width = icon.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        else Fill
+    }
+    Spacer(modifier.size(24.dp).drawBehind {
+        val sx = size.width / 24f
+        val sy = size.height / 24f
+        withTransform({
+            if (mirrored) scale(scaleX = -1f, scaleY = 1f)
+            scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero)
+        }) {
+            paths.forEach { path -> drawPath(path = path, color = color, style = drawStyle) }
         }
     })
 }
@@ -231,7 +239,7 @@ fun LitubeMark(modifier: Modifier = Modifier) {
 
 @Composable
 fun LitubeBrand(modifier: Modifier = Modifier) {
-    CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(LocalDensity.current.density, 1f)) {
+    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         LitubeMark(Modifier.size(28.dp))
         Spacer(Modifier.width(3.dp))

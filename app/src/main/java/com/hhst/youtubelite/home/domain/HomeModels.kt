@@ -1,5 +1,13 @@
 package com.hhst.youtubelite.home.domain
 
+import com.hhst.youtubelite.core.VerificationRequired
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveDestination
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient as SerializationTransient
+
+
 /** App-owned models. MediaServiceCore types and Android resources stay at the edges. */
 data class HomePage(
     val items: List<FeedItem>,
@@ -18,9 +26,10 @@ enum class HomeCatalog(val filter: String) {
     }
 }
 
+@Serializable
 sealed interface FeedItem {
     val id: String
-    @kotlinx.serialization.Serializable
+    @Serializable
     data class Video(
         override val id: String,
         val title: String,
@@ -34,17 +43,21 @@ sealed interface FeedItem {
         val age: String? = null,
         val isNew: Boolean = false,
         val avatar: String? = null,
-        @kotlinx.serialization.Transient val notInterestedToken: String? = null,
-        @kotlinx.serialization.Transient val dontRecommendToken: String? = null,
-        @kotlinx.serialization.Transient val feedbackGeneration: Long? = null,
-        @kotlinx.serialization.Transient val menuEndpoint: FeedMenuEndpoint? = null,
+        @SerializationTransient val notInterestedToken: String? = null,
+        @SerializationTransient val dontRecommendToken: String? = null,
+        @SerializationTransient val feedbackGeneration: Long? = null,
+        @SerializationTransient val menuEndpoint: FeedMenuEndpoint? = null,
         val short: Boolean = false,
     ) : FeedItem
+    @Serializable
     data class Mix(override val id: String, val title: String, val authors: String, val artwork: String, val palette: ThumbnailPalette) : FeedItem
-    data class Playlist(val summary: com.hhst.youtubelite.playlist.domain.PlaylistSummary) : FeedItem {
+    @Serializable
+    data class Playlist(val summary: PlaylistSummary) : FeedItem {
         override val id: String get() = "playlist-${summary.id}"
     }
+    @Serializable
     data class Shorts(override val id: String, val videos: List<Video>) : FeedItem
+    @Serializable
     data class Post(
         override val id: String, val author: String, val age: String, val text: String,
         val artwork: String, val images: List<String>, val likes: String, val comments: String,
@@ -52,6 +65,7 @@ sealed interface FeedItem {
     ) : FeedItem
 }
 
+@Serializable
 data class ThumbnailPalette(val stackColor: Int, val badgeColor: Int)
 
 /** Later renderers may omit display fields already recovered for the same video. */
@@ -104,7 +118,7 @@ sealed interface HomeOverlay {
         val description: String = "",
         /** Live mode: the ViewModel owns server choices and writes; the fixture sheet stays request-only. */
         val live: Boolean = false,
-        val choices: List<com.hhst.youtubelite.saves.domain.SaveChoice>? = null,
+        val choices: List<SaveChoice>? = null,
         val choicesFailed: Boolean = false,
         val pending: Boolean = false,
     ) : HomeOverlay
@@ -139,14 +153,14 @@ data class HomeUiState(
     val live: Boolean = false,
     val sessionGeneration: Long? = null,
     /** Set when the feed read came back as a `/sorry` traffic challenge; existing content stays visible. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
 ) {
     val suggestions: List<String> get() = if (query.isBlank()) emptyList() else listOf(
         query.trim(), "${query.trim()} documentary", "${query.trim()} music", "${query.trim()} live",
     ).distinct()
 }
 
-enum class HomeDestination(val label: String) { Home("Home"), Shorts("Shorts"), Subscriptions("Subscriptions"), You("You") }
+enum class HomeDestination(val label: String) { Home("Home"), Music("Music"), Shorts("Shorts"), Subscriptions("Subscriptions"), You("You") }
 enum class FeedMenuAction(val label: String) {
     Queue("Add to queue"), Download("Download"),
     WatchLater("Save to Watch later"), SaveToPlaylist("Save to playlist"), Share("Share"),
@@ -204,8 +218,8 @@ sealed interface HomeAction {
     data class SelectChip(val chip: String) : HomeAction
     data class OpenMenu(val itemId: String, val kind: FeedMenuKind = FeedMenuKind.Video) : HomeAction
     data class MenuSelected(val action: FeedMenuAction) : HomeAction
-    data class SaveDestinationSelected(val destination: com.hhst.youtubelite.saves.domain.SaveDestination) : HomeAction
-    data class SaveChoiceToggled(val choice: com.hhst.youtubelite.saves.domain.SaveChoice) : HomeAction
+    data class SaveDestinationSelected(val destination: SaveDestination) : HomeAction
+    data class SaveChoiceToggled(val choice: SaveChoice) : HomeAction
     data object SaveChoicesRetry : HomeAction
     data object OpenNewPlaylist : HomeAction
     data class SaveDraftChanged(val title: String, val description: String) : HomeAction

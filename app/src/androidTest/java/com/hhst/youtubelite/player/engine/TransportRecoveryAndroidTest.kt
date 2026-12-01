@@ -1,13 +1,15 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.engine
 
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.diagnostics.AndroidDiagnosticState
 import com.hhst.youtubelite.extension.ExtensionManager
@@ -17,6 +19,8 @@ import com.hhst.youtubelite.extractor.Stream
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,11 +32,9 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.*
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.net.SocketTimeoutException
-import java.util.concurrent.atomic.AtomicInteger
 
 class TransportRecoveryAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)

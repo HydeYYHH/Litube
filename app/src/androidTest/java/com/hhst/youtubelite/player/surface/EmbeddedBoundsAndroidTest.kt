@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.player.surface
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -13,7 +14,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
@@ -25,7 +28,7 @@ class EmbeddedBoundsAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<PlayerTestActivity>()
 
     @Test fun embeddedBoundsFollowWidthAndOffsetWithoutReplacingContent() {
-        val store = MiniPlayerStore(com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "embedded-bounds").apply { clearAll() })
+        val store = MiniPlayerStore(PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "embedded-bounds").apply { clearAll() })
         var state by mutableStateOf(PlayerUiState(pageLeftDp = 60, pageTopDp = 48,
             pageWidthDp = 240, pageHeightDp = 135, pageViewportWidthDp = 400))
         var fullscreen by mutableStateOf(false)

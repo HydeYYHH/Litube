@@ -1,7 +1,25 @@
 package com.hhst.youtubelite.explore.domain
 
+import com.hhst.youtubelite.core.VerificationRequired
 import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class ExploreSectionSnapshot(
+    val title: String?,
+    val videos: List<FeedItem.Video>,
+    val playlists: List<PlaylistSummary> = emptyList(),
+)
+
+@Serializable
+data class ExplorePageSnapshot(
+    val category: String,
+    val videos: List<FeedItem.Video>,
+    val sections: List<ExploreSectionSnapshot> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
+)
 
 /** The four category containers the explore entry hosts; no other categories exist. */
 enum class ExploreCategory(val label: String) {
@@ -13,11 +31,11 @@ enum class ExploreCategory(val label: String) {
 data class ExplorePage(
     val category: ExploreCategory,
     val videos: List<FeedItem.Video>,
-    /** Server shelves, in order; empty for fixture feeds. */
+    /** Server shelves, in order. */
     val sections: List<ExploreSection> = emptyList(),
     /** The page-level continuation; null ends the category. */
     val nextKey: String? = null,
-    val playlists: List<com.hhst.youtubelite.playlist.domain.PlaylistSummary> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
 )
 
 /** One server shelf rendered as a carousel row; [nextKey] continues the shelf itself. */
@@ -26,7 +44,7 @@ data class ExploreSection(
     val videos: List<FeedItem.Video>,
     val nextKey: String? = null,
     val append: AppendState = AppendState.Idle,
-    val playlists: List<com.hhst.youtubelite.playlist.domain.PlaylistSummary> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
     val emptyAutoLoads: Int = 0,
 ) {
     val automaticPagingPaused: Boolean get() = emptyAutoLoads >= 3
@@ -46,7 +64,7 @@ data class ExploreUiState(
     val category: ExploreCategory = ExploreCategory.Music,
     val content: ExploreContent = ExploreContent.Loading,
     /** Set when a read came back as a `/sorry` traffic challenge. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
 )
 
 sealed interface ExploreNavigationRequest {

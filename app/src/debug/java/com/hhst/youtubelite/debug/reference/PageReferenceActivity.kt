@@ -1,12 +1,13 @@
 package com.hhst.youtubelite.debug.reference
 
 import android.annotation.SuppressLint
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
@@ -33,7 +34,7 @@ class PageReferenceActivity : ComponentActivity() {
             settings.userAgentString = BrowserUserAgent.from(settings.userAgentString)
             webViewClient = WebViewClient()
             val url = intent.dataString
-            val uri = android.net.Uri.parse(url.orEmpty())
+            val uri = Uri.parse(url.orEmpty())
             require(uri.scheme == "https" && uri.host == "m.youtube.com" && uri.userInfo == null && uri.port in setOf(-1, 443))
             loadUrl(requireNotNull(url))
         }

@@ -1,16 +1,19 @@
 package com.hhst.youtubelite.account
 
 import android.app.Activity
+import android.content.Context
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.account.SignInActivity
-import com.hhst.youtubelite.core.UrlPolicy
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.UrlPolicy
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.library.YouActivity
@@ -30,7 +33,7 @@ class AccountSettingsAndroidTest {
     private var scenario: ActivityScenario<*>? = null
 
     private fun launchYou(): ActivityScenario<YouActivity> {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val context = ApplicationProvider.getApplicationContext<Context>()
         return ActivityScenario.launch<YouActivity>(YouActivity.intent(context, true)
             .putExtra(YouActivity.EXTRA_SCENARIO, LibraryScenario.Content.argument)).also {
             scenario = it
@@ -108,12 +111,11 @@ class AccountSettingsAndroidTest {
         }
         compose.onNodeWithTag("account-signout-confirm").performClick()
         compose.waitForIdle()
-        // Fixture mode performs no session write; the page stays signed in.
         compose.onNodeWithTag("you-library").assertIsDisplayed()
     }
 
-    @Test fun signInOpensTheNativeDeviceCodeFlowInsideTheLoginBoundary() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    @Test fun signInOpensTheWebLoginInsideTheLoginBoundary() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
         val host = ActivityScenario.launch<YouActivity>(YouActivity.intent(context, false))
         scenario = host
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("you-signed-out").fetchSemanticsNodes().isNotEmpty() }
@@ -124,13 +126,13 @@ class AccountSettingsAndroidTest {
             assertEquals(LibraryNavigationRequest.SignIn, it.lastNavigationRequest)
         }
         compose.onNodeWithTag("signin-ready").assertIsDisplayed()
-        compose.onNodeWithTag("signin-code").assertIsDisplayed()
+        compose.onNodeWithTag("signin-continue").assertIsDisplayed()
         var url: String? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             url = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
                 .filterIsInstance<SignInActivity>().single().currentUrl
         }
-        assertFalse("The device flow must request a verification URL", url.isNullOrBlank())
+        assertFalse("The WEB login must expose its browser URL", url.isNullOrBlank())
         assertTrue("the verification URL must stay inside the allowlisted login boundary", UrlPolicy.isLoginUrl(url))
     }
 
@@ -145,7 +147,7 @@ class AccountSettingsAndroidTest {
     }
 
     @Test fun anonymousUsersCanOpenSettingsWithoutSigningIn() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val context = ApplicationProvider.getApplicationContext<Context>()
         val host = ActivityScenario.launch<YouActivity>(YouActivity.intent(context, false))
         scenario = host
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("you-signed-out").fetchSemanticsNodes().isNotEmpty() }
@@ -162,16 +164,22 @@ class AccountSettingsAndroidTest {
         compose.onNodeWithTag("account-action-about").performClick()
         ActivityTestSupport.waitForResumed(compose, AboutActivity::class.java)
         host.onActivity { assertEquals(LibraryNavigationRequest.About, it.lastNavigationRequest) }
+        compose.onNodeWithText(ApplicationProvider.getApplicationContext<Context>().getString(R.string.about_source))
+            .assertIsDisplayed()
+        compose.runOnIdle {
+            val about = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                .filterIsInstance<AboutActivity>().single()
+            assertFalse("The independent About page must leave its activity exit to Android", about.onBackPressedDispatcher.hasEnabledCallbacks())
+        }
     }
 }
 
-/** Native settings are backed by the real preference store, not a display-only mock. */
 class SettingsActivityAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
     private var scenario: ActivityScenario<SettingsActivity>? = null
 
     private fun launch(page: SettingsPage = SettingsPage.Home): ActivityScenario<SettingsActivity> {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val context = ApplicationProvider.getApplicationContext<Context>()
         return ActivityScenario.launch<SettingsActivity>(SettingsActivity.intent(context, page)).also {
             scenario = it
             compose.waitUntil(15_000) {
@@ -245,7 +253,7 @@ class SettingsListenerAndroidTest {
     }
 
     private fun launch(page: SettingsPage) {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val context = ApplicationProvider.getApplicationContext<Context>()
         scenario = ActivityScenario.launch(SettingsActivity.intent(context, page))
         compose.waitUntil(15_000) {
             runCatching { compose.onAllNodesWithTag("settings-screen").fetchSemanticsNodes() }.getOrDefault(emptyList()).isNotEmpty()
@@ -305,7 +313,7 @@ private object ActivityTestSupport {
         return found
     }
 
-    fun waitForResumed(compose: androidx.compose.ui.test.junit4.ComposeTestRule, clazz: Class<out Activity>) {
+    fun waitForResumed(compose: ComposeTestRule, clazz: Class<out Activity>) {
         compose.waitUntil(15_000) { live(clazz).isNotEmpty() }
     }
 
@@ -314,14 +322,5 @@ private object ActivityTestSupport {
         val targets = live(clazz)
         instrumentation.runOnMainSync { targets.forEach { it.finish() } }
         instrumentation.waitForIdleSync()
-    }
-
-    fun intentExtra(clazz: Class<out Activity>, key: String): String? {
-        var value: String? = null
-        val target = live(clazz).firstOrNull()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            value = target?.intent?.getStringExtra(key)
-        }
-        return value
     }
 }

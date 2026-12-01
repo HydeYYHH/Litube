@@ -32,13 +32,8 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.home.HomeActivity
+import com.hhst.youtubelite.navigation.RecordingHeartbeat
 import com.hhst.youtubelite.watch.WatchActivity
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
-import org.junit.Before
-import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -48,6 +43,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
 
 /** Records composited display frames, including SurfaceView, on the real animation clock. */
 // This probe requires the elapsed-clock metadata emitted by API 35 screenrecord.
@@ -74,6 +76,7 @@ class PlayerFrameContinuityAndroidTest {
                         fixture.model.onHideControls()
                     }
                     fixture.await { fixture.model.uiState.value.fullscreen }
+                    fixture.await { fixture.activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED }
                     fixture.instrumentation.runOnMainSync {
                         fixture.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     }
@@ -84,6 +87,7 @@ class PlayerFrameContinuityAndroidTest {
                         fixture.model.onHideControls()
                     }
                     fixture.await { !fixture.model.uiState.value.fullscreen }
+                    fixture.await { fixture.activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED }
                     fixture.instrumentation.runOnMainSync {
                         fixture.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     }
@@ -105,7 +109,6 @@ class PlayerFrameContinuityAndroidTest {
             val switches = fixture.engine.surfaceSwitchCount
             val position = fixture.model.positionState.value
             recordPictures(fixture, "gesture-fullscreen") {
-                // The recorder runs independently: the full gesture and window transition stay inside one recording.
                 swipe(fixture, swipeCoordinates(fixture, up = true))
                 fixture.await { fixture.model.uiState.value.fullscreen }
                 assertLiveSurface(fixture, surface, prepares, switches)
@@ -205,15 +208,14 @@ class PlayerFrameContinuityAndroidTest {
             check(visible.intersect(Rect(windowOrigin[0], windowOrigin[1],
                 windowOrigin[0] + decor.width, windowOrigin[1] + decor.height)) &&
                 visible.intersect(Rect(1, 1, metrics.widthPixels - 1, metrics.heightPixels - 1)))
-            // Starting 400px above the embedded center can leave the screen;
-            // start near the visible bottom so every event stays in bounds.
+            // Starting 400px above the embedded center can leave the screen; start near the visible bottom so every event stays in bounds.
             val fromY = if (up) visible.bottom - minOf(32f, visible.height() * .1f)
                 else visible.exactCenterY()
             val travel = if (up) maxOf(400f, decor.height * .18f) else visible.height() * .25f
             val toY = (fromY + if (up) -travel else travel).coerceIn(1f, metrics.heightPixels - 2f)
             val minimum = decor.height * .14f + ViewConfiguration.get(fixture.activity).scaledTouchSlop
             assertTrue("The in-bounds swipe must pass the 35%-of-40% commit distance ($fromY -> $toY, min=$minimum)",
-                kotlin.math.abs(toY - fromY) > minimum)
+                abs(toY - fromY) > minimum)
             coordinates = SwipeCoordinates(visible.exactCenterX(), fromY, toY)
         }
         return requireNotNull(coordinates)
@@ -291,6 +293,7 @@ class PlayerFrameContinuityAndroidTest {
     }
 
     private class RecordedPictureProbe(private val fixture: OfflineWatchFixture, private val label: String) {
+        private val heartbeat = RecordingHeartbeat()
         private val token = "litube-$label-${UUID.randomUUID()}"
         private val remotePath = "/sdcard/Download/$token.mp4"
         private val pid = AtomicInteger()
@@ -330,9 +333,7 @@ class PlayerFrameContinuityAndroidTest {
             }
         }, "fullscreen-record-output").apply { isDaemon = true; start() }
 
-        // UiAutomation uses Runtime.exec(String), not a shell parser: the -c
-        // argument must be whitespace-free; the inner shell gets the full script.
-        // executeShellCommandRw would simplify stdin but only exists from API 31.
+        // UiAutomation uses Runtime.exec(String), not a shell parser: the -c argument must be whitespace-free; the inner shell gets the full script.
         private fun executeScript(script: String): ParcelFileDescriptor {
             val encoded = Base64.encodeToString(script.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             return fixture.instrumentation.uiAutomation.executeShellCommand(
@@ -396,6 +397,7 @@ class PlayerFrameContinuityAndroidTest {
                 }
                 output.close()
                 reader.join(1_000)
+                heartbeat.close()
             }
         }
 
@@ -513,8 +515,7 @@ class PlayerFrameContinuityAndroidTest {
             val firstBlue = blueCounts.indexOfFirst { it > MIN_PICTURE_SAMPLES }
             val lastBlue = blueCounts.indexOfLast { it > MIN_PICTURE_SAMPLES }
             assertTrue("$label recording never contains the decoded blue picture: $video", firstBlue >= 0)
-            // Encoded frame times are compared on the elapsed clock: recorder
-            // startup and muxer flush latency cannot create false coverage.
+            // Encoded frame times are compared on the elapsed clock: recorder startup and muxer flush latency cannot create false coverage.
             val marginNs = BLUE_MARGIN_MS * 1_000_000L
             assertTrue("$label first encoded frame must precede the action by 250ms: $summary",
                 elapsed.first() <= actionStartNs - marginNs)

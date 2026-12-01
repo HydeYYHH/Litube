@@ -1,19 +1,13 @@
 package com.hhst.youtubelite.library
 
-import com.hhst.youtubelite.ui.design.labelResource
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
-import com.hhst.youtubelite.ui.observeAccountChanges
-
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import com.hhst.youtubelite.music.domain.MusicEntry
+import com.hhst.youtubelite.music.openMusic
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
+
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
-import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -21,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -32,9 +28,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.account.SignInFlow
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.TrafficVerificationActivity
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.ContentSource
 import com.hhst.youtubelite.library.data.LibraryScenario
+import com.hhst.youtubelite.library.domain.HistoryContent
 import com.hhst.youtubelite.library.domain.HistoryMenuAction
 import com.hhst.youtubelite.library.domain.LibraryAction
 import com.hhst.youtubelite.library.domain.LibraryNavigationRequest
@@ -42,67 +44,95 @@ import com.hhst.youtubelite.library.domain.LibraryOverlay
 import com.hhst.youtubelite.library.presentation.HistoryScreen
 import com.hhst.youtubelite.library.presentation.HistoryViewModel
 import com.hhst.youtubelite.library.presentation.verificationCompleted
+import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
+import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
+import com.hhst.youtubelite.saves.presentation.SaveSheetLive
+import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
+
 import com.hhst.youtubelite.search.SearchResultsActivity
+import com.hhst.youtubelite.share.ShareGateway
+import com.hhst.youtubelite.ui.ContentActivity
+import com.hhst.youtubelite.ui.components.AppAlertDialog
+import com.hhst.youtubelite.ui.components.AppTextButton
+import com.hhst.youtubelite.ui.components.rememberSearchRows
 import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
 import com.hhst.youtubelite.ui.design.MenuSheetItem
 import com.hhst.youtubelite.ui.design.SearchPanel
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.observeAccountChanges
+import com.hhst.youtubelite.ui.observeAccountRestoration
+import com.hhst.youtubelite.ui.observeLibraryChanges
+import com.hhst.youtubelite.ui.renderNotice
 import com.hhst.youtubelite.watch.WatchActivity
 import kotlinx.coroutines.launch
+import org.koin.java.KoinJavaComponent
 
-import com.hhst.youtubelite.ui.renderNotice
-
-class HistoryActivity : com.hhst.youtubelite.ui.ContentActivity() {
+class HistoryActivity : ContentActivity() {
     lateinit var historyViewModel: HistoryViewModel
         private set
     var lastNavigationRequest: LibraryNavigationRequest? = null
         private set
 
     private val verificationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         // Cancelled verification keeps the card; a completed one grants one retry.
         if (result.resultCode == RESULT_OK) historyViewModel.verificationCompleted(
-            result.data?.getStringExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE))
+            result.data?.getStringExtra(TrafficVerificationActivity.EXTRA_CHALLENGE))
     }
 
-    val shareGateway: com.hhst.youtubelite.share.ShareGateway by lazy { com.hhst.youtubelite.share.ShareGateway(this) }
+    val shareGateway: ShareGateway by lazy { ShareGateway(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
-        enableEdgeToEdge(SystemBarStyle.light(Color.WHITE, Color.WHITE), SystemBarStyle.light(Color.WHITE, Color.WHITE))
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
+        enableThemedEdgeToEdge()
         val scenario = if (BuildConfig.DEBUG) LibraryScenario.parse(intent.getStringExtra(EXTRA_SCENARIO)) else LibraryScenario.Content
         historyViewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == HistoryViewModel::class.java)
-                return HistoryViewModel(if (fixtures) ContentSource.fixtureCatalog!!.library(scenario) else sources.library, extras.createSavedStateHandle(), scenario, fixtures || com.hhst.youtubelite.data.media.MediaSession.signedIn(),
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.library(scenario) ?: sources.library()
+                return HistoryViewModel(repository, extras.createSavedStateHandle(), scenario, fixtures || MediaSession.optimisticSignedIn(),
                     if (fixtures) null else sources.saves) as T
             }
         })[HistoryViewModel::class.java]
-        if (!fixtures) observeAccountChanges(::syncSession)
+        if (!fixtures) {
+            observeAccountChanges(::syncSession)
+            observeAccountRestoration(::syncSession)
+            observeLibraryChanges { historyViewModel.onAction(LibraryAction.Retry) }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 historyViewModel.navigationRequests.collect { request ->
                     lastNavigationRequest = request
                     when (request) {
-                        is LibraryNavigationRequest.MenuAction -> if (request.action == com.hhst.youtubelite.library.domain.HistoryMenuAction.Share) {
-                            shareGateway.share(request.videoId)
+                        is LibraryNavigationRequest.MenuAction -> if (request.action == HistoryMenuAction.Share) {
+                            val entry = (historyViewModel.uiState.value.content as? HistoryContent.Ready)
+                                ?.page?.entries?.firstOrNull { it.videoId == request.videoId }
+                            shareGateway.share(request.videoId, entry?.music)
                         }
 
                         is LibraryNavigationRequest.OpenVerification -> verificationLauncher.launch(
-                            android.content.Intent(this@HistoryActivity, com.hhst.youtubelite.core.TrafficVerificationActivity::class.java)
-                                .putExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
-                        is LibraryNavigationRequest.Watch -> launchNavigation(WatchActivity.intent(this@HistoryActivity, request.videoId))
+                            Intent(this@HistoryActivity, TrafficVerificationActivity::class.java)
+                                .putExtra(TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
+                        is LibraryNavigationRequest.Watch -> {
+                            val entry = (historyViewModel.uiState.value.content as? HistoryContent.Ready)?.page?.entries?.firstOrNull { it.videoId == request.videoId }
+                            if (entry?.music != null) openMusic(MusicEntry(entry.music.kind,
+                                entry.title, entry.videoId, playlistId = entry.music.playlistId, artists = entry.music.artists,
+                                album = entry.music.album, artwork = entry.artwork, subtitle = entry.author))
+                            else launchNavigation(WatchActivity.intent(this@HistoryActivity, request.videoId))
+                        }
                         is LibraryNavigationRequest.Channel -> launchNavigation(ChannelActivity.intent(this@HistoryActivity, request.channelId))
                         is LibraryNavigationRequest.Search -> launchNavigation(SearchResultsActivity.intent(this@HistoryActivity, request.query))
                         LibraryNavigationRequest.VoiceSearch -> if (!fixtures) openVoiceSearch()
-                        LibraryNavigationRequest.SignIn -> com.hhst.youtubelite.account.SignInFlow.open(this@HistoryActivity)
-                        // The shared library request type carries You-page entries (tabs, account,
-                        // settings, downloads, playlists) the history screen never emits. No
-                        // `else`: a new request type must fail to compile here.
+                        LibraryNavigationRequest.SignIn -> SignInFlow.open(this@HistoryActivity)
+                        // The shared library request type carries You-page entries (tabs, account, settings, downloads, playlists) the history screen never emits. No `else`: a new request type must fail to compile here.
                         is LibraryNavigationRequest.Playlist, LibraryNavigationRequest.OpenHistory,
                         LibraryNavigationRequest.OpenPlaylists,
                         LibraryNavigationRequest.OpenQueue, LibraryNavigationRequest.OpenDownloads, is LibraryNavigationRequest.Destination,
@@ -121,32 +151,32 @@ class HistoryActivity : com.hhst.youtubelite.ui.ContentActivity() {
         }
         setAppContent {
             val state by historyViewModel.uiState.collectAsStateWithLifecycle()
-            com.hhst.youtubelite.ui.design.WriteProgressOverlay(historyViewModel.writes)
-            historyViewModel.saveSheet?.let { com.hhst.youtubelite.ui.design.WriteProgressOverlay(it.writes) }
+            val saveSheetState = historyViewModel.saveSheet?.state?.collectAsStateWithLifecycle()?.value
+            WriteProgressOverlay(historyViewModel.writes)
+            historyViewModel.saveSheet?.let { WriteProgressOverlay(it.writes) }
             val back: () -> Unit = {
                 if (historyViewModel.saveSheet?.state?.value != null) historyViewModel.saveSheet?.dismiss()
                 else if (state.overlay != LibraryOverlay.None) historyViewModel.onAction(LibraryAction.CloseOverlay)
                 else finish()
             }
-            BackHandler(onBack = back)
+            BackHandler(enabled = saveSheetState != null || state.overlay != LibraryOverlay.None, onBack = back)
             HistoryScreen(state, historyViewModel::onAction, onBack = back,
-                modifier = Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)
+                modifier = Modifier.fillMaxSize().background(DesignTokens.Background)
                     .windowInsetsPadding(WindowInsets.safeDrawing).imePadding())
             historyViewModel.saveSheet?.let { sheet ->
-                val sheetState by sheet.state.collectAsStateWithLifecycle()
-                sheetState?.let { current ->
-                    if (current.newPlaylist) com.hhst.youtubelite.saves.presentation.NewPlaylistSheet(
-                        draft = com.hhst.youtubelite.saves.domain.NewPlaylistDraft(current.title, current.description),
+                saveSheetState?.let { current ->
+                    if (current.newPlaylist) NewPlaylistSheet(
+                        draft = NewPlaylistDraft(current.title, current.description),
                         onDismiss = sheet::dismiss,
                         onDraftChange = { sheet.draftChanged(it.title, it.description) },
                         onSubmit = sheet::submitNewPlaylist,
                         pending = current.pending,
-                    ) else com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet(
+                    ) else SaveToPlaylistSheet(
                         playlists = emptyList(),
                         onDismiss = sheet::dismiss,
                         onSelect = {},
                         onNewPlaylist = sheet::openNewPlaylist,
-                        live = com.hhst.youtubelite.saves.presentation.SaveSheetLive(
+                        live = SaveSheetLive(
                             choices = current.choices,
                             failed = current.choicesFailed,
                             pending = current.pending,
@@ -158,7 +188,7 @@ class HistoryActivity : com.hhst.youtubelite.ui.ContentActivity() {
             }
             if (state.overlay == LibraryOverlay.Search) {
                 val query = state.query.trim()
-                val rows = com.hhst.youtubelite.ui.components.rememberSearchRows(if (fixtures) null else sources.suggestions, query)
+                val rows = rememberSearchRows(if (fixtures) null else sources.suggestions, query)
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                     SearchPanel(
                         query = state.query,
@@ -172,11 +202,15 @@ class HistoryActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     )
                 }
             }
-            if (state.overlay is LibraryOverlay.Menu) {
+            (state.overlay as? LibraryOverlay.Menu)?.let { menu ->
+                val entry = (state.content as? HistoryContent.Ready)?.page?.entries?.firstOrNull { it.videoId == menu.videoId }
+                val actions = HistoryMenuAction.entries.filter { action ->
+                    fixtures || action != HistoryMenuAction.RemoveFromHistory || !entry?.removeToken.isNullOrBlank()
+                }
                 MenuBottomSheet(
-                    items = HistoryMenuAction.entries.map { action -> MenuSheetItem(action.icon(), stringResource(action.labelResource)) },
+                    items = actions.map { action -> MenuSheetItem(action.icon(), stringResource(action.labelResource)) },
                     onDismiss = { historyViewModel.onAction(LibraryAction.CloseOverlay) },
-                    onSelect = { index -> historyViewModel.onAction(LibraryAction.MenuSelected(HistoryMenuAction.entries[index])) },
+                    onSelect = { index -> historyViewModel.onAction(LibraryAction.MenuSelected(actions[index])) },
                     paneTitle = stringResource(R.string.ui_history_actions),
                 )
             }
@@ -200,19 +234,19 @@ class HistoryActivity : com.hhst.youtubelite.ui.ContentActivity() {
                 )
             }
             if (state.overlay == LibraryOverlay.ManageHistory && state.confirmClear) {
-                com.hhst.youtubelite.ui.components.AppAlertDialog(
+                AppAlertDialog(
                     onDismissRequest = { historyViewModel.onAction(LibraryAction.CloseOverlay) },
-                    title = { androidx.compose.material3.Text(stringResource(R.string.ui_clear_watch_history)) },
-                    text = { androidx.compose.material3.Text(stringResource(R.string.ui_your_watch_history_will_be_cleared_on_this_account_this_can_t_be_undon)) },
+                    title = { Text(stringResource(R.string.ui_clear_watch_history)) },
+                    text = { Text(stringResource(R.string.ui_your_watch_history_will_be_cleared_on_this_account_this_can_t_be_undon)) },
                     confirmButton = {
-                        com.hhst.youtubelite.ui.components.AppTextButton(
+                        AppTextButton(
                             onClick = { historyViewModel.onAction(LibraryAction.ConfirmClearHistory) },
-                        ) { androidx.compose.material3.Text(stringResource(R.string.ui_clear)) }
+                        ) { Text(stringResource(R.string.ui_clear)) }
                     },
                     dismissButton = {
-                        com.hhst.youtubelite.ui.components.AppTextButton(
+                        AppTextButton(
                             onClick = { historyViewModel.onAction(LibraryAction.CloseOverlay) },
-                        ) { androidx.compose.material3.Text(stringResource(R.string.cancel)) }
+                        ) { Text(stringResource(R.string.cancel)) }
                     },
                 )
             }
@@ -232,16 +266,15 @@ class HistoryActivity : com.hhst.youtubelite.ui.ContentActivity() {
     }
 
     private fun syncSession() {
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
-            com.hhst.youtubelite.data.media.MediaSession.snapshot().let { historyViewModel.updateSession(it.signedIn, it.generation) }
+        if (!ContentRepositories.fixtures(intent)) {
+            MediaSession.snapshot().let { historyViewModel.updateSession(it.signedIn || MediaSession.hasPendingSignIn(), it.generation) }
         }
     }
 
     companion object {
         const val EXTRA_SCENARIO = "history_scenario"
 
-        // The default scenario is never attached: parse(null) already yields Content,
-        // and a scenario extra would trip the fixture-scene heuristic on normal navigation.
+        // The default scenario is never attached: parse(null) already yields Content, and a scenario extra would trip the fixture-scene heuristic on normal navigation.
         fun intent(context: Context, scenario: LibraryScenario? = null) =
             Intent(context, HistoryActivity::class.java)
                 .apply { if (scenario != null && scenario != LibraryScenario.Content) putExtra(EXTRA_SCENARIO, scenario.argument) }

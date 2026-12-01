@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.dearrow
 
-import kotlinx.serialization.json.doubleOrNull
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
@@ -10,35 +9,36 @@ import com.hhst.youtubelite.extension.PreferenceKeys
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
- * DeArrow display decoration. Branding queries send only the first 4 hex chars of the
- * video ID's SHA-256 (never the plain ID) and must strict-match the bucket response;
- * thumbnail URLs do carry the full ID, so settings copy must not claim anonymity.
- * No Google cookies/OAuth/visitor headers on third-party requests. Attribution:
- * CC BY-NC-SA 4.0, see `assets/licenses/dearrow-attribution.txt`. Canonical titles and
- * thumbnails are never mutated; both toggles are re-read around every suspension so a
- * mid-flight switch-off cannot re-apply stale content.
+ * DeArrow branding: queries send only the first 4 hex chars of the video ID's SHA-256 (never the plain ID); no Google cookies/OAuth/visitor headers on third-party requests.
+ * Attribution: CC BY-NC-SA 4.0, see `assets/licenses/dearrow-attribution.txt`. Toggles are re-read around every suspension so a mid-flight switch-off cannot re-apply stale content.
  */
 class DeArrowService(
     private val http: OkHttpClient,
@@ -85,10 +85,7 @@ class DeArrowService(
     private val inFlight = ConcurrentHashMap<String, Deferred<Branding?>>()
     private val requests = Semaphore(2)
 
-    /**
-     * Decoration for [videoId], merging concurrent callers onto one bucket fetch.
-     * Null fields mean keep original; null result when disabled/unknown/failed. Never throws.
-     */
+    /** Decoration for [videoId], merging concurrent callers onto one bucket fetch; null result when disabled/unknown/failed. Never throws. */
     suspend fun branding(videoId: String): Branding? {
         if (videoId.isBlank() || inactive()) return null
         cached(videoId)?.let { return it }
@@ -152,8 +149,8 @@ class DeArrowService(
         val call = http.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
-            override fun onFailure(call: Call, error: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(error)
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -200,30 +197,29 @@ class DeArrowService(
         64 + (branding?.videoId?.length ?: 0) + (branding?.title?.length ?: 0)
 
     /**
-     * Strict full-ID match inside the bucket, then the first-entry trust rule: only the
-     * top-ranked candidate may be used — when it asks to keep the original (or is
-     * unverified), lower-ranked alternatives are never promoted.
+     * Strict full-ID match inside the bucket, then the first-entry trust rule: only the top-ranked candidate may be used —
+     * when it asks to keep the original (or is unverified), lower-ranked alternatives are never promoted.
      */
     internal fun parse(videoId: String, body: String?): Branding {
         if (body.isNullOrBlank()) return Branding(videoId, null, null)
-        val bucket = kotlinx.serialization.json.Json.parseToJsonElement(body)
-            as kotlinx.serialization.json.JsonObject
-        val entry = bucket[videoId] as? kotlinx.serialization.json.JsonObject ?: return Branding(videoId, null, null)
+        val bucket = Json.parseToJsonElement(body)
+            as JsonObject
+        val entry = bucket[videoId] as? JsonObject ?: return Branding(videoId, null, null)
         val duration = entry.num("videoDuration") ?: 0.0
 
-        val titles = entry["titles"] as? kotlinx.serialization.json.JsonArray
+        val titles = entry["titles"] as? JsonArray
         val title = titles?.firstOrNull()?.let { candidate ->
-            (candidate as? kotlinx.serialization.json.JsonObject)
-                ?.takeIf { trusted(it) && !original(it) }
+            (candidate as? JsonObject)
+                ?.takeIf { isTrusted(it) && !isOriginal(it) }
                 ?.strMember("title")
         }
             // '>' characters are auto-formatter casing directives; without one the official guidance is to strip them.
             ?.replace(">", "")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 }
 
-        val thumbnails = entry["thumbnails"] as? kotlinx.serialization.json.JsonArray
+        val thumbnails = entry["thumbnails"] as? JsonArray
         val thumbTime = thumbnails?.firstOrNull()?.let { candidate ->
-            (candidate as? kotlinx.serialization.json.JsonObject)
-                ?.takeIf { trusted(it) && !original(it) }
+            (candidate as? JsonObject)
+                ?.takeIf { isTrusted(it) && !isOriginal(it) }
                 ?.num("timestamp")
         }?.takeIf { it.isFinite() && it >= 0.0 && (duration <= 0.0 || it < duration) }
 
@@ -231,22 +227,21 @@ class DeArrowService(
     }
 
     /** Coercing number read over unquoted and quoted literals alike. */
-    private fun kotlinx.serialization.json.JsonObject.num(key: String): Double? =
-        (get(key) as? kotlinx.serialization.json.JsonPrimitive)?.takeUnless { it is kotlinx.serialization.json.JsonNull }
+    private fun JsonObject.num(key: String): Double? =
+        (get(key) as? JsonPrimitive)?.takeUnless { it is JsonNull }
             ?.let { it.doubleOrNull ?: it.content.toDoubleOrNull() }
 
-    private fun kotlinx.serialization.json.JsonObject.strMember(key: String): String? =
-        (get(key) as? kotlinx.serialization.json.JsonPrimitive)?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.content
+    private fun JsonObject.strMember(key: String): String? =
+        (get(key) as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
 
-    /** First-entry trust rule: locked, or non-negative votes. */
-    private fun trusted(candidate: kotlinx.serialization.json.JsonObject): Boolean =
-        (candidate["locked"] as? kotlinx.serialization.json.JsonPrimitive)
-            ?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.content?.toBoolean() == true ||
+    private fun isTrusted(candidate: JsonObject): Boolean =
+        (candidate["locked"] as? JsonPrimitive)
+            ?.takeUnless { it is JsonNull }?.content?.toBoolean() == true ||
             (candidate.num("votes")?.toInt() ?: 0) >= 0
 
-    private fun original(candidate: kotlinx.serialization.json.JsonObject): Boolean =
-        (candidate["original"] as? kotlinx.serialization.json.JsonPrimitive)
-            ?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.content?.toBoolean() == true
+    private fun isOriginal(candidate: JsonObject): Boolean =
+        (candidate["original"] as? JsonPrimitive)
+            ?.takeUnless { it is JsonNull }?.content?.toBoolean() == true
 
     internal companion object {
         private val CATEGORY = AppLog.Category.EXTENSION

@@ -32,7 +32,7 @@ import com.hhst.youtubelite.watch.domain.WatchVideoMenuAction
 @get:StringRes
 val MediaActionKind.labelResource: Int
     get() = when (this) {
-        MediaActionKind.PlayNext -> R.string.playback_end_next
+        MediaActionKind.PlayNext -> R.string.music_play_next
         MediaActionKind.Queue -> R.string.add_to_queue
         MediaActionKind.Download -> R.string.download
         MediaActionKind.OpenWith -> R.string.open_with
@@ -125,6 +125,7 @@ val HomeFeedbackKind.labelResource: Int
 val HomeDestination.labelResource: Int
     get() = when (this) {
         HomeDestination.Home -> R.string.ui_home
+        HomeDestination.Music -> R.string.ui_music
         HomeDestination.Shorts -> R.string.ui_shorts
         HomeDestination.Subscriptions -> R.string.subscriptions_title
         HomeDestination.You -> R.string.ui_you
@@ -183,6 +184,12 @@ val PostMenuAction.labelResource: Int
 val SearchResultType.labelResource: Int
     get() = when (this) {
         SearchResultType.All -> R.string.download_filter_all
+        SearchResultType.Videos -> R.string.ui_videos
+        SearchResultType.Songs -> R.string.music_songs
+        SearchResultType.Albums -> R.string.music_albums
+        SearchResultType.Artists -> R.string.music_artists
+        SearchResultType.Podcasts -> R.string.music_podcasts
+        SearchResultType.Episodes -> R.string.music_episodes
         SearchResultType.Shorts -> R.string.ui_shorts
         SearchResultType.Channels -> R.string.info_channels
         SearchResultType.Playlists -> R.string.ui_playlists
@@ -192,6 +199,7 @@ val SearchResultType.labelResource: Int
 val SearchDestination.labelResource: Int
     get() = when (this) {
         SearchDestination.Home -> R.string.ui_home
+        SearchDestination.Music -> R.string.ui_music
         SearchDestination.Shorts -> R.string.ui_shorts
         SearchDestination.Subscriptions -> R.string.subscriptions_title
         SearchDestination.You -> R.string.ui_you
@@ -234,6 +242,7 @@ val SubscriptionsChip.labelResource: Int
 val MainTab.labelResource: Int
     get() = when (this) {
         MainTab.Home -> R.string.ui_home
+        MainTab.Music -> R.string.ui_music
         MainTab.Shorts -> R.string.ui_shorts
         MainTab.Subscriptions -> R.string.subscriptions_title
         MainTab.You -> R.string.ui_you
@@ -243,6 +252,7 @@ val MainTab.labelResource: Int
 val BrowseDestination.labelResource: Int
     get() = when (this) {
         BrowseDestination.Home -> R.string.ui_home
+        BrowseDestination.Music -> R.string.ui_music
         BrowseDestination.Shorts -> R.string.ui_shorts
         BrowseDestination.Subscriptions -> R.string.subscriptions_title
         BrowseDestination.You -> R.string.ui_you

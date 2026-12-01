@@ -3,4 +3,10 @@
     <plurals name="channel_more_links">
         <item quantity="other">他 %1$d 件のリンク</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="other">%1$s 回視聴</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="other">%1$s 本の動画</item>
+    </plurals>
 </resources>

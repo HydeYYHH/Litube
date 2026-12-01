@@ -3,12 +3,13 @@ package com.hhst.youtubelite.core
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
-import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -17,7 +18,9 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.ui.NavigationTransitions
 import org.koin.android.ext.android.inject
 
 /** Isolated traffic verification without page injection. */
@@ -29,6 +32,7 @@ class TrafficVerificationActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NavigationTransitions.applyPageCloseOverride(this, instant = false)
         val challenge = intent.getStringExtra(EXTRA_CHALLENGE) ?: return finish()
         if (!UrlPolicy.isTrafficChallenge(challenge)) return finish()
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
@@ -72,7 +76,7 @@ class TrafficVerificationActivity : ComponentActivity() {
                 @Suppress("OverridingDeprecatedMember")
                 override fun shouldOverrideUrlLoading(view: WebView, url: String) = !allowed(url)
 
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                     failedUrl = null
                 }
 
@@ -103,7 +107,7 @@ class TrafficVerificationActivity : ComponentActivity() {
             addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         setContentView(root)
-        androidx.core.view.WindowInsetsControllerCompat(window, root).apply {
+        WindowInsetsControllerCompat(window, root).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
@@ -113,6 +117,22 @@ class TrafficVerificationActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NavigationTransitions.applyPageCloseOverride(this, instant = false)
+    }
+
+    override fun finish() {
+        NavigationTransitions.finishPage(
+            this,
+            isTab = false,
+            tabBackwards = false,
+            instant = false,
+        ) {
+            super.finish()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

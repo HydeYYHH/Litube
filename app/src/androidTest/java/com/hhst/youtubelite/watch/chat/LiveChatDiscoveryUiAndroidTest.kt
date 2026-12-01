@@ -34,6 +34,41 @@ class LiveChatDiscoveryUiAndroidTest {
         compose.onNodeWithTag("live-chat-ended").assertIsDisplayed()
     }
 
+    @Test fun readOnlyChatExplainsTheServerRestrictionAndCannotSubmit() {
+        var state by mutableStateOf(LiveChatUiState(
+            content = LiveChatContent.Ready(emptyList()), signedIn = true, canSend = false,
+            postingRestriction = "Subscribers-only mode",
+        ))
+        compose.setContent { LiveChatPanel(state, {}, {}) }
+        compose.onNodeWithTag("live-chat-readonly").assertTextEquals("Subscribers-only mode")
+        compose.onNodeWithTag("live-chat-input").assertDoesNotExist()
+        compose.onNodeWithTag("live-chat-send").assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(postingRestriction = null) }
+        compose.onNodeWithTag("live-chat-readonly").assertTextEquals("Posting is unavailable for this chat")
+        compose.onNodeWithTag("live-chat-input").assertDoesNotExist()
+    }
+
+    @Test fun connectingRetainsTheTranscriptAndDistinguishesAConfirmedRestriction() {
+        var state by mutableStateOf(LiveChatUiState(
+            content = LiveChatContent.Ready(listOf(LiveChatMessage("message", "Viewer", "Retained message", ""))),
+            signedIn = true, canSend = false, connecting = true,
+        ))
+        compose.setContent { LiveChatPanel(state, {}, {}) }
+        compose.onNodeWithText("Retained message").assertIsDisplayed()
+        compose.onNodeWithTag("live-chat-connecting").assertIsDisplayed()
+        compose.onNodeWithTag("live-chat-readonly").assertDoesNotExist()
+        compose.onNodeWithTag("live-chat-input").assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(connecting = false, postingRestriction = "Subscribers-only mode") }
+        compose.onNodeWithTag("live-chat-connecting").assertDoesNotExist()
+        compose.onNodeWithTag("live-chat-readonly").assertTextEquals("Subscribers-only mode")
+        compose.onNodeWithTag("live-chat-input").assertDoesNotExist()
+        compose.onNodeWithText("Retained message").assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(canSend = true, postingRestriction = null) }
+        compose.onNodeWithTag("live-chat-readonly").assertDoesNotExist()
+        compose.onNodeWithTag("live-chat-input").assertIsDisplayed()
+        compose.onNodeWithText("Retained message").assertIsDisplayed()
+    }
+
     @Test fun liveChatDistinguishesUnavailableRetryAndJoin() {
         val base = FixtureWatchRepository.samplePage("live")
         var page by mutableStateOf(base)

@@ -1,21 +1,26 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.engine
 
 import android.os.SystemClock
-import androidx.activity.ComponentActivity
 import android.view.SurfaceView
-import androidx.media3.common.Player
+import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.extractor.*
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
 import okio.Buffer
@@ -23,8 +28,6 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicBoolean
 
 class PinnedVideoRecoveryAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)
@@ -84,11 +87,11 @@ class PinnedVideoRecoveryAndroidTest {
         }
         val cache = streamCache(stream)
         val session = YoutubeWebSession("pin-rescue", WebAccount.ANONYMOUS, 0, null, null, null,
-            "visitor", "fixture-UA", 0, null, "fixture", kotlinx.serialization.json.JsonObject(emptyMap()), { "" })
+            "visitor", "fixture-UA", 0, null, "fixture", JsonObject(emptyMap()), { "" })
         val host = object : PlaybackHost {
             override fun context(videoId: String, fresh: Boolean, catalog: Boolean, demand: PlaybackDemand?,
                                  taskCurrent: () -> Boolean, deadlineNanos: Long, playbackPriority: Boolean,
-                                 diagnosticContext: com.hhst.youtubelite.diagnostics.DiagnosticContext) =
+                                 diagnosticContext: DiagnosticContext) =
                 ExtractionContext(session, object : ExtractionTransport {
                     override fun get(context: ExtractionContext, url: String, headers: Map<String, List<String>>): PageResponse =
                         error("Unexpected extraction HTTP")
@@ -121,6 +124,8 @@ class PinnedVideoRecoveryAndroidTest {
             screen.setContentView(surface)
         }
         var player: ExoPlayer? = null
+        var manualChangePosition = -1L
+        var retryPosition = -1L
         lateinit var engine: PlaybackEngine
         fun await(message: String, predicate: () -> Boolean) {
             val deadline = SystemClock.elapsedRealtime() + 10_000
@@ -153,6 +158,7 @@ class PinnedVideoRecoveryAndroidTest {
                 player!!.isPlaying && player!!.videoFormat?.height == 360 && (player!!.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > 0
             }
             instrumentation.runOnMainSync {
+                manualChangePosition = player!!.currentPosition
                 engine.setQuality("720p")
             }
             if (missingHeight) {
@@ -189,6 +195,7 @@ class PinnedVideoRecoveryAndroidTest {
                     assertEquals("720p", engine.snapshot.value.qualityLabel)
                     assertEquals(720, engine.prefetchDemand("pinRescue01").height)
                     allowHigh.set(true)
+                    retryPosition = player!!.currentPosition
                     engine.retry()
                 }
             }
@@ -201,7 +208,9 @@ class PinnedVideoRecoveryAndroidTest {
             assertEquals(if (remember) "720p" else null, state.values["player:quality"])
             instrumentation.runOnMainSync {
                 assertNull(engine.snapshot.value.error)
-                assertTrue(player!!.currentPosition >= 5_000)
+                assertTrue("Recovery lost the requested start: beforeManual=$manualChangePosition, " +
+                    "beforeRetry=$retryPosition, afterRecovery=${player!!.currentPosition}, snapshot=${engine.snapshot.value}",
+                    player!!.currentPosition >= 5_000)
                 engine.play("https://www.youtube.com/watch?v=pinNext0001&t=5")
             }
             await("New video must follow the remember preference") {

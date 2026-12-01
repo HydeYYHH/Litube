@@ -1,21 +1,24 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.surface
 
 import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.ui.theme.AppTheme
 import org.junit.Assert.*
@@ -28,7 +31,7 @@ class VideoReplacementFrameAndroidTest {
     @Test fun replacingAVideoCoversTheOldBufferWithoutRecreatingTheSurface() {
         val state = mutableStateOf(PlayerUiState(videoId = "first", visible = true,
             hasRenderedVideoFrame = true, firstFrameRendered = true, controlsVisible = false))
-        val oldFrame = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED) }
+        val oldFrame = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.RED) }
         var surface: SurfaceView? = null
         var attaches = 0
         compose.setContent { AppTheme {

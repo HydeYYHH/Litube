@@ -5,9 +5,13 @@ import android.webkit.CookieManager
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.Constants
+import com.hhst.youtubelite.core.TestJson
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -57,26 +61,26 @@ class YoutubeAnonymousReadAndroidTest {
                     }
                 }
                 val html = requireNotNull(page) { "Anonymous page exceeded redirect limit" }
-                val config0 = YoutubeSessionProvider.parseConfig(html)
-                assertFalse("Page did not remain anonymous", config0.flag("LOGGED_IN", false))
-                var js = config0.text("PLAYER_JS_URL") ?: Regex("\"jsUrl\"\\s*:\\s*\"([^\"]+)\"")
+                val parsedConfig = YoutubeSessionProvider.parseConfig(html)
+                assertFalse("Page did not remain anonymous", parsedConfig.flag("LOGGED_IN", false))
+                var js = parsedConfig.text("PLAYER_JS_URL") ?: Regex("\"jsUrl\"\\s*:\\s*\"([^\"]+)\"")
                     .find(html)?.groupValues?.get(1)?.replace("\\/", "/") ?: error("Anonymous player missing")
                 if (js.startsWith('/')) js = YoutubeSessionProvider.ORIGIN + js
-                val config = kotlinx.serialization.json.JsonObject(config0.toMap() + ("PLAYER_JS_URL" to kotlinx.serialization.json.JsonPrimitive(js)))
+                val config = JsonObject(parsedConfig.toMap() + ("PLAYER_JS_URL" to JsonPrimitive(js)))
                 val visitor = config.text("VISITOR_DATA") ?:
                     config.obj("INNERTUBE_CONTEXT").obj("client").text("visitorData")
                 val session = YoutubeWebSession("anonymous-acceptance-$id", WebAccount.ANONYMOUS,
                     0, null, null, null, visitor, ua, 0, js, "credential-free-watch", config, { "" })
                 val transport = object : ExtractionTransport {
                     override fun get(context: ExtractionContext, url: String, headers: Map<String, List<String>>): PageResponse {
-                        val builder = okhttp3.Request.Builder().url(url)
+                        val builder = Request.Builder().url(url)
                         headers.forEach { (name, values) -> values.forEach { builder.addHeader(name, it) } }
                         return client.newCall(builder.get().build()).execute().use {
                             PageResponse(it.code, it.headers.toMultimap(), it.body?.string().orEmpty(), it.request.url.toString())
                         }
                     }
                     override fun post(context: ExtractionContext, url: String, headers: Map<String, List<String>>, body: ByteArray): PageResponse {
-                        val builder = okhttp3.Request.Builder().url(url)
+                        val builder = Request.Builder().url(url)
                         headers.forEach { (name, values) -> values.forEach { builder.addHeader(name, it) } }
                         return client.newCall(builder.post(body.toRequestBody(null)).build()).execute().use {
                             PageResponse(it.code, it.headers.toMultimap(), it.body?.string().orEmpty(), it.request.url.toString())
@@ -107,14 +111,14 @@ class YoutubeAnonymousReadAndroidTest {
                                 "httpStatus" to response.code, "firstReadBytes" to bytes.size,
                                 "firstReadMs" to (System.nanoTime() - started) / 1_000_000)
                             records += record
-                            instrumentation.sendStatus(2, Bundle().apply { putString("youtubeAnonymousRead", com.hhst.youtubelite.core.TestJson.any(record)) })
+                            instrumentation.sendStatus(2, Bundle().apply { putString("youtubeAnonymousRead", TestJson.any(record)) })
                         }
                 }
             }
         } finally {
             assertTrue("Device account cookies changed", cookieSnapshot ==
                 CookieManager.getInstance().getCookie(YoutubeSessionProvider.ORIGIN))
-            File(app.filesDir, "youtube-anonymous-read.json").writeText(com.hhst.youtubelite.core.TestJson.any(records))
+            File(app.filesDir, "youtube-anonymous-read.json").writeText(TestJson.any(records))
             File(app.filesDir, "youtube-anonymous-diagnostics.txt").writeText(diagnostics.export())
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()

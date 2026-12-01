@@ -1,60 +1,65 @@
 package com.hhst.youtubelite.data.media
 
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
-import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class AnonymousHomeIdentityTest {
-    @Test fun retainsOnlyAnonymousCookiesAndRejectsEmptyIdentities() {
-        val cookies = anonymousVisitorCookie("VISITOR_INFO1_LIVE=visitor; Path=/\nSID=secret; Path=/\nYSC=session; Path=/")!!
-        assertTrue(cookies.contains("VISITOR_INFO1_LIVE=visitor"))
-        assertTrue(cookies.contains("YSC=session"))
-        assertFalse(cookies.contains("SID="))
-        assertNull(anonymousVisitorCookie("VISITOR_INFO1_LIVE=; Path=/\nSID=secret"))
+    private fun document(visitor: String) = """<script>ytcfg.set({"VISITOR_DATA":"$visitor","LOGGED_IN":false});</script>"""
+    @Test fun visitorBootstrapRetainsOnlyAnonymousResponseCookies() {
+        val http = object : HttpClient {
+            override fun execute(request: HttpRequest) = HttpReply(200, document("paired"),
+                mapOf("Set-Cookie" to "VISITOR_INFO1_LIVE=visitor; Path=/, SID=secret; Path=/, YSC=session; Path=/"))
+        }
+        val visitor = loadVisitorSession(RequestContext(), http).requireValue()
+        assertTrue(visitor.cookies.contains("VISITOR_INFO1_LIVE=visitor"))
+        assertTrue(visitor.cookies.contains("YSC=session"))
+        assertFalse(visitor.cookies.split(';').any { it.trim().startsWith("SID=") })
+        assertFalse(visitor.toString().contains("visitor"))
+        assertTrue(runCatching { VisitorSession("SID=secret", "paired") }.isFailure)
     }
 
-    @Test fun bootstrapDoesNotMixAnOldVisitorWithANewCookie() {
+    @Test fun bootstrapUsesTheWebDocumentWithoutMixingAnOldVisitorWithANewCookie() {
         var calls = 0
         val http = object : HttpClient {
             override fun execute(request: HttpRequest): HttpReply {
                 calls++
-                assertTrue(request.headers.getValue("Cookie").startsWith("SOCS="))
-                assertTrue(request.headers.getValue("User-Agent").contains("Cobalt"))
+                assertTrue(request.url.startsWith("https://www.youtube.com/?"))
+                assertTrue(request.headers.getValue("User-Agent").contains("Chrome"))
                 assertNull(request.headers["Authorization"])
-                return HttpReply(200, "{\"VISITOR_DATA\":\"paired\"}", mapOf("Set-Cookie" to "VISITOR_INFO1_LIVE=new; Path=/"))
+                return HttpReply(200, document("paired"), mapOf("Set-Cookie" to "VISITOR_INFO1_LIVE=new; Path=/"))
             }
         }
-        val first = anonymousHomeContext(RequestContext(visitor = "old"), http)
-        assertEquals("paired", first.visitor)
-        assertTrue(first.visitorCookie!!.contains("VISITOR_INFO1_LIVE=new"))
-        assertEquals(first, anonymousHomeContext(first, http, verified = true))
-        anonymousHomeContext(RequestContext(accessToken = "account"), http)
+        val visitor = loadVisitorSession(RequestContext(visitor = "old"), http).requireValue()
+        val context = visitor.requestContext(generation = 7)
+        assertEquals("paired", context.visitor)
+        assertTrue(context.visitorCookie!!.contains("VISITOR_INFO1_LIVE=new"))
+        assertEquals(7L, context.generation)
+        assertEquals(RequestFailure.AUTH, loadVisitorSession(catalogAccountContext(), http).error?.kind)
         assertEquals(1, calls)
     }
 
-    @Test fun missingDocumentIdentityCannotCreateAnUnrelatedPair() {
-        val original = RequestContext(visitor = "existing")
+    @Test fun missingDocumentIdentityIsAnExplicitFailure() {
         val http = object : HttpClient {
             override fun execute(request: HttpRequest) = HttpReply(200, "unsupported browser",
                 mapOf("Set-Cookie" to "VISITOR_INFO1_LIVE=new; Path=/"))
         }
-        assertEquals(original, anonymousHomeContext(original, http))
+        val result = loadVisitorSession(RequestContext(visitor = "existing"), http)
+        assertEquals(RequestFailure.PARSE, result.error?.kind)
+        assertNull(result.value)
     }
 
-    @Test fun refreshingAStoredCookieKeepsTheIdentityWhenOnlySessionCookiesAreReissued() {
+    @Test fun renewingSessionCookiesPreservesTheStoredVisitorCookie() {
         val original = RequestContext(visitorCookie = "VISITOR_INFO1_LIVE=same; YSC=old")
         val http = object : HttpClient {
             override fun execute(request: HttpRequest): HttpReply {
                 assertTrue(request.headers.getValue("Cookie").contains("VISITOR_INFO1_LIVE=same"))
-                return HttpReply(200, "{\"visitorData\":\"canonical\"}", mapOf("Set-Cookie" to "YSC=new; Path=/"))
+                return HttpReply(200, document("canonical"), mapOf("Set-Cookie" to "YSC=new; Path=/"))
             }
         }
-        val refreshed = anonymousHomeContext(original, http)
-        assertEquals("canonical", refreshed.visitor)
-        assertTrue(refreshed.visitorCookie.orEmpty().contains("VISITOR_INFO1_LIVE=same"))
-        assertTrue(refreshed.visitorCookie.orEmpty().contains("YSC=new"))
+        val refreshed = loadVisitorSession(original, http).requireValue()
+        assertEquals("canonical", refreshed.visitorData)
+        assertTrue(refreshed.cookies.contains("VISITOR_INFO1_LIVE=same"))
+        assertTrue(refreshed.cookies.contains("YSC=new"))
     }
 }

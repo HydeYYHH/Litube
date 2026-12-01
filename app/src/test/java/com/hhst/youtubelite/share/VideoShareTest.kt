@@ -1,5 +1,9 @@
 package com.hhst.youtubelite.share
 
+import com.hhst.youtubelite.home.data.FixtureHomeRepository
+import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.navigation.ContentLink
+import com.hhst.youtubelite.search.data.FixtureSearchRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -18,6 +22,14 @@ class VideoShareTest {
         assertEquals("https://youtu.be/aqz-KE-bpKQ", VideoShare.urlFor("aqz-KE-bpKQ"))
     }
 
+    @Test fun musicShareReopensTheTrackAndPlaylistInMusic() {
+        val video = "aqz-KE-bpKQ"
+        val url = VideoShare.musicUrlFor(video, "PLfixture")!!
+        assertEquals(ContentLink.Music(videoId = video, playlistId = "PLfixture"), ContentLink.parse(url))
+        assertEquals(ContentLink.Music(videoId = video), ContentLink.parse(VideoShare.musicUrlFor(video, "local:playlist")!!))
+        assertNull(VideoShare.musicUrlFor("unknown"))
+    }
+
     @Test fun localOrMalformedIdsNeverFabricateALink() {
         assertNull(VideoShare.urlFor(""))
         assertNull(VideoShare.urlFor("unknown"))
@@ -27,11 +39,11 @@ class VideoShareTest {
     }
 
     @Test fun fixtureShareTargetsFollowTheirArtwork() {
-        com.hhst.youtubelite.search.data.FixtureSearchRepository.sampleResults().forEach {
+        FixtureSearchRepository.sampleResults().forEach {
             assertEquals(VideoShare.urlFor(it.artwork), VideoShare.urlFor(it.id))
         }
-        com.hhst.youtubelite.home.data.FixtureHomeRepository.samplePage().items
-            .filterIsInstance<com.hhst.youtubelite.home.domain.FeedItem.Video>().forEach {
+        FixtureHomeRepository.samplePage().items
+            .filterIsInstance<FeedItem.Video>().forEach {
                 assertEquals(VideoShare.urlFor(it.artwork), VideoShare.urlFor(it.id))
             }
     }

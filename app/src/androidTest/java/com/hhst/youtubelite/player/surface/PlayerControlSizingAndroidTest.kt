@@ -1,30 +1,32 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.surface
 
 import android.content.Context
-import android.media.AudioManager
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.AudioManager
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.DeviceEvidence
-import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.player.GestureUi
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.semantics.SemanticsProperties
+import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.ui.theme.AppTheme
 import org.junit.Assert.*
 import org.junit.Rule

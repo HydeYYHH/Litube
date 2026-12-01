@@ -1,7 +1,9 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
+import android.net.Uri
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -9,18 +11,19 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
-import com.hhst.youtubelite.player.datasource.LazySubtitleSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.extractor.ExtractionTestActivity
+import com.hhst.youtubelite.player.engine.defaultLoadControl
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -59,13 +62,13 @@ class LazySubtitleAndroidTest {
         var player: ExoPlayer? = null
         try {
             val video = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(app))
-                .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(media)))
+                .createMediaSource(MediaItem.fromUri(Uri.fromFile(media)))
             val format = Format.Builder().setId("sub:en").setSampleMimeType(MimeTypes.TEXT_VTT)
                 .setLanguage("en").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
             val caption = LazySubtitleSourceFactory.create(DefaultHttpDataSource.Factory(), format,
-                android.net.Uri.parse(server.url("/caption.vtt").toString()))
+                Uri.parse(server.url("/caption.vtt").toString()))
             activity.scenario.onActivity { host ->
-                player = ExoPlayer.Builder(host).setLoadControl(com.hhst.youtubelite.player.engine.defaultLoadControl()).build().apply {
+                player = ExoPlayer.Builder(host).setLoadControl(defaultLoadControl()).build().apply {
                     volume = 0f
                     trackSelectionParameters = trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !selected).setPreferredTextLanguage("en").build()

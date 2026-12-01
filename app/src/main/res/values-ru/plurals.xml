@@ -6,4 +6,16 @@
         <item quantity="many">и еще %1$d ссылок</item>
         <item quantity="other">и еще %1$d ссылки</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s просмотр</item>
+        <item quantity="other">%1$s просмотров</item>
+        <item quantity="few">%1$s просмотра</item>
+        <item quantity="many">%1$s просмотров</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s видео</item>
+        <item quantity="other">%1$s видео</item>
+        <item quantity="few">%1$s видео</item>
+        <item quantity="many">%1$s видео</item>
+    </plurals>
 </resources>

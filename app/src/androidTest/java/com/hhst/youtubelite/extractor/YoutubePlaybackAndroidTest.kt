@@ -1,37 +1,41 @@
 package com.hhst.youtubelite.extractor
 
 import android.os.Bundle
-import com.hhst.youtubelite.extension.ExtensionManager
-import com.hhst.youtubelite.player.engine.mediaBufferBudgetBytes
-import com.hhst.youtubelite.player.engine.defaultLoadControl
-import com.hhst.youtubelite.player.engine.PlaybackApi
-import com.hhst.youtubelite.extension.PreferenceKeys
-import com.hhst.youtubelite.core.JsonCache
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
-import androidx.media3.common.Player
 import androidx.media3.common.C
-import androidx.media3.common.Tracks
-import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.JsonCache
+import com.hhst.youtubelite.core.TestJson
+import com.hhst.youtubelite.extension.ExtensionManager
+import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
+import com.hhst.youtubelite.player.engine.PlaybackApi
+import com.hhst.youtubelite.player.engine.PlaybackDiagnostics
+import com.hhst.youtubelite.player.engine.defaultLoadControl
+import com.hhst.youtubelite.player.engine.mediaBufferBudgetBytes
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
-import androidx.test.ext.junit.rules.ActivityScenarioRule
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.io.File
-import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.TimeUnit
 
 /** Device decoder, sustained read and >60s seek acceptance using production request plans. */
 @UnstableApi
@@ -56,11 +60,11 @@ class YoutubePlaybackAndroidTest {
             while (SystemClock.elapsedRealtime() < deadline) {
                 val state = engine.snapshot.value
                 if (state.error != null || state.firstFrameRendered && state.isPlaying && state.positionMs > 1500) break
-                kotlinx.coroutines.delay(100)
+                delay(100)
             }
             val state = engine.snapshot.value
             File(instrumentation.targetContext.filesDir, "production-playback-acceptance.json").writeText(
-                com.hhst.youtubelite.core.TestJson.any(mapOf("videoId" to id,
+                TestJson.any(mapOf("videoId" to id,
                     "elapsedMs" to SystemClock.elapsedRealtime() - started,
                     "firstFrameMs" to state.diagnostics.firstFrameMs,
                     "firstFrame" to state.firstFrameRendered, "playing" to state.isPlaying,
@@ -129,7 +133,7 @@ class YoutubePlaybackAndroidTest {
             assertNotNull(diagnostics.audioDecoder)
             assertNotNull(diagnostics.videoCodec)
             assertEquals(720, diagnostics.height)
-            File(instrumentation.targetContext.filesDir, "upgrade-native-diagnostics.json").writeText(kotlinx.serialization.json.Json.encodeToString(com.hhst.youtubelite.player.engine.PlaybackDiagnostics.serializer(), diagnostics))
+            File(instrumentation.targetContext.filesDir, "upgrade-native-diagnostics.json").writeText(Json.encodeToString(PlaybackDiagnostics.serializer(), diagnostics))
             activity.scenario.moveToState(Lifecycle.State.CREATED)
             val backgroundDeadline = SystemClock.elapsedRealtime() + 4000
             while (engine.snapshot.value.diagnostics.renderedFps != null && SystemClock.elapsedRealtime() < backgroundDeadline) Thread.sleep(100)
@@ -141,7 +145,7 @@ class YoutubePlaybackAndroidTest {
             assertNull(error.get())
             assertEquals("480p", engine.snapshot.value.activeQuality)
             File(instrumentation.targetContext.filesDir, "followup-manual-start.json").writeText(
-                com.hhst.youtubelite.core.TestJson.any(mapOf("firstFrameHeight" to firstHeight.get(), "afterSwitch" to engine.snapshot.value.activeQuality,
+                TestJson.any(mapOf("firstFrameHeight" to firstHeight.get(), "afterSwitch" to engine.snapshot.value.activeQuality,
                     "audioRenditions" to engine.snapshot.value.audioTracks.size)))
         } finally {
             instrumentation.runOnMainSync {
@@ -215,15 +219,15 @@ class YoutubePlaybackAndroidTest {
         }
         data class Sample(val position: Long, val playing: Boolean, val ended: Boolean, val videoFrames: Int, val audioBuffers: Int, val height: Int)
         fun sample(): Sample {
-            val value = AtomicReference<Sample>()
+            val sampleRef = AtomicReference<Sample>()
             instrumentation.runOnMainSync {
                 player.videoDecoderCounters?.ensureUpdated()
                 player.audioDecoderCounters?.ensureUpdated()
-                value.set(Sample(player.currentPosition, player.isPlaying, player.playbackState == Player.STATE_ENDED,
+                sampleRef.set(Sample(player.currentPosition, player.isPlaying, player.playbackState == Player.STATE_ENDED,
                     player.videoDecoderCounters?.renderedOutputBufferCount ?: 0,
                     player.audioDecoderCounters?.renderedOutputBufferCount ?: 0, player.videoFormat?.height ?: 0))
             }
-            return value.get()
+            return sampleRef.get()
         }
         val started = SystemClock.elapsedRealtime()
         val record = linkedMapOf<String, Any>("videoId" to id, "mode" to mode, "requestedPlaySeconds" to seconds)
@@ -267,10 +271,10 @@ class YoutubePlaybackAndroidTest {
             if (args.getString("height") != null) assertEquals("Requested height must reach the decoder", height, final.height)
             assertTrue("Insufficient sustained playback: $record", played >= seconds * 1000L)
             if (metadata.duration > 120) assertTrue("Seek failed: $record", resumedAfterSeek)
-            instrumentation.sendStatus(2, Bundle().apply { putString("youtubePlayback", com.hhst.youtubelite.core.TestJson.any(record)) })
+            instrumentation.sendStatus(2, Bundle().apply { putString("youtubePlayback", TestJson.any(record)) })
         } finally {
             failure.get()?.let { record["error"] = it }
-            File(app.filesDir, "youtube-playback-$mode.json").writeText(com.hhst.youtubelite.core.TestJson.any(record))
+            File(app.filesDir, "youtube-playback-$mode.json").writeText(TestJson.any(record))
             File(app.filesDir, "youtube-playback-diagnostics.txt").writeText(extractor.extractionDiagnostics())
             instrumentation.runOnMainSync { player.release() }
         }

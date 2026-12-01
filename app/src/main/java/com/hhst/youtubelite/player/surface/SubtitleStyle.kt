@@ -3,11 +3,8 @@ package com.hhst.youtubelite.player.surface
 import java.util.Locale
 
 /**
- * User-adjustable subtitle appearance.
- *
- * Encoded as a compact string for [core.JsonCache]
- * persistence. [decode] accepts both the current `v2;` payload and the
- * older 5-field enum format so a stored style survives this upgrade.
+ * User-adjustable subtitle appearance, encoded as a compact string for persistence;
+ * [decode] accepts both the current `v2;` payload and the older 5-field enum format so a stored style survives this upgrade.
  */
 data class SubtitleStyle(
     /** Font scale; 1f matches the original bodyMedium look. */
@@ -105,7 +102,6 @@ data class SubtitleStyle(
             return normalized.toLongOrNull(16)?.toInt()
         }
 
-        /** User-facing `#RRGGBB` (alpha never shown). */
         fun formatColorHex(argb: Int): String {
             val rgb = argb and 0x00FFFFFF
             return "#%06X".format(rgb)

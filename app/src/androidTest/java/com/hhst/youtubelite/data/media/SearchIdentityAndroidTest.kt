@@ -4,7 +4,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
-import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -52,7 +51,7 @@ class SearchIdentityAndroidTest {
 
     @Test fun localRowsDiscardAnIdentityChangeWithoutThrowingIntoComposition() {
         val store = PreferenceStore.of(InstrumentationRegistry.getInstrumentation().targetContext, "search-local-identity-fixture")
-        val first = RequestContext(accountId = "first", accessToken = "access", generation = 7)
+        val first = catalogAccountContext(7, "first")
         var reads = 0
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { error("unexpected request") }.build()) { first }
         try {
@@ -66,7 +65,7 @@ class SearchIdentityAndroidTest {
 
     @Test fun switchingIdentityDuringSuggestionsRejectsBothRemoteAndLocalRows() = runBlocking {
         val store = PreferenceStore.of(InstrumentationRegistry.getInstrumentation().targetContext, "search-identity-fixture")
-        val first = RequestContext(accountId = "first", accessToken = "access", generation = 7)
+        val first = catalogAccountContext(7, "first")
         val identity = AtomicReference(first)
         var calls = 0
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
@@ -90,7 +89,7 @@ class SearchIdentityAndroidTest {
 
     @Test fun mismatchedRequestIdentityNeverSendsASuggestionRequest() = runBlocking {
         val store = PreferenceStore.of(InstrumentationRegistry.getInstrumentation().targetContext, "search-preflight-fixture")
-        val first = RequestContext(accountId = "first", accessToken = "access", generation = 7)
+        val first = catalogAccountContext(7, "first")
         var calls = 0
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { calls++; error("unexpected request") }.build()) {
             first.copy(accountId = "second", onBehalfOfUser = "second-channel")

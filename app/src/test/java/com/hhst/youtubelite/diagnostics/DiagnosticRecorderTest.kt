@@ -1,11 +1,13 @@
 package com.hhst.youtubelite.diagnostics
 
+import java.io.IOException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.IOException
 
 class DiagnosticRecorderTest {
     private class Fixture {
@@ -28,8 +30,8 @@ class DiagnosticRecorderTest {
         assertEquals(f.context.traceId, row.context?.traceId)
         assertEquals("Wh9klmWAm5s", row.context?.videoId)
         val json = DiagnosticJson.json.parseToJsonElement(DiagnosticJson.encode(row))
-            as kotlinx.serialization.json.JsonObject
-        val fields = json["fields"] as kotlinx.serialization.json.JsonObject
+            as JsonObject
+        val fields = json["fields"] as JsonObject
         assertTrue(fields["bytes"]!!.jsonPrimitive.longOrNull != null)
         assertTrue(fields["ready"]!!.jsonPrimitive.booleanOrNull != null)
     }
@@ -116,7 +118,7 @@ class DiagnosticRecorderTest {
         assertTrue(errors[1].stackReference)
         assertTrue(errors[1].causes.all { it.frames.isEmpty() })
         assertFalse(DiagnosticJson.json.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(DiagnosticFailure.serializer()), errors).contains("private-body"))
+            ListSerializer(DiagnosticFailure.serializer()), errors).contains("private-body"))
     }
     @Test fun operationHasExactlyOneTerminalEvenAfterCancellationAndFinally() {
         val terminal = mutableListOf<DiagnosticOutcome>()

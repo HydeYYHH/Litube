@@ -3,18 +3,8 @@
 package com.hhst.youtubelite.cast.protocol
 
 /**
- * One CASTV2 protocol message — the single protobuf type the Cast v2 wire protocol uses
- * (reference: thibauts/node-castv2); encoding lives in [CastMessageCodec].
- * Proto shape (field numbers are the wire contract):
- * ```
- *   1: protocol_version (enum, always 0 = CASTV2_1_0)
- *   2: source_id        (string)
- *   3: destination_id   (string)
- *   4: namespace        (string)
- *   5: payload_type     (enum: 0=STRING, 1=BINARY)
- *   6: payload_utf8     (string, when STRING)
- *   7: payload_binary   (bytes,  when BINARY - decode-tolerated, never sent by us)
- * ```
+ * One CASTV2 protobuf message (field numbers are the wire contract, ref thibauts/node-castv2):
+ * 1 protocol_version, 2 source_id, 3 destination_id, 4 namespace, 5 payload_type, 6 payload_utf8, 7 payload_binary (decode-tolerated, never sent).
  */
 class CastMessage(
     val protocolVersion: Int,

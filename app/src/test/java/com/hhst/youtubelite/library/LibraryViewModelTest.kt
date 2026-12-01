@@ -1,26 +1,35 @@
 package com.hhst.youtubelite.library
 
 import androidx.lifecycle.SavedStateHandle
-import com.hhst.youtubelite.home.data.FixtureHomeRepository
+import com.hhst.youtubelite.account.domain.AccountMenuAction
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.data.media.LocalLibraryStore
 import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.library.data.*
 import com.hhst.youtubelite.library.domain.*
+import com.hhst.youtubelite.library.domain.PlaylistCollectionPage
+import com.hhst.youtubelite.library.domain.RemovedHistoryEntry
+import com.hhst.youtubelite.library.domain.YouPage
 import com.hhst.youtubelite.library.presentation.CollectionViewModel
 import com.hhst.youtubelite.library.presentation.HistoryViewModel
 import com.hhst.youtubelite.library.presentation.YouViewModel
 import com.hhst.youtubelite.playlist.data.FixturePlaylistRepository
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.core.AppNotice
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModelTest {
@@ -58,11 +67,11 @@ class LibraryViewModelTest {
     @Test fun theAnonymousAccountMenuRoutesToSignInAndNeverToTheSwitcher() = runTest {
         val loads = mutableListOf<String>()
         val anonymous = YouViewModel(recordingRepository(loads), SavedStateHandle(), LibraryScenario.Content, signedIn = false)
-        anonymous.onAction(LibraryAction.AccountSelected(com.hhst.youtubelite.account.domain.AccountMenuAction.SwitchAccount))
+        anonymous.onAction(LibraryAction.AccountSelected(AccountMenuAction.SwitchAccount))
         assertEquals(LibraryNavigationRequest.SignIn, anonymous.navigationRequests.first())
         val signedIn = YouViewModel(FixtureLibraryRepository(LibraryScenario.Content), SavedStateHandle(), LibraryScenario.Content, signedIn = true)
         advanceUntilIdle()
-        signedIn.onAction(LibraryAction.AccountSelected(com.hhst.youtubelite.account.domain.AccountMenuAction.SwitchAccount))
+        signedIn.onAction(LibraryAction.AccountSelected(AccountMenuAction.SwitchAccount))
         assertEquals(LibraryNavigationRequest.SwitchAccount, signedIn.navigationRequests.first())
     }
 
@@ -72,7 +81,7 @@ class LibraryViewModelTest {
         }
         val vm = YouViewModel(repository, SavedStateHandle(), LibraryScenario.Content, signedIn = false)
         advanceUntilIdle()
-        vm.onAction(LibraryAction.AccountSelected(com.hhst.youtubelite.account.domain.AccountMenuAction.SwitchAccount))
+        vm.onAction(LibraryAction.AccountSelected(AccountMenuAction.SwitchAccount))
         assertEquals(LibraryNavigationRequest.SwitchAccount, vm.navigationRequests.first())
     }
 
@@ -155,7 +164,7 @@ class LibraryViewModelTest {
         val repository = object : LibraryRepository {
             var failHistory = true
             override suspend fun you(): YouPage {
-                if (failHistory) throw java.io.IOException("history offline")
+                if (failHistory) throw IOException("history offline")
                 return YouPage(FixtureLibraryRepository.profile(), emptyList(), FixtureLibraryRepository.collections())
             }
             override suspend fun history() = error("unused")
@@ -180,7 +189,7 @@ class LibraryViewModelTest {
             override suspend fun history() = HistoryPage(page1, "cursor-1")
             override suspend fun playlists() = PlaylistCollectionPage(emptyList())
             override suspend fun historyNext(cursor: String): HistoryPage {
-                if (failNext) throw java.io.IOException("offline")
+                if (failNext) throw IOException("offline")
                 return HistoryPage(page2, null)
             }
         }
@@ -240,9 +249,9 @@ class LibraryViewModelTest {
     }
 
     private fun recordingRepository(loads: MutableList<String>) = object : LibraryRepository {
-        override suspend fun you(): com.hhst.youtubelite.library.domain.YouPage { loads += "you"; return YouPage(FixtureLibraryRepository.profile(), emptyList(), emptyList()) }
+        override suspend fun you(): YouPage { loads += "you"; return YouPage(FixtureLibraryRepository.profile(), emptyList(), emptyList()) }
         override suspend fun history(): HistoryPage { loads += "history"; return HistoryPage(emptyList()) }
-        override suspend fun playlists(): com.hhst.youtubelite.library.domain.PlaylistCollectionPage { loads += "playlists"; return com.hhst.youtubelite.library.domain.PlaylistCollectionPage(emptyList()) }
+        override suspend fun playlists(): PlaylistCollectionPage { loads += "playlists"; return PlaylistCollectionPage(emptyList()) }
     }
 
     @Test fun submittedSearchAndOpenOverlayRestoreWithoutExposingSignedOutContent() = runTest {
@@ -268,18 +277,18 @@ class LibraryViewModelTest {
         val removed = ArrayList<String>()
         var paused: Boolean? = null
         var cleared = 0
-        var removalRecord: com.hhst.youtubelite.library.domain.RemovedHistoryEntry? = null
-        var restored: com.hhst.youtubelite.library.domain.RemovedHistoryEntry? = null
+        var removalRecord: RemovedHistoryEntry? = null
+        var restored: RemovedHistoryEntry? = null
         override suspend fun you() = YouPage(FixtureLibraryRepository.profile(), entries, FixtureLibraryRepository.collections())
         override suspend fun history() = HistoryPage(entries)
         override suspend fun playlists() = PlaylistCollectionPage(FixtureLibraryRepository.collections())
-        override suspend fun removeFromHistory(feedbackToken: String): com.hhst.youtubelite.library.domain.RemovedHistoryEntry? {
+        override suspend fun removeFromHistory(feedbackToken: String): RemovedHistoryEntry? {
             removeError?.let { throw it }
             removed += feedbackToken
             entries = entries.filterNot { it.removeToken == feedbackToken }
             return removalRecord
         }
-        override suspend fun restoreHistoryEntry(removed: com.hhst.youtubelite.library.domain.RemovedHistoryEntry) {
+        override suspend fun restoreHistoryEntry(removed: RemovedHistoryEntry) {
             restored = removed
             entries = listOf(removed.entry) + entries
         }
@@ -294,14 +303,14 @@ class LibraryViewModelTest {
         }
     }
 
-    private class FakeSaveRepository : com.hhst.youtubelite.saves.domain.SaveRepository {
+    private class FakeSaveRepository : SaveRepository {
         var watchLaterCalls = 0
         override suspend fun choices(videoId: String) =
-            listOf(com.hhst.youtubelite.saves.domain.SaveChoice("WL", "Watch later", false))
+            listOf(SaveChoice("WL", "Watch later", false))
         override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) = Unit
         override suspend fun saveWatchLater(videoId: String) { watchLaterCalls++ }
         override suspend fun create(title: String, description: String, videoId: String) =
-            com.hhst.youtubelite.saves.domain.SaveChoice("PLnew", title, true)
+            SaveChoice("PLnew", title, true)
         override suspend fun savePlaylistToLibrary(playlistId: String) = Unit
     }
 
@@ -340,7 +349,7 @@ class LibraryViewModelTest {
     @Test fun deviceLaneRemovalSurfacesUndoAndRestoreReloadsTheStore() = runTest {
         val entry = historyEntry("a", "tokA")
         val repository = LiveLibraryRepository(listOf(entry, historyEntry("b", "tokB"))).apply {
-            removalRecord = com.hhst.youtubelite.library.domain.RemovedHistoryEntry(entry, null, "b", 0)
+            removalRecord = RemovedHistoryEntry(entry, null, "b", 0)
         }
         val vm = HistoryViewModel(repository, SavedStateHandle(), LibraryScenario.Content, saveRepository = FakeSaveRepository())
         advanceUntilIdle()
@@ -365,7 +374,7 @@ class LibraryViewModelTest {
 
     @Test fun unconfirmedRemovalKeepsTheEntryAndNotifies() = runTest {
         val repository = LiveLibraryRepository(listOf(historyEntry("a", "tokA"))).apply {
-            removeError = com.hhst.youtubelite.watch.domain.UnconfirmedActionException()
+            removeError = UnconfirmedActionException()
         }
         val vm = HistoryViewModel(repository, SavedStateHandle(), LibraryScenario.Content, saveRepository = FakeSaveRepository())
         advanceUntilIdle()
@@ -522,7 +531,7 @@ class LibraryViewModelTest {
         vm.onAction(LibraryAction.OpenLiked)
         advanceUntilIdle()
         assertEquals(listOf(LibraryNavigationRequest.Playlist("WL"), LibraryNavigationRequest.Playlist("LL"),
-            LibraryNavigationRequest.Playlist(com.hhst.youtubelite.data.media.LocalLibraryStore.WATCH_LATER)), requests)
+            LibraryNavigationRequest.Playlist(LocalLibraryStore.WATCH_LATER)), requests)
     }
 
     @Test fun anIdentityChangeReloadsHistoryAndDropsTheStaleCursor() = runTest {
@@ -557,7 +566,7 @@ class LibraryViewModelTest {
     }
 
     @Test fun historyRefreshResetsAndCancelsAnInterruptedAppend() = runTest {
-        val pending = kotlinx.coroutines.CompletableDeferred<HistoryPage>()
+        val pending = CompletableDeferred<HistoryPage>()
         val repository = object : LibraryRepository by FixtureLibraryRepository() {
             override suspend fun history() = HistoryPage(listOf(historyEntry("a", "token")), "next")
             override suspend fun historyNext(cursor: String) = pending.await()
@@ -577,7 +586,7 @@ class LibraryViewModelTest {
     }
 
     @Test fun collectionRefreshResetsAndCancelsAnInterruptedAppend() = runTest {
-        val pending = kotlinx.coroutines.CompletableDeferred<PlaylistCollectionPage>()
+        val pending = CompletableDeferred<PlaylistCollectionPage>()
         val repository = object : LibraryRepository by FixtureLibraryRepository() {
             override suspend fun playlists() = PlaylistCollectionPage(FixtureLibraryRepository.collections(), "next")
             override suspend fun playlistsNext(cursor: String) = pending.await()

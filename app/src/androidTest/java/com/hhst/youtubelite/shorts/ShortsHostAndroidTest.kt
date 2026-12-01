@@ -4,23 +4,30 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
-import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.comments.domain.CommentAction
+import com.hhst.youtubelite.comments.domain.CommentsContent
+import com.hhst.youtubelite.comments.presentation.CommentsViewModel
 import com.hhst.youtubelite.home.HomeActivity
 import com.hhst.youtubelite.home.data.HomeScenario
+import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.home.domain.HomeNavigationRequest
 import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.shorts.data.ShortsScenario
 import com.hhst.youtubelite.shorts.domain.ShortsAction
 import com.hhst.youtubelite.shorts.domain.ShortsNavigationRequest
+import kotlinx.coroutines.Job
 import org.junit.After
+import org.junit.Assert
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.koin.java.KoinJavaComponent
 
 class ShortsHostAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -36,7 +43,7 @@ class ShortsHostAndroidTest {
 
     @After fun close() {
         scenario?.close()
-        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
     @Test fun pagerRendersTheMeasuredRailAndTypedRailActions() {
@@ -50,8 +57,7 @@ class ShortsHostAndroidTest {
         compose.onNodeWithContentDescription("Comments for A whole world in a single frame").performClick()
         compose.waitForIdle()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("comments-panel-host").fetchSemanticsNodes().isNotEmpty() }
-        // The panel's close affordance is the header button; the full-screen scrim
-        // shares the label but its center lands inside the tall sheet.
+        // The panel's close affordance is the header button; the full-screen scrim shares the label but its center lands inside the tall sheet.
         compose.onNodeWithTag("comments-close").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("shorts-pager").assertIsDisplayed()
@@ -65,7 +71,7 @@ class ShortsHostAndroidTest {
         compose.onNodeWithText("Not interested").performClick()
         compose.waitForIdle()
         host.onActivity {
-            assertEquals(ShortsNavigationRequest.MenuAction("short-1", com.hhst.youtubelite.home.domain.FeedMenuAction.NotInterested), it.lastNavigationRequest)
+            assertEquals(ShortsNavigationRequest.MenuAction("short-1", FeedMenuAction.NotInterested), it.lastNavigationRequest)
         }
         compose.onNodeWithTag("video-menu").assertDoesNotExist()
         compose.onNodeWithTag("shorts-pager").assertIsDisplayed()
@@ -96,14 +102,14 @@ class ShortsHostAndroidTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("comments-list").fetchSemanticsNodes().isNotEmpty() }
         host.onActivity {
             assertEquals(selected, it.commentsViewModel.uiState.value.videoId)
-            it.commentsViewModel.onAction(com.hhst.youtubelite.comments.domain.CommentAction.Compose)
+            it.commentsViewModel.onAction(CommentAction.Compose)
         }
         compose.onNodeWithTag("comment-composer").assertExists()
         host.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithTag("comment-composer").assertDoesNotExist()
         compose.onNodeWithTag("comments-panel-host").assertIsDisplayed()
-        lateinit var retainedModel: com.hhst.youtubelite.comments.presentation.CommentsViewModel
-        lateinit var retainedContent: com.hhst.youtubelite.comments.domain.CommentsContent
+        lateinit var retainedModel: CommentsViewModel
+        lateinit var retainedContent: CommentsContent
         host.onActivity {
             retainedModel = it.commentsViewModel
             retainedContent = it.commentsViewModel.uiState.value.content
@@ -111,8 +117,8 @@ class ShortsHostAndroidTest {
         host.recreate()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("comments-list").fetchSemanticsNodes().isNotEmpty() }
         host.onActivity {
-            org.junit.Assert.assertSame(retainedModel, it.commentsViewModel)
-            org.junit.Assert.assertSame(retainedContent, it.commentsViewModel.uiState.value.content)
+            Assert.assertSame(retainedModel, it.commentsViewModel)
+            Assert.assertSame(retainedContent, it.commentsViewModel.uiState.value.content)
             assertEquals(selected, it.commentsViewModel.uiState.value.videoId)
             assertEquals(selected, it.shortsViewModel.uiState.value.currentItemId)
             it.onBackPressedDispatcher.onBackPressed()
@@ -147,9 +153,9 @@ class ShortsHostAndroidTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("shorts-pager").fetchSemanticsNodes().isNotEmpty() }
         host.onActivity { it.shortsViewModel.onAction(ShortsAction.OpenComments("short-1")) }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("comments-panel-host").fetchSemanticsNodes().isNotEmpty() }
-        lateinit var model: com.hhst.youtubelite.comments.presentation.CommentsViewModel
+        lateinit var model: CommentsViewModel
         host.onActivity { model = it.commentsViewModel }
-        val modelJob = requireNotNull(model.viewModelScope.coroutineContext[kotlinx.coroutines.Job])
+        val modelJob = requireNotNull(model.viewModelScope.coroutineContext[Job])
         assertTrue(modelJob.isActive)
         host.close()
         scenario = null
@@ -202,4 +208,4 @@ private fun finishSpawnedShorts() {
 }
 
 private fun ShortsActivity.suspendingPlayerViewModel(): PlayerViewModel =
-    org.koin.java.KoinJavaComponent.getKoin().get<PlayerViewModel>()
+    KoinJavaComponent.getKoin().get<PlayerViewModel>()

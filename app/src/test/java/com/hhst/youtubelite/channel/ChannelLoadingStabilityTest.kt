@@ -7,7 +7,9 @@ import com.hhst.youtubelite.channel.presentation.ChannelViewModel
 import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.library.domain.PlaylistCollectionPage
 import com.hhst.youtubelite.post.domain.ChannelPostsPage
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -22,6 +24,73 @@ import org.junit.Test
 class ChannelLoadingStabilityTest {
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
     @After fun cleanup() { Dispatchers.resetMain() }
+
+    @Test fun cancelledTabAndSearchAppendsClearLoadingAndKeepTheirRetry() = runTest {
+        val base = FixtureChannelRepository()
+        for (tab in listOf(ChannelTab.Videos, ChannelTab.Shorts, ChannelTab.Live,
+            ChannelTab.Posts, ChannelTab.Playlists, ChannelTab.Search)) {
+            var calls = 0
+            fun read() { if (++calls == 1) throw CancellationException("Read cancelled") }
+            val repository = object : ChannelRepository by base {
+                override val serverSearch = true
+                override suspend fun channel(channelId: String) = base.channel(channelId).copy(
+                    videosNextKey = "next", playlistsDeferred = true)
+                override suspend fun videos(channelId: String, continuation: String?): ChannelVideosPage {
+                    read(); return ChannelVideosPage(emptyList(), null)
+                }
+                override suspend fun shorts(channelId: String) = ChannelShortsPage(emptyList(), "next")
+                override suspend fun shortsNext(channelId: String, cursor: String): ChannelShortsPage {
+                    read(); return ChannelShortsPage(emptyList())
+                }
+                override suspend fun live(channelId: String) = ChannelLivePage(nextKey = "next")
+                override suspend fun liveNext(channelId: String, cursor: String): ChannelLivePage {
+                    read(); return ChannelLivePage()
+                }
+                override suspend fun posts(channelId: String) = ChannelPostsPage(emptyList(), "next")
+                override suspend fun postsNext(channelId: String, cursor: String): ChannelPostsPage {
+                    read(); return ChannelPostsPage(emptyList())
+                }
+                override suspend fun playlists(channelId: String) = PlaylistCollectionPage(emptyList(), "next")
+                override suspend fun playlistsNext(channelId: String, cursor: String): PlaylistCollectionPage {
+                    read(); return PlaylistCollectionPage(emptyList())
+                }
+                override suspend fun searchVideos(channelId: String, query: String) = ChannelSearchResults(emptyList(), "next")
+                override suspend fun searchNext(channelId: String, cursor: String): ChannelSearchResults {
+                    read(); return ChannelSearchResults(emptyList())
+                }
+            }
+            val model = ChannelViewModel(repository, SavedStateHandle(), "blender")
+            advanceUntilIdle()
+            if (tab == ChannelTab.Search) {
+                model.onAction(ChannelAction.QueryChanged("query"))
+                model.onAction(ChannelAction.SubmitSearch)
+            } else model.onAction(ChannelAction.SelectTab(tab))
+            advanceUntilIdle()
+            val action = when (tab) {
+                ChannelTab.Videos -> ChannelAction.LoadVideosNext
+                ChannelTab.Shorts -> ChannelAction.LoadShortsNext
+                ChannelTab.Live -> ChannelAction.LoadLiveNext
+                ChannelTab.Posts -> ChannelAction.LoadPostsNext
+                ChannelTab.Playlists -> ChannelAction.LoadPlaylistsNext
+                else -> ChannelAction.LoadSearchNext
+            }
+            fun append() = with(model.uiState.value) { when (tab) {
+                ChannelTab.Videos -> videosAppend
+                ChannelTab.Shorts -> shortsAppend
+                ChannelTab.Live -> liveAppend
+                ChannelTab.Posts -> postsAppend
+                ChannelTab.Playlists -> playlistsAppend
+                else -> searchAppend
+            } }
+            model.onAction(action)
+            advanceUntilIdle()
+            assertEquals(tab.name, AppendState.Failed, append())
+            model.onAction(action)
+            advanceUntilIdle()
+            assertEquals(tab.name, AppendState.Idle, append())
+            assertEquals(tab.name, 2, calls)
+        }
+    }
 
     @Test fun livePaginationAdvancesTheScreenCursorAndStopsAtTheEnd() = runTest {
         val base = FixtureChannelRepository()
@@ -85,7 +154,7 @@ class ChannelLoadingStabilityTest {
                 override suspend fun searchNext(channelId: String, cursor: String): ChannelSearchResults =
                     withContext(NonCancellable) {
                         oldResponse.await()
-                        if (fail) throw java.io.IOException("old query failed")
+                        if (fail) throw IOException("old query failed")
                         ChannelSearchResults(listOf(video.copy(id = "obsolete")))
                     }
             }

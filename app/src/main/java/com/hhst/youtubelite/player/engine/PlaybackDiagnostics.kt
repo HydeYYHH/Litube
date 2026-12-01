@@ -1,7 +1,10 @@
 package com.hhst.youtubelite.player.engine
 
+import kotlinx.serialization.Serializable
+
+
 /** Renderer samples are transient; only anomaly transitions reach persistent logging. */
-@kotlinx.serialization.Serializable
+@Serializable
 data class PlaybackDiagnostics(
     val nominalFps: Float? = null, val renderedFps: Float? = null, val expectedFps: Float? = null,
     val videoCodec: String? = null, val audioCodec: String? = null,

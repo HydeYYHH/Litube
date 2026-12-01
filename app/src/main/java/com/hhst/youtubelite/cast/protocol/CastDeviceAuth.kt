@@ -77,8 +77,7 @@ object CastDeviceAuth {
         val fields = Proto.parse(response)
         val responseNonce = Proto.bytes(fields, 5, byteArrayOf())
         val digest = Proto.number(fields, 6, 0)
-        // Original Cast receivers omit the optional nonce and sign only the TLS certificate;
-        // they still need a trusted device chain and a signature bound to this TLS peer.
+        // Original Cast receivers omit the optional nonce and sign only the TLS certificate; they still need a trusted device chain and a signature bound to this TLS peer.
         require(responseNonce.isNotEmpty() || digest == 0L) { "Missing DeviceAuth nonce for SHA256" }
         require(responseNonce.isEmpty() || MessageDigest.isEqual(nonce, responseNonce)) { "DeviceAuth nonce mismatch" }
         require(Proto.number(fields, 4, 1) == 1L) { "Unsupported DeviceAuth signature" }
@@ -122,7 +121,6 @@ object CastDeviceAuth {
     private fun signature(algorithm: String, key: PublicKey, data: ByteArray, signed: ByteArray) =
         Signature.getInstance(algorithm).run { initVerify(key); update(data); verify(signed) }
 
-    /** Production-trust path used by the Android test. */
     internal fun verifiedCrl(bundle: ByteArray, trusted: X509Certificate, now: Date, fallback: Boolean): Map<Int, List<Any>> {
         for (raw in Proto.parse(bundle)[1].orEmpty()) {
             val candidate = runCatching {

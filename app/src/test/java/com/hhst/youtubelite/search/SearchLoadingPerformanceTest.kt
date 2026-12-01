@@ -1,22 +1,24 @@
 package com.hhst.youtubelite.search
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.data.media.MediaAvatarDirectory
+import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.search.domain.*
 import com.hhst.youtubelite.search.presentation.SearchResultsViewModel
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.data.media.MediaAvatarDirectory
-import com.hhst.youtubelite.data.media.MediaClient
-import okhttp3.OkHttpClient
-import okhttp3.Response
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.ResponseBody.Companion.toResponseBody
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchLoadingPerformanceTest {
@@ -59,7 +61,7 @@ class SearchLoadingPerformanceTest {
         val repository = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters) = SearchPage(query, listOf(partial))
             override suspend fun metadata(result: SearchResult): SearchResult {
-                if (++calls == 1) throw java.io.IOException("temporary")
+                if (++calls == 1) throw IOException("temporary")
                 return result.copy(channel = "Wrong", age = "Old", duration = "1:23", views = "2K views", avatar = "")
             }
         }
@@ -118,7 +120,7 @@ class SearchLoadingPerformanceTest {
         val repository = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters) = SearchPage(query, rows)
             override suspend fun metadata(result: SearchResult): SearchResult {
-                if (++calls == 1) throw java.io.IOException("temporary")
+                if (++calls == 1) throw IOException("temporary")
                 return result.copy(views = "1K views", age = "Today", duration = "1:00")
             }
         }
@@ -205,7 +207,7 @@ class SearchLoadingPerformanceTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             requests++
             assertEquals("67", chain.request().header("X-Youtube-Client-Name"))
-            Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
         }.build()
         val directory = MediaAvatarDirectory(MediaClient(http))

@@ -1,10 +1,18 @@
 package com.hhst.youtubelite.library.domain
 
-import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.account.domain.AccountMenuAction
+import com.hhst.youtubelite.core.VerificationRequired
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.music.domain.MusicMetadata
 import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import com.hhst.youtubelite.ui.components.MainTab
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
-data class AccountProfile(val name: String, val handle: String, val avatar: String, val channelId: String)
+@Serializable
+data class AccountProfile(val name: String, val handle: String, val avatar: String, val channelId: String, val local: Boolean = false)
 
+@Serializable
 data class HistoryEntry(
     val id: String,
     val videoId: String,
@@ -16,8 +24,16 @@ data class HistoryEntry(
     val progress: Float? = null,
     val section: String,
     val views: String = "",
-    /** Server token that removes this entry from watch history; null when the menu carried none. */
-    val removeToken: String? = null,
+/** Server token that removes this entry from watch history; null when the menu carried none. */
+    @Transient val removeToken: String? = null,
+    val music: MusicMetadata? = null,
+)
+
+@Serializable
+data class YouPageSnapshot(
+    val account: AccountProfile,
+    val history: List<HistoryEntry>,
+    val playlists: List<PlaylistSummary>,
 )
 
 data class YouPage(
@@ -29,13 +45,19 @@ data class YouPage(
     val playlistsFailed: Boolean = false,
 )
 
-data class HistoryPage(val entries: List<HistoryEntry>, val nextKey: String? = null)
+data class HistoryPage(
+    val entries: List<HistoryEntry>,
+    val nextKey: String? = null,
+    val sourceRetryPending: Boolean = false,
+)
 
-/**
- * Undo record for one local history removal. Position recovery uses the
- * stable video ids of the removed entry's neighbours (never a full list
- * snapshot), so restoring cannot overwrite changes the user made afterwards.
- */
+internal fun HistoryEntry.withMusicDetails(other: HistoryEntry): HistoryEntry = copy(
+    music = music ?: other.music,
+    artwork = if (music == null && other.music != null) other.artwork.ifBlank { artwork } else artwork.ifBlank { other.artwork },
+    removeToken = removeToken ?: other.removeToken,
+)
+
+/** Undo record for one local history removal; position recovery uses neighbour video ids (never a full snapshot) so restoring cannot overwrite later changes. */
 data class RemovedHistoryEntry(
     val entry: HistoryEntry,
     val prevVideoId: String?,
@@ -71,7 +93,7 @@ sealed interface CollectionContent {
 }
 
 enum class LibraryRow(val label: String) {
-    History("History"), Playlists("Playlists"), WatchLater("Watch later"), LikedVideos("Liked videos"),
+    History("History"), Playlists("Playlists"), WatchLater("Watch later"), LikedVideos("Liked"),
     Downloads("Downloads"), Queue("Queue");
 }
 
@@ -90,33 +112,36 @@ data class LibraryUiState(
     val overlay: LibraryOverlay = LibraryOverlay.None,
     val query: String = "",
     /** Set when a read came back as a `/sorry` traffic challenge. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
     val undo: RemovedHistoryEntry? = null,
     val historyRetrying: Boolean = false,
     val playlistsRetrying: Boolean = false,
+    val refreshing: Boolean = false,
+    val refreshFailed: Boolean = false,
 )
 
 data class HistoryUiState(
     val content: HistoryContent = HistoryContent.Loading,
-    val append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    val append: AppendState = AppendState.Idle,
     val overlay: LibraryOverlay = LibraryOverlay.None,
     val query: String = "",
     /** Production mode: manage-history entry and live menu writes enabled. */
     val live: Boolean = false,
-    /** Two-step confirmation for the destructive clear action. */
     val confirmClear: Boolean = false,
-    /** Set when a read came back as a `/sorry` traffic challenge. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
     val undo: RemovedHistoryEntry? = null,
+    val refreshing: Boolean = false,
+    val refreshFailed: Boolean = false,
 )
 
 data class CollectionUiState(
     val content: CollectionContent = CollectionContent.Loading,
-    val append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    val append: AppendState = AppendState.Idle,
     val overlay: LibraryOverlay = LibraryOverlay.None,
     val query: String = "",
-    /** Set when a read came back as a `/sorry` traffic challenge. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
+    val refreshing: Boolean = false,
+    val refreshFailed: Boolean = false,
 )
 
 enum class HistoryMenuAction(val label: String) {
@@ -135,7 +160,7 @@ sealed interface LibraryNavigationRequest {
     data object OpenQueue : LibraryNavigationRequest
     data object OpenDownloads : LibraryNavigationRequest
     data class MenuAction(val videoId: String, val action: HistoryMenuAction) : LibraryNavigationRequest
-    data class Destination(val tab: com.hhst.youtubelite.ui.components.MainTab) : LibraryNavigationRequest
+    data class Destination(val tab: MainTab) : LibraryNavigationRequest
     data object Settings : LibraryNavigationRequest
     data object About : LibraryNavigationRequest
     data object SignIn : LibraryNavigationRequest
@@ -159,7 +184,7 @@ sealed interface LibraryAction {
     data class SubmitSearch(val query: String) : LibraryAction
     data object SignIn : LibraryAction
     data object OpenAccountMenu : LibraryAction
-    data class AccountSelected(val action: com.hhst.youtubelite.account.domain.AccountMenuAction) : LibraryAction
+    data class AccountSelected(val action: AccountMenuAction) : LibraryAction
     data object OpenHistory : LibraryAction
     data object OpenPlaylists : LibraryAction
     data object OpenWatchLater : LibraryAction
@@ -179,6 +204,6 @@ sealed interface LibraryAction {
     /** First tap arms the confirmation; the confirm dialog's action sends ConfirmClearHistory. */
     data object RequestClearHistory : LibraryAction
     data object ConfirmClearHistory : LibraryAction
-    data class Destination(val tab: com.hhst.youtubelite.ui.components.MainTab) : LibraryAction
+    data class Destination(val tab: MainTab) : LibraryAction
     data object VoiceSearch : LibraryAction
 }

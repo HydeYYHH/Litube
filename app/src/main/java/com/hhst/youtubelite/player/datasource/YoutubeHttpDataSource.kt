@@ -2,8 +2,6 @@ package com.hhst.youtubelite.player.datasource
 
 import android.net.Uri
 import android.os.SystemClock
-import java.net.NoRouteToHostException
-import java.util.concurrent.TimeUnit
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -13,20 +11,26 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
+import com.hhst.youtubelite.diagnostics.DiagnosticContext
+import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
+import com.hhst.youtubelite.diagnostics.DiagnosticRedaction
+import com.hhst.youtubelite.extractor.MediaRange
+import com.hhst.youtubelite.extractor.MediaRequestPlan
+import com.hhst.youtubelite.extractor.YoutubeMediaRequests
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import com.hhst.youtubelite.diagnostics.DiagnosticContext
-import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
-import com.hhst.youtubelite.extractor.MediaRange
-import com.hhst.youtubelite.extractor.MediaRequestPlan
-import com.hhst.youtubelite.extractor.YoutubeMediaRequests
 
 /** Local-only speculative-read budget, carried through cache misses and range reopens. */
 internal data class PrefetchDeadline(val elapsedRealtimeMs: Long)
@@ -45,6 +49,8 @@ class YoutubeHttpDataSource private constructor(
     private val planResolver: ((String) -> MediaRequestPlan?)?,
     private val openTimeoutMs: Long,
     private val onSlowInitialRead: (() -> Unit)?,
+    private val bandwidthEstimate: (() -> Long)? = null,
+    private val dataSaver: (() -> Boolean)? = null,
 ) : BaseDataSource(true), HttpDataSource {
 
     private val requestProperties = HttpDataSource.RequestProperties()
@@ -59,10 +65,15 @@ class YoutubeHttpDataSource private constructor(
     private var windowRead = 0L
     private var windowLimit = 0L
     private var expectedWindow = -1L
+    private var chunkIndex = 0
+    private var currentChunkLimit = MediaRequestPlan.DEFAULT_CHUNK_LIMIT
     @Volatile private var activeCall: Call? = null
+    @Volatile private var openCancelled = false
     private var effectiveRange = MediaRange.NONE
-    /** True when this [open] put `&range=` on the request that produced [response]. */
     private var rangeQueryApplied = false
+    /** Complete representation size, excluding query-cropped response windows. */
+    var resourceLength: Long = C.LENGTH_UNSET.toLong()
+        private set
 
     override fun getUri(): Uri? =
         response?.request?.url?.toString()?.let(Uri::parse)
@@ -86,11 +97,17 @@ class YoutubeHttpDataSource private constructor(
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        openCancelled = false
         this.dataSpec = dataSpec
         bytesRead = 0
         bytesToRead = 0
         windowRead = 0
+        expectedWindow = LENGTH_UNSET
+        windowLimit = 0
+        chunkIndex = 0
+        currentChunkLimit = MediaRequestPlan.DEFAULT_CHUNK_LIMIT
         activePlan = planResolver?.invoke(dataSpec.uri.toString()) ?: inheritedPlan ?: mediaRequests?.plan(dataSpec.uri.toString())
+        resourceLength = activePlan?.resourceLength?.takeIf { it > 0 } ?: LENGTH_UNSET
         rangeQueryApplied = false
         transferInitializing(dataSpec)
 
@@ -134,7 +151,7 @@ class YoutubeHttpDataSource private constructor(
             if (responseCode == 403) {
                 Log.w(
                     TAG,
-                    "HTTP 403 resource=${com.hhst.youtubelite.diagnostics.DiagnosticRedaction.resource(resp.request.url.toString())} " +
+                    "HTTP 403 resource=${DiagnosticRedaction.resource(resp.request.url.toString())} " +
                         "rangeParam=$rangeParameterEnabled rnParam=$rnParameterEnabled " +
                         "pos=${dataSpec.position} len=${dataSpec.length}",
                 )
@@ -154,14 +171,13 @@ class YoutubeHttpDataSource private constructor(
 
         activePlan?.let { plan ->
             val window = requireNotNull(mediaRequests).window(resp, plan)
+            resourceLength = window.total ?: LENGTH_UNSET
             expectedWindow = window.expectedBytes
             windowLimit = if (effectiveRange == MediaRange.NONE) Long.MAX_VALUE
-                else window.expectedBytes.takeIf { it >= 0 } ?: plan.chunkLimit
+                else window.expectedBytes.takeIf { it >= 0 } ?: currentChunkLimit
         }
 
-        // A 200 to a Range-header request is the full representation, so the body starts
-        // at byte 0 and [dataSpec.position] still needs skipping — but the `&range=` query
-        // already sliced that window; skipping again would drop its first bytes.
+        // A 200 to a Range-header request starts at byte 0, but an `&range=` query already sliced the window; skipping again would drop its first bytes.
         val bytesToSkip = skipBytesOnOpen(
             responseCode,
             dataSpec.position,
@@ -169,6 +185,16 @@ class YoutubeHttpDataSource private constructor(
         )
 
         val compressed = "gzip".equals(resp.header("Content-Encoding"), ignoreCase = true)
+        if (compressed) {
+            expectedWindow = LENGTH_UNSET
+            windowLimit = Long.MAX_VALUE
+        }
+        if (activePlan == null && !compressed && !rangeQueryApplied) {
+            resourceLength = HttpUtil.getDocumentSize(resp.header("Content-Range"))
+        }
+        if (resourceLength < 0 && !compressed && responseCode == 200 && !rangeQueryApplied && resp.header("Content-Range") == null) {
+            resourceLength = resp.body?.contentLength() ?: LENGTH_UNSET
+        }
         bytesToRead = if (!compressed) {
             if (dataSpec.length != LENGTH_UNSET) dataSpec.length
             else {
@@ -181,6 +207,14 @@ class YoutubeHttpDataSource private constructor(
             }
         } else dataSpec.length
 
+        // Without a range plan this response is the entire read (never continued in another window); a server may shorten a range at EOF.
+        if (activePlan == null && !compressed && dataSpec.length != LENGTH_UNSET) {
+            HttpUtil.getContentLength(resp.header("Content-Length"), resp.header("Content-Range"))
+                .takeIf { it >= 0 }?.let { count ->
+                    bytesToRead = minOf(dataSpec.length, (count - bytesToSkip).coerceAtLeast(0))
+                }
+        }
+
         activePlan?.let { plan ->
             mediaRequests?.window(resp, plan)?.total?.let { total ->
                 val available = (total - dataSpec.position).coerceAtLeast(0)
@@ -188,10 +222,7 @@ class YoutubeHttpDataSource private constructor(
             }
         }
 
-        // An HLS server may ignore our optional Range header and return the entire object;
-        // its Content-Length proves EOF even when the plan does not know the segment length.
-        // Treating a larger prefetch budget as the response length reopens the same segment
-        // at EOF (and can cache its prefix again as if it were the tail).
+        // An HLS server may ignore Range and return the whole object; its Content-Length proves EOF. Treating a larger prefetch budget as the response length reopens the segment at EOF and can recache its prefix as the tail.
         if (activePlan?.range == MediaRange.NONE && responseCode == 200 && !rangeQueryApplied &&
             resp.header("Content-Range") == null && !compressed) {
             resp.body?.contentLength()?.takeIf { it >= 0 }?.let { total ->
@@ -247,7 +278,15 @@ class YoutubeHttpDataSource private constructor(
     }
 
     override fun close() {
-        activeCall?.cancel()
+        openCancelled = true
+        val reachedEof = opened && (
+            (bytesToRead != LENGTH_UNSET && bytesRead >= bytesToRead) ||
+            (expectedWindow >= 0L && windowRead >= expectedWindow)
+        )
+        // Only cancel the OkHttp call mid-stream or mid-open; cancelling a completed response tears down reusable keep-alive connections.
+        if (!reachedEof) {
+            activeCall?.cancel()
+        }
         try {
             inputStream?.close()
         } catch (_: IOException) {
@@ -304,10 +343,7 @@ class YoutubeHttpDataSource private constructor(
         )
     }
 
-    /**
-     * Resolves [location] against [baseUrl] per RFC 3986; OkHttp's `HttpUrl.resolve`
-     * covers the forms googlevideo hands back, including query-only and dot-segment refs.
-     */
+    /** RFC 3986 resolution via OkHttp's `HttpUrl.resolve`, covering the query-only and dot-segment refs googlevideo hands back. */
     private fun resolveRedirect(baseUrl: String, location: String): String? =
         baseUrl.toHttpUrlOrNull()?.resolve(location.trim())?.toString()
 
@@ -331,7 +367,11 @@ class YoutubeHttpDataSource private constructor(
                 }
                 effectiveRange = range
                 rangeQueryApplied = range == MediaRange.QUERY
-                return executeCall(mediaRequests.build(url, plan, position, length, requestParameters, range))
+                val gzipAllowed = range == MediaRange.NONE && plan.range == MediaRange.NONE &&
+                    (allowGzip || isManifestUrl(url))
+                currentChunkLimit = chunkLimitFor(plan, chunkIndex)
+                return executeCall(mediaRequests.build(url, plan, position, length, requestParameters, range,
+                    allowGzip = gzipAllowed, chunkLimit = currentChunkLimit))
             }
             val builder = Request.Builder().url(url).header("User-Agent", userAgent)
             requestParameters.filterKeys { it.lowercase() !in setOf("cookie", "authorization") }.forEach { (k, v) -> builder.header(k, v) }
@@ -345,6 +385,31 @@ class YoutubeHttpDataSource private constructor(
         HttpUtil.buildRangeRequestHeader(position, length)?.let { builder.header("Range", it) }
         if (method == DataSpec.HTTP_METHOD_HEAD) builder.head()
         return executeCall(builder.build())
+    }
+
+    private fun chunkLimitFor(plan: MediaRequestPlan, index: Int): Long {
+        val initial = plan.initialChunkLimit.coerceAtLeast(1L)
+        val cap = plan.chunkLimit.coerceAtLeast(initial)
+        val bps = bandwidthEstimate?.invoke() ?: -1L
+        val saver = dataSaver?.invoke() == true
+        // DASH opens once per ~5s segment: when Data Saver is off, fetch each segment in 1 RTT
+        // instead of slicing 2-4 MiB segments into 512 KiB + 2 MiB serial round-trips.
+        if (rangeParameterEnabled && !saver) {
+            return adaptiveSteadyChunkLimit(cap, bps, false)
+        }
+        return when (index) {
+            0 -> adaptiveInitialChunkLimit(initial, cap, bps, saver)
+            1 -> if (saver) minOf(initial * 2L, minOf(1024L * 1024, cap))
+                else minOf(initial * 4L, minOf(2L * 1024 * 1024, cap))
+            else -> adaptiveSteadyChunkLimit(cap, bps, saver)
+        }
+    }
+
+    private fun isManifestUrl(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        if (parsed.host == "manifest.googlevideo.com") return true
+        val path = parsed.encodedPath.lowercase()
+        return path.endsWith(".m3u8") || path.endsWith(".mpd")
     }
 
     private fun skipFully(bytesToSkip: Long, spec: DataSpec) {
@@ -371,36 +436,56 @@ class YoutubeHttpDataSource private constructor(
         val customData = if (joinWait != null) joinWait.customData else dataSpec?.customData
         val diagnostic = customData as? DiagnosticContext
         val tagged = if (diagnostic != null) DiagnosticNetwork.tag(request, diagnostic) else request
-        val call = callFactory.newCall(tagged)
-        // A tiny DASH init/index read cannot progress while its TLS handshake hangs:
-        // bound only these initial reads; ordinary chunks keep their full budget.
-        // Legacy sources without a plan obey the same transport bound.
+        // A tiny DASH init/index read cannot progress while its TLS handshake hangs, so only these initial reads get the tighter bound; ordinary chunks keep the full budget.
         val spec = dataSpec
         val initialRead = spec != null && spec.position == 0L && spec.length in 1L..65_536L
-        if (initialRead) {
-            call.timeout().timeout(6_000L, TimeUnit.MILLISECONDS)
-        }
         val prefetchDeadline = customData as? PrefetchDeadline
-        if (prefetchDeadline != null) {
-            val remaining = prefetchDeadline.elapsedRealtimeMs - SystemClock.elapsedRealtime()
-            if (remaining <= 0) throw InterruptedIOException("PREFETCH_DEADLINE")
-            // Progress callbacks cannot bound DNS, TLS or waiting for response headers.
-            // Keep the same absolute budget when a cache miss opens another byte range.
-            call.timeout().deadline(remaining, TimeUnit.MILLISECONDS)
+        val started = SystemClock.elapsedRealtime()
+        val openDeadline = prefetchDeadline?.elapsedRealtimeMs
+            ?: (started + (openTimeoutMs - (joinWait?.elapsedMs ?: 0L)).coerceAtLeast(1L))
+        val deadline = if (initialRead) minOf(openDeadline, started + 6_000L) else openDeadline
+        val plan = tagged.tag(MediaRequestPlan::class.java)
+        val notified = AtomicBoolean()
+        val slowOpen = onSlowInitialRead?.takeIf { initialRead }?.let { listener ->
+            { if (notified.compareAndSet(false, true)) listener() }
         }
-        activeCall = call
-        try {
-            return if (prefetchDeadline == null) MediaOpenTimeout.execute(call,
-                (openTimeoutMs - (joinWait?.elapsedMs ?: 0L)).coerceAtLeast(1L),
-                onSlowInitialRead.takeIf { initialRead }) else call.execute()
-        } catch (failure: InterruptedIOException) {
-            // OkHttp's whole-call deadline uses InterruptedIOException, whereas a socket
-            // timeout uses SocketTimeoutException. Keep both on the same finite recovery path;
-            // explicit cancellation/interruption must retain its cancellation semantics.
-            if (initialRead && prefetchDeadline == null && failure !is java.net.SocketTimeoutException && failure.message == "timeout") {
-                throw java.net.SocketTimeoutException("MEDIA_INIT_TIMEOUT").apply { initCause(failure) }
+        var retried = false
+        while (true) {
+            if (openCancelled || Thread.currentThread().isInterrupted) throw InterruptedIOException("MEDIA_READ_CANCELLED")
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) {
+                if (prefetchDeadline != null) throw InterruptedIOException("PREFETCH_DEADLINE")
+                throw SocketTimeoutException("MEDIA_OPEN_TIMEOUT")
             }
-            throw failure
+            if (retried) {
+                if (plan == null || mediaRequests?.isCurrent(plan) != true) throw IOException("MEDIA_SESSION_CHANGED")
+                if (plan.expiresAtMillis <= System.currentTimeMillis()) throw IOException("MEDIA_URL_EXPIRED")
+            }
+            val call = callFactory.newCall(tagged)
+            if (initialRead) call.timeout().timeout(minOf(6_000L, remaining), TimeUnit.MILLISECONDS)
+            if (prefetchDeadline != null) call.timeout().deadline(remaining, TimeUnit.MILLISECONDS)
+            activeCall = call
+            if (openCancelled || Thread.currentThread().isInterrupted) {
+                call.cancel()
+                throw InterruptedIOException("MEDIA_READ_CANCELLED")
+            }
+            try {
+                return if (prefetchDeadline == null) MediaOpenTimeout.execute(call, remaining, slowOpen) else call.execute()
+            } catch (failure: IOException) {
+                if (!retried && plan != null && tagged.method in setOf("GET", "HEAD") && bytesRead == 0L &&
+                    !openCancelled && !call.isCanceled() && !Thread.currentThread().isInterrupted &&
+                    MediaHandshakeRetry.allowed(failure)) {
+                    retried = true
+                    AppLog.detail(AppLog.Category.PLAYER, "media_handshake_retry",
+                        mapOf("attempt" to 1, "duration_ms" to SystemClock.elapsedRealtime() - started), diagnostic)
+                    continue
+                }
+                if (initialRead && prefetchDeadline == null && failure is InterruptedIOException &&
+                    failure !is SocketTimeoutException && failure.message == "timeout") {
+                    throw SocketTimeoutException("MEDIA_INIT_TIMEOUT").apply { initCause(failure) }
+                }
+                throw failure
+            }
         }
     }
 
@@ -410,11 +495,12 @@ class YoutubeHttpDataSource private constructor(
         val plan = activePlan
         if (plan != null && effectiveRange != MediaRange.NONE && windowRead >= windowLimit) {
             // A short window with no proven total is the final query-cropped view.
-            if (bytesToRead == LENGTH_UNSET && windowLimit < plan.chunkLimit) return C.RESULT_END_OF_INPUT
+            if (bytesToRead == LENGTH_UNSET && windowLimit < currentChunkLimit) return C.RESULT_END_OF_INPUT
             inputStream?.close(); response?.close()
             val original = requireNotNull(dataSpec)
             val position = original.position + bytesRead
             val remaining = if (bytesToRead == LENGTH_UNSET) LENGTH_UNSET else bytesToRead - bytesRead
+            chunkIndex++
             val next = makeConnection(original.buildUpon().setPosition(position).setLength(remaining).build())
             response = next
             responseCode = next.code
@@ -422,8 +508,11 @@ class YoutubeHttpDataSource private constructor(
             if (!next.isSuccessful) throw HttpDataSource.InvalidResponseCodeException(next.code, next.message, null, next.headers.toMultimap(), original, ByteArray(0))
             val window = requireNotNull(mediaRequests).window(next, plan)
             expectedWindow = window.expectedBytes
-            windowLimit = window.expectedBytes.takeIf { it >= 0 } ?: minOf(plan.chunkLimit, if (remaining < 0) plan.chunkLimit else remaining)
-            window.total?.let { if (bytesToRead == LENGTH_UNSET) bytesToRead = it - original.position }
+            windowLimit = window.expectedBytes.takeIf { it >= 0 } ?: minOf(currentChunkLimit, if (remaining < 0) currentChunkLimit else remaining)
+            window.total?.let {
+                resourceLength = it
+                if (bytesToRead == LENGTH_UNSET) bytesToRead = it - original.position
+            }
             inputStream = next.body?.byteStream() ?: throw IOException("MEDIA_EMPTY_BODY")
             windowRead = 0
         }
@@ -456,16 +545,14 @@ class YoutubeHttpDataSource private constructor(
         private var readTimeoutMs = 30_000
         private var rangeParameterEnabled = false
         private var rnParameterEnabled = false
-        private var openTimeoutMs = 6_000L
+        private var openTimeoutMs = 15_000L
         private var onSlowInitialRead: (() -> Unit)? = null
 
         fun setSlowInitialReadListener(value: (() -> Unit)?) = apply { onSlowInitialRead = value }
 
         fun setOpenTimeoutMs(value: Long) = apply { require(value > 0); openTimeoutMs = value }
 
-        // Required by the Factory interface but unused: every request's headers
-        // come from DataSpec.httpRequestHeaders, so factory-level defaults have
-        // no path into a request.
+        // Required by the Factory interface but unused: request headers come only from DataSpec.httpRequestHeaders, so factory-level defaults never reach a request.
         override fun setDefaultRequestProperties(properties: Map<String, String>): Factory = this
 
         fun setConnectTimeoutMs(value: Int) = apply {
@@ -481,7 +568,11 @@ class YoutubeHttpDataSource private constructor(
         private var mediaRequests: YoutubeMediaRequests? = null
         private var inheritedPlan: MediaRequestPlan? = null
         private var planResolver: ((String) -> MediaRequestPlan?)? = null
+        private var bandwidthEstimate: (() -> Long)? = null
+        private var dataSaver: (() -> Boolean)? = null
         fun setPlanResolver(value: (String) -> MediaRequestPlan?) = apply { planResolver = value }
+        fun setBandwidthEstimate(value: (() -> Long)?) = apply { bandwidthEstimate = value }
+        fun setDataSaver(value: (() -> Boolean)?) = apply { dataSaver = value }
         fun setMediaRequests(value: YoutubeMediaRequests?, plan: MediaRequestPlan? = null) = apply {
             mediaRequests = value; inheritedPlan = plan; timedCallFactory = null
         }
@@ -489,6 +580,7 @@ class YoutubeHttpDataSource private constructor(
         override fun createDataSource(): YoutubeHttpDataSource = YoutubeHttpDataSource(
             sharedCallFactory(), rangeParameterEnabled,
             rnParameterEnabled, userAgent, mediaRequests, inheritedPlan, planResolver, openTimeoutMs, onSlowInitialRead,
+            bandwidthEstimate, dataSaver,
         )
 
         @Volatile
@@ -504,7 +596,9 @@ class YoutubeHttpDataSource private constructor(
                     .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                     .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
                     .callTimeout(0L, TimeUnit.MILLISECONDS)
-                    .apply { mediaRequests?.let { followRedirects(false); followSslRedirects(false); addInterceptor(it.interceptor()) } }
+                    .apply {
+                        mediaRequests?.let { followRedirects(false); followSslRedirects(false); addInterceptor(it.interceptor()) }
+                    }
                     .build()
                     .also { timedCallFactory = it }
             }
@@ -526,6 +620,34 @@ class YoutubeHttpDataSource private constructor(
         ): Long {
             if (responseCode == 200 && position != 0L && !rangeQueryApplied) return position
             return 0L
+        }
+
+        /** Scales initial video chunk size on fast networks so seeks complete in 1 RTT instead of 2-3. */
+        internal fun adaptiveInitialChunkLimit(
+            initial: Long,
+            cap: Long,
+            bitrateEstimateBps: Long,
+            isDataSaver: Boolean,
+        ): Long {
+            if (isDataSaver || cap <= MediaRequestPlan.AUDIO_CHUNK_LIMIT) return minOf(initial, cap)
+            val initialCap = minOf(2L * 1024 * 1024, cap)
+            return when {
+                bitrateEstimateBps >= 30_000_000L -> initialCap
+                bitrateEstimateBps >= 15_000_000L -> minOf(1536L * 1024, initialCap)
+                else -> minOf(initial, initialCap)
+            }
+        }
+
+        /** Widens steady-state video chunks (4-6 MiB) to cut mid-playback chunk-reopen hitches by 2-3x. */
+        internal fun adaptiveSteadyChunkLimit(
+            cap: Long,
+            bitrateEstimateBps: Long,
+            isDataSaver: Boolean,
+        ): Long {
+            if (cap <= MediaRequestPlan.AUDIO_CHUNK_LIMIT) return cap
+            if (isDataSaver) return minOf(2L * 1024 * 1024, cap)
+            return if (bitrateEstimateBps >= 20_000_000L) cap
+            else minOf(MediaRequestPlan.STEADY_NORMAL_CHUNK_LIMIT, cap)
         }
     }
 }

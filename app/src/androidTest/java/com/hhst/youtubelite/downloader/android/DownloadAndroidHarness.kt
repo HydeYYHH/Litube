@@ -23,9 +23,9 @@ import com.hhst.youtubelite.extractor.Subtitle
 internal class SeqIdFactory : IdFactory {
     private val counts = mutableMapOf<String, Int>()
     override fun next(kind: String): String {
-        val n = (counts[kind] ?: 0) + 1
-        counts[kind] = n
-        return "$kind-$n"
+        val count = (counts[kind] ?: 0) + 1
+        counts[kind] = count
+        return "$kind-$count"
     }
 }
 
@@ -49,21 +49,21 @@ internal class DownloadAndroidHarness(catalogs: DownloadCatalogSource = FakeCata
     val viewModel = DownloadViewModel(coordinator, catalogs)
 }
 
-internal fun vid(raw: String): String = raw.padEnd(11, 'x').take(11)
+internal fun fixtureVideoId(raw: String): String = raw.padEnd(11, 'x').take(11)
 
 internal fun request(
     id: String,
     title: String = "T$id",
     config: DownloadConfig = DownloadConfig(),
 ): DownloadRequest = DownloadRequest(
-    videoId = vid(id),
+    videoId = fixtureVideoId(id),
     title = title,
     author = "Author",
     config = config,
 )
 
 internal fun sampleCatalog(): DownloadCatalog = DownloadCatalog(
-    videoId = vid("sample"),
+    videoId = fixtureVideoId("sample"),
     title = "Sample clip",
     author = "Channel",
     durationSec = 60L,
@@ -122,7 +122,7 @@ internal data class SeededTasks(
     val runningBatchId: String,
 )
 
-internal suspend fun DownloadAndroidHarness.seedList(): SeededTasks {
+internal suspend fun DownloadAndroidHarness.seedTasks(): SeededTasks {
     val running = viewModel.enqueue(request("dQw4w9wgGcQ", "Running clip"), "s-run")
     val runningId = running.created.single().taskId
     coordinator.reportExecution(runningId, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER)

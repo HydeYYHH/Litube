@@ -6,9 +6,9 @@ import com.hhst.youtubelite.comments.domain.CommentTarget
 import com.hhst.youtubelite.post.domain.PostIdentity
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.hhst.youtubelite.watch.domain.VideoRating
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
-import com.liskovsoft.youtubeapi.videoinfo.V2.commentPage
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -22,8 +22,7 @@ import org.junit.Test
 
 class MediaInteractionRecoveryTest {
     private val identity = PostIdentity("UCauthor", "Ugkx_post")
-    private val context = RequestContext(accountId = "account", accessToken = "oauth", generation = 7)
-    private val web = context.copy(accessToken = null, webSession = WebSession("SAPISID=fixture; SID=fixture"))
+    private val context = RequestContext(accountId = "account", webSession = WebSession("SAPISID=" + "oauth"), generation = 7)
     private val target = CommentTarget.Video("abcdefghijk")
 
     private fun client(respond: (String, String) -> String) = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
@@ -49,7 +48,7 @@ class MediaInteractionRecoveryTest {
         val repository = MediaPostRepository(client { path, body ->
             if (path.startsWith("/post/")) post(token = if (writes.isEmpty()) "old" else "fresh")
             else { writes += body; if (writes.size == 1) "{}" else """{"status":"STATUS_SUCCEEDED"}""" }
-        }) { web }
+        }) { AccountSession(context) }
         repository.post(identity)
         assertEquals(VideoRating.Like, repository.rate(identity, VideoRating.Like, VideoRating.None).rating)
         assertEquals(2, writes.size)
@@ -62,7 +61,7 @@ class MediaInteractionRecoveryTest {
         val repository = MediaPostRepository(client { path, _ ->
             if (path.startsWith("/post/")) post(status = if (writes == 0) "INDIFFERENT" else "LIKE")
             else { writes++; "{}" }
-        }) { web }
+        }) { AccountSession(context) }
         assertEquals(VideoRating.Like, repository.rate(identity, VideoRating.Like, VideoRating.None).rating)
         assertEquals(1, writes)
     }
@@ -72,7 +71,7 @@ class MediaInteractionRecoveryTest {
         val repository = MediaPostRepository(client { path, body ->
             if (path.startsWith("/post/")) post(token = if (writes.isEmpty()) "old" else "fresh")
             else { writes += body; if (writes.size == 1) "{}" else """{"status":"STATUS_SUCCEEDED"}""" }
-        }) { web }
+        }) { AccountSession(context) }
         repository.post(identity)
         assertTrue(repository.vote(identity, 0, true).poll!!.options.single().selected)
         assertEquals(2, writes.size)
@@ -81,97 +80,32 @@ class MediaInteractionRecoveryTest {
         assertFalse(writes.last().contains("old-select"))
     }
 
-    private val opening = """{"engagementPanelSectionListRenderer":{"panelIdentifier":"engagement-panel-comments-section",
-        "content":{"continuationEndpoint":{"continuationCommand":{"token":"comments"}}}}}"""
-
-    private fun comment(liked: Boolean = false, token: String = "old", includeTarget: Boolean = true, disliked: Boolean = false) =
-        if (!includeTarget) "{}" else """{"commentRenderer":{"commentId":"comment","isLiked":$liked,
-          "voteCount":{"simpleText":"${if (liked) "11" else "10"}"},"contentText":{"simpleText":"Comment"},
-          "detailViewEndpoint":{"showEngagementPanelEndpoint":{"engagementPanel":{"engagementPanelSectionListRenderer":{
-            "content":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{
-              "continuations":[{"reloadContinuationData":{"continuation":"comment-detail"}}]}}]}}
-          }}}},
-          "actionButtons":{"commentActionButtonsRenderer":{"likeButton":{"toggleButtonRenderer":{
-            "defaultServiceEndpoint":{"performCommentActionEndpoint":{"action":"$token-like"}},
-            "toggledServiceEndpoint":{"performCommentActionEndpoint":{"action":"$token-unlike"}}}},
-            "dislikeButton":{"toggleButtonRenderer":{"isToggled":$disliked,
-              "defaultServiceEndpoint":{"performCommentActionEndpoint":{"action":"$token-dislike"}},
-              "toggledServiceEndpoint":{"performCommentActionEndpoint":{"action":"$token-undislike"}}}}}}}}"""
-
-    @Test fun theCommentFixtureExposesTheRealDetailContinuation() {
-        assertEquals("comment-detail", commentPage(comment()).comments.single().detailKey)
+    @Test fun anUnacknowledgedCommentWriteIsNotAutomaticallyReadBackOrReplayed() = runBlocking {
+        val f = DiscussionFixture()
+        f.repository.comments(f.target, CommentSort.Top, null)
+        f.action = "{}"
+        assertTrue(runCatching { f.repository.perform(CommentNavigationRequest.LikeComment(
+            f.target, "parent", VideoRating.Like, VideoRating.None)) }.exceptionOrNull() is UnconfirmedActionException)
+        assertEquals(3, f.paths.size)
+        assertEquals(1, f.paths.count { it == "perform_comment_action" })
     }
 
-    @Test fun anUnacknowledgedCommentRatingReadsDetailAndUsesItsNewAction() = runBlocking {
-        val writes = mutableListOf<String>()
-        val repository = MediaCommentsRepository(client { _, body ->
-            when {
-                body.contains("\"actions\"") -> { writes += body; if (writes.size == 1) "{}" else """{"status":"STATUS_SUCCEEDED"}""" }
-                body.contains("\"videoId\"") -> opening
-                body.contains("comment-detail") -> comment(token = "fresh")
-                else -> comment()
-            }
-        })
-        repository.comments(target, CommentSort.Top, null)
-        val updated = repository.perform(CommentNavigationRequest.LikeComment(target, "comment", VideoRating.Like, VideoRating.None)).comment!!
-        assertEquals(VideoRating.Like, updated.rating)
-        assertEquals("11", updated.likes)
-        assertEquals(2, writes.size)
-        assertTrue(writes.first().contains("old-like"))
-        assertTrue(writes.last().contains("fresh-like"))
+    @Test fun anExplicitUnlikeIsNeverReinterpretedFromAnotherRead() = runBlocking {
+        val f = DiscussionFixture()
+        f.pages["root"] = DiscussionFixture.page(DiscussionFixture.comment(liked = true))
+        f.repository.comments(f.target, CommentSort.Top, null)
+        f.repository.perform(CommentNavigationRequest.LikeComment(f.target, "parent", VideoRating.None, VideoRating.Like))
+        assertTrue(f.bodies.last().contains("UNLIKE"))
+        assertFalse(f.bodies.last().contains("UNDISLIKE"))
+        assertEquals(3, f.paths.size)
     }
 
-    @Test fun anAlreadyCommittedCommentRatingIsConfirmedByDetailWithoutASecondWrite() = runBlocking {
-        var writes = 0
-        val repository = MediaCommentsRepository(client { _, body ->
-            when {
-                body.contains("\"actions\"") -> { writes++; "{}" }
-                body.contains("\"videoId\"") -> opening
-                body.contains("comment-detail") -> comment(liked = true, token = "fresh")
-                else -> comment()
-            }
-        })
-        repository.comments(target, CommentSort.Top, null)
-        val updated = repository.perform(CommentNavigationRequest.LikeComment(target, "comment", VideoRating.Like, VideoRating.None)).comment!!
-        assertEquals(VideoRating.Like, updated.rating)
-        assertEquals("11", updated.likes)
-        assertEquals(1, writes)
-    }
-
-    @Test fun missingCommentReadbackNeverReplaysAnOldOpaqueAction() = runBlocking {
-        var writes = 0
-        val repository = MediaCommentsRepository(client { _, body ->
-            when {
-                body.contains("\"actions\"") -> { writes++; "{}" }
-                body.contains("\"videoId\"") -> opening
-                body.contains("comment-detail") -> comment(includeTarget = false)
-                else -> comment()
-            }
-        })
-        repository.comments(target, CommentSort.Top, null)
-        val failure = runCatching {
-            repository.perform(CommentNavigationRequest.LikeComment(target, "comment", VideoRating.Like, VideoRating.None))
-        }.exceptionOrNull()
-        assertTrue(failure is UnconfirmedActionException)
-        assertEquals(1, writes)
-    }
-
-    @Test fun removingACommentRatingUsesTheFreshDislikeRemovalCapability() = runBlocking {
-        val writes = mutableListOf<String>()
-        val repository = MediaCommentsRepository(client { _, body ->
-            when {
-                body.contains("\"actions\"") -> { writes += body; if (writes.size == 1) "{}" else """{"status":"STATUS_SUCCEEDED"}""" }
-                body.contains("\"videoId\"") -> opening
-                body.contains("comment-detail") -> comment(token = "fresh", disliked = true)
-                else -> comment(liked = true)
-            }
-        })
-        repository.comments(target, CommentSort.Top, null)
-        assertEquals(VideoRating.None, repository.perform(
-            CommentNavigationRequest.LikeComment(target, "comment", VideoRating.None, VideoRating.Like)).comment!!.rating)
-        assertEquals(2, writes.size)
-        assertTrue(writes.first().contains("old-unlike"))
-        assertTrue(writes.last().contains("fresh-undislike"))
+    @Test fun unknownCommentIdsCannotReuseAnotherCommentsPermissions() = runBlocking {
+        val f = DiscussionFixture()
+        f.repository.comments(f.target, CommentSort.Top, null)
+        assertTrue(runCatching { f.repository.perform(CommentNavigationRequest.LikeComment(
+            f.target, "unknown", VideoRating.Like, VideoRating.None)) }.exceptionOrNull() is UnconfirmedActionException)
+        assertEquals(2, f.paths.size)
     }
 
     @Test fun removingAPostRatingUsesTheFreshDislikeRemovalCapability() = runBlocking {
@@ -179,29 +113,12 @@ class MediaInteractionRecoveryTest {
         val repository = MediaPostRepository(client { path, body ->
             if (path.startsWith("/post/")) post(status = if (writes.isEmpty()) "LIKE" else "DISLIKE", token = if (writes.isEmpty()) "old" else "fresh")
             else { writes += body; if (writes.size == 1) "{}" else """{"status":"STATUS_SUCCEEDED"}""" }
-        }) { web }
+        }) { AccountSession(context) }
         repository.post(identity)
         assertEquals(VideoRating.None, repository.rate(identity, VideoRating.None, VideoRating.Like).rating)
         assertEquals(2, writes.size)
         assertTrue(writes.first().contains("old-unlike"))
         assertTrue(writes.last().contains("fresh-undislike"))
-    }
-
-    @Test fun absentCommentViewerStateCannotConfirmARemovalOrReplayOldCapabilities() = runBlocking {
-        var writes = 0
-        val unknown = comment().replace("\"isLiked\":false,", "").replace("\"isToggled\":false,", "")
-        val repository = MediaCommentsRepository(client { _, body ->
-            when {
-                body.contains("\"actions\"") -> { writes++; "{}" }
-                body.contains("\"videoId\"") -> opening
-                body.contains("comment-detail") -> unknown
-                else -> comment(liked = true)
-            }
-        })
-        repository.comments(target, CommentSort.Top, null)
-        assertTrue(runCatching { repository.perform(CommentNavigationRequest.LikeComment(
-            target, "comment", VideoRating.None, VideoRating.Like)) }.exceptionOrNull() is UnconfirmedActionException)
-        assertEquals(1, writes)
     }
 
     @Test fun absentPollSelectionFlagsCannotConfirmARemovalOrReplayFeedback() = runBlocking {
@@ -210,7 +127,7 @@ class MediaInteractionRecoveryTest {
             if (path.startsWith("/post/")) {
                 if (writes == 0) post(selected = true) else post().replace("\"selected\":false,", "")
             } else { writes++; "{}" }
-        }) { web }
+        }) { AccountSession(context) }
         repository.post(identity)
         assertTrue(runCatching { repository.vote(identity, 0, false) }.exceptionOrNull() is UnconfirmedActionException)
         assertEquals(1, writes)

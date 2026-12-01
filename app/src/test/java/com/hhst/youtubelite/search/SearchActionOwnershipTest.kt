@@ -2,9 +2,12 @@ package com.hhst.youtubelite.search
 
 import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.data.media.MediaException
 import com.hhst.youtubelite.search.domain.*
 import com.hhst.youtubelite.search.presentation.SearchResultsViewModel
 import com.hhst.youtubelite.watch.domain.*
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.*
@@ -21,9 +24,9 @@ class SearchActionOwnershipTest {
         val challenge = "https://www.google.com/sorry/index?q=old-account"
         val repo = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters): SearchPage {
-                if (++reads == 1) throw com.hhst.youtubelite.data.media.MediaException(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                        com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION,
+                if (++reads == 1) throw MediaException(
+                    RequestError(
+                        RequestFailure.VERIFICATION,
                         "traffic_challenge", detail = challenge))
                 return SearchPage(query, emptyList())
             }

@@ -1,15 +1,17 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.core
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.downloader.io.MediaSampleIo
 import com.hhst.youtubelite.downloader.io.MuxTrack
 import com.hhst.youtubelite.downloader.io.mux
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class MediaComboTest {
 

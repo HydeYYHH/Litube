@@ -1,7 +1,9 @@
 package com.hhst.youtubelite.subscriptions
 
+import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,7 +22,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.hhst.youtubelite.subscriptions.data.FixtureSubscriptionsRepository
+import com.hhst.youtubelite.subscriptions.domain.SubscribedChannel
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsChannels
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsContent
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsOverlay
@@ -38,7 +42,7 @@ class SubscriptionsPresentationAndroidTest {
 
     @Test fun refreshedUpdatesBecomeVisibleAtTheStartOfTheChannelStrip() {
         val original = (0 until 8).map { index ->
-            com.hhst.youtubelite.subscriptions.domain.SubscribedChannel("channel-$index", "Channel $index", "bunny", "")
+            SubscribedChannel("channel-$index", "Channel $index", "bunny", "")
         }
         val channels = mutableStateOf(original)
         compose.setContent {
@@ -72,7 +76,7 @@ class SubscriptionsPresentationAndroidTest {
                 this.fontScale = fontScale.value
             }
             val context = base.createConfigurationContext(config)
-            val direction = if (config.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
+            val direction = if (config.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                 LayoutDirection.Rtl else LayoutDirection.Ltr
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides config,
@@ -101,7 +105,7 @@ class SubscriptionsPresentationAndroidTest {
                     compose.waitForIdle()
                     compose.onNodeWithTag(if (showDirectory) "channels-row-blender" else "subscriptions-manage")
                         .assertIsDisplayed()
-                    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+                    val context = ApplicationProvider.getApplicationContext<Context>()
                     val output = File(context.getExternalFilesDir(null), "subscriptions-ui").apply { mkdirs() }
                     val name = "${if (showDirectory) "directory" else "feed"}-$tag-${scale.toInt()}.png"
                     File(output, name).outputStream().use {

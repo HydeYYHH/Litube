@@ -53,8 +53,7 @@ object PageKind {
         return when (first) {
             "shorts" -> Constants.PAGE_SHORTS
             "watch" -> Constants.PAGE_WATCH
-            // live/embed are watch pages too (VideoId.parse and the page hooks
-            // treat them as such).
+            // live/embed are watch pages too (VideoId.parse and page hooks treat them as such).
             "live" -> Constants.PAGE_WATCH
             "embed" -> Constants.PAGE_WATCH
             "channel" -> "channel"

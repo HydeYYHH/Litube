@@ -1,12 +1,22 @@
 package com.hhst.youtubelite.search
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.home.domain.FeedMenuEndpoint
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.search.data.FixtureSearchRepository
 import com.hhst.youtubelite.search.data.SearchScenario
 import com.hhst.youtubelite.search.domain.*
 import com.hhst.youtubelite.search.presentation.SearchResultsViewModel
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.hhst.youtubelite.watch.domain.VideoActions
+import com.hhst.youtubelite.watch.domain.VideoRating
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -19,7 +29,6 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.core.AppNotice
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchResultsViewModelTest {
@@ -32,8 +41,8 @@ class SearchResultsViewModelTest {
 
     @Test fun pagingKeepsMetadataThatArrivesWhileTheNextPageIsPending() = runTest {
         val row = SearchResult("song", "Song", "Artist", "UCartist", "2K views", "", "", "cover")
-        val metadata = kotlinx.coroutines.CompletableDeferred<SearchResult>()
-        val next = kotlinx.coroutines.CompletableDeferred<SearchPage>()
+        val metadata = CompletableDeferred<SearchResult>()
+        val next = CompletableDeferred<SearchPage>()
         val repository = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters) = SearchPage(query, listOf(row), nextCursor = "next")
             override suspend fun metadata(result: SearchResult) = metadata.await()
@@ -54,7 +63,7 @@ class SearchResultsViewModelTest {
     }
 
     @Test fun optionalMetadataIsBoundedAndDoesNotBlockResults() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         var active = 0
         var maximum = 0
         var requests = 0
@@ -88,7 +97,7 @@ class SearchResultsViewModelTest {
         val repository = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters) = SearchPage(query, listOf(row))
             override suspend fun metadata(result: SearchResult): SearchResult {
-                if (++requests == 1) try { kotlinx.coroutines.awaitCancellation() }
+                if (++requests == 1) try { awaitCancellation() }
                 finally { cancelled = true }
                 return result.copy(duration = "3:41", age = "Today", views = "1K views")
             }
@@ -119,6 +128,27 @@ class SearchResultsViewModelTest {
         val vm = SearchResultsViewModel(repository { SearchPage(it, emptyList()) }, SavedStateHandle(), "nothing here")
         advanceUntilIdle()
         assertEquals(SearchContent.Empty("nothing here"), vm.uiState.value.content)
+    }
+
+    @Test fun resubmittingTheFailedQueryRetriesOnceAndSuccessfulResubmissionsDoNotReadAgain() = runTest {
+        var requests = 0
+        val vm = SearchResultsViewModel(repository { query ->
+            if (++requests == 1) throw IOException("offline")
+            SearchPage(query, FixtureSearchRepository.sampleResults())
+        }, SavedStateHandle(), "open movie")
+        advanceUntilIdle()
+        assertEquals(SearchContent.Failed, vm.uiState.value.content)
+        vm.onAction(SearchAction.OpenSearch)
+        vm.onAction(SearchAction.SubmitSearch("  open movie  "))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.content is SearchContent.Results)
+        assertFalse(vm.uiState.value.searchOpen)
+        assertEquals(2, requests)
+        vm.onAction(SearchAction.OpenSearch)
+        vm.onAction(SearchAction.SubmitSearch("open movie"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.searchOpen)
+        assertEquals(2, requests)
     }
 
     @Test fun failedRequestKeepsLoadingOutAndRetryRecovers() = runTest {
@@ -153,6 +183,41 @@ class SearchResultsViewModelTest {
         assertEquals(SearchNavigationRequest.Watch("harbour"), vm.navigationRequests.first())
         assertNull(withTimeoutOrNull(1) { vm.navigationRequests.first() })
         assertTrue(vm.uiState.value.content is SearchContent.Results)
+    }
+
+    @Test fun allResultsRouteShortsByTheirKindAndPreferVideoForASharedId() = runTest {
+        val video = FixtureSearchRepository.sampleResults().first().copy(id = "shared")
+        val short = FixtureSearchRepository.sampleShorts().first().copy(id = "short-only")
+        val vm = SearchResultsViewModel(repository { query ->
+            SearchPage(query, listOf(video), shorts = listOf(video, short))
+        }, SavedStateHandle(), "query")
+        advanceUntilIdle()
+        vm.onAction(SearchAction.OpenResult("short-only"))
+        assertEquals(SearchNavigationRequest.Shorts("short-only"), vm.navigationRequests.first())
+        vm.onAction(SearchAction.OpenResult("shared"))
+        assertEquals(SearchNavigationRequest.Watch("shared"), vm.navigationRequests.first())
+    }
+
+    @Test fun allResultsCompleteOnlyVisibleShortsAndDoNotReadForTheirUnusedAge() = runTest {
+        val sparse = FixtureSearchRepository.sampleShorts().first().copy(id = "sparse", views = "", age = "")
+        val complete = sparse.copy(id = "complete", views = "1K views")
+        val reads = mutableListOf<String>()
+        val vm = SearchResultsViewModel(object : SearchRepository {
+            override suspend fun search(query: String, filters: SearchFilters) =
+                SearchPage(query, emptyList(), shorts = listOf(sparse, complete))
+            override suspend fun metadata(result: SearchResult): SearchResult {
+                reads += result.id
+                return result.copy(views = "1K views")
+            }
+        }, SavedStateHandle(), "query")
+        advanceUntilIdle()
+        assertTrue(reads.isEmpty())
+        vm.onAction(SearchAction.VisibleResults("query", SearchFilters(), listOf("sparse", "complete")))
+        advanceUntilIdle()
+        assertEquals(listOf("sparse"), reads)
+        val page = (vm.uiState.value.content as SearchContent.Results).page
+        assertEquals("1K views", page.shorts.first().views)
+        assertEquals("", page.shorts.first().age)
     }
 
     @Test fun channelAvatarEmitsTheChannelRequest() = runTest {
@@ -372,8 +437,8 @@ class SearchResultsViewModelTest {
         assertEquals(220f, itemLeft, 0.01f)
         val thumbLeft = itemLeft + 12f
         assertEquals(232f, thumbLeft, 0.01f)
-        assertEquals(200f, SearchResultsLayout.ListThumbnailWidth, 0.01f)
-        assertEquals(112f, SearchResultsLayout.ListThumbnailHeight, 0.01f)
+        assertEquals(200f, SearchResultsLayout.LIST_THUMBNAIL_WIDTH, 0.01f)
+        assertEquals(112f, SearchResultsLayout.LIST_THUMBNAIL_HEIGHT, 0.01f)
         // Text starts after the 200px thumbnail and its 12px gap; the menu closes the row.
         val textLeft = thumbLeft + 200f + 12f
         assertEquals(444f, textLeft, 0.01f)
@@ -381,8 +446,8 @@ class SearchResultsViewModelTest {
         assertEquals(552f, textWidth, 0.01f)
         val menuRight = itemLeft + 840f - 12f - 12f
         assertEquals(1036f, menuRight, 0.01f)
-        assertEquals(5f, SearchResultsLayout.ListBadgeInset, 0.01f)
-        assertEquals(8f, SearchResultsLayout.BadgeInset, 0.01f)
+        assertEquals(5f, SearchResultsLayout.LIST_BADGE_INSET, 0.01f)
+        assertEquals(8f, SearchResultsLayout.BADGE_INSET, 0.01f)
     }
 
     @Test fun restoredEmptyStateUsesTheRestoredQuery() {
@@ -439,16 +504,15 @@ class SearchResultsViewModelTest {
         assertTrue(results.all { it.age.isNotBlank() && it.duration.isNotBlank() })
         assertEquals(listOf("4K"), results.mapNotNull { it.badge })
         assertTrue(results.any { it.progress != null })
-        assertEquals(results[0].id, results[0].copy().id)
     }
     @Test fun paginationAppendsUniqueResultsAndRetriesWithoutReplacingTheList() = runTest {
-        val initial = com.hhst.youtubelite.search.data.FixtureSearchRepository().search("movie")
+        val initial = FixtureSearchRepository().search("movie")
         var calls = 0
         val repository = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters) = initial.copy(nextCursor = "page-2")
             override suspend fun next(query: String, filters: SearchFilters, cursor: String): SearchPage {
                 calls++
-                if (calls == 1) throw java.io.IOException("offline")
+                if (calls == 1) throw IOException("offline")
                 return initial.copy(results = initial.results.take(1) + initial.results.take(1).map { it.copy(id = "new-result") })
             }
         }
@@ -470,8 +534,8 @@ class SearchResultsViewModelTest {
     }
 
     @Test fun changingQueryCancelsOldPaginationAndPreservesTheNewResults() = runTest {
-        val initial = com.hhst.youtubelite.search.data.FixtureSearchRepository().search("movie")
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val initial = FixtureSearchRepository().search("movie")
+        val gate = CompletableDeferred<Unit>()
         val repository = object : SearchRepository {
             override suspend fun search(query: String, filters: SearchFilters) = initial.copy(query = query, nextCursor = "page-2")
             override suspend fun next(query: String, filters: SearchFilters, cursor: String): SearchPage {
@@ -493,7 +557,7 @@ class SearchResultsViewModelTest {
         var calls = 0
         val vm = SearchResultsViewModel(repository { query ->
             calls++
-            SearchPage(query, com.hhst.youtubelite.search.data.FixtureSearchRepository.sampleResults())
+            SearchPage(query, FixtureSearchRepository.sampleResults())
         }, SavedStateHandle(), "movie", signedIn = false)
         advanceUntilIdle()
         vm.updateSession(false, 1L)
@@ -507,7 +571,7 @@ class SearchResultsViewModelTest {
     }
 
     @Test fun signedInRecoveryWithinTheGenerationDoesNotRestartThePendingSearch() = runTest {
-        val response = kotlinx.coroutines.CompletableDeferred<SearchPage>()
+        val response = CompletableDeferred<SearchPage>()
         var calls = 0
         val vm = SearchResultsViewModel(repository {
             calls++
@@ -526,11 +590,11 @@ class SearchResultsViewModelTest {
         assertTrue(vm.uiState.value.signedInPreview)
     }
 
-    private class RecordingVideoActions : com.hhst.youtubelite.watch.domain.VideoActions {
+    private class RecordingVideoActions : VideoActions {
         val subscriptions = ArrayList<Pair<String, Boolean>>()
         var error: Exception? = null
-        var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-        override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating, previous: com.hhst.youtubelite.watch.domain.VideoRating) = Unit
+        var gate: CompletableDeferred<Unit>? = null
+        override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) = Unit
         override suspend fun subscribe(channelId: String, subscribed: Boolean) {
             error?.let { throw it }
             subscriptions += channelId to subscribed
@@ -541,10 +605,10 @@ class SearchResultsViewModelTest {
     private class FakeSaveRepository(
         var choicesError: Exception? = null,
         var writeError: Exception? = null,
-    ) : com.hhst.youtubelite.saves.domain.SaveRepository {
+    ) : SaveRepository {
         var watchLaterCalls = 0
         override suspend fun choices(videoId: String) = choicesError?.let { throw it }
-            ?: listOf(com.hhst.youtubelite.saves.domain.SaveChoice("WL", "Watch later", false))
+            ?: listOf(SaveChoice("WL", "Watch later", false))
         override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) {
             writeError?.let { throw it }
         }
@@ -552,9 +616,9 @@ class SearchResultsViewModelTest {
             writeError?.let { throw it }
             watchLaterCalls++
         }
-        override suspend fun create(title: String, description: String, videoId: String): com.hhst.youtubelite.saves.domain.SaveChoice {
+        override suspend fun create(title: String, description: String, videoId: String): SaveChoice {
             writeError?.let { throw it }
-            return com.hhst.youtubelite.saves.domain.SaveChoice("PLnew", title, true)
+            return SaveChoice("PLnew", title, true)
         }
         override suspend fun savePlaylistToLibrary(playlistId: String) {
             writeError?.let { throw it }
@@ -582,7 +646,7 @@ class SearchResultsViewModelTest {
     }
 
     @Test fun subscriptionProgressClearsOnFailureAndPreservesConfirmedMembership() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         val actions = RecordingVideoActions().apply { this.gate = gate }
         val vm = liveViewModel(actions = actions)
         advanceUntilIdle()
@@ -595,7 +659,7 @@ class SearchResultsViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.uiState.value.subscriptionsPending.isEmpty())
         assertEquals(true, vm.uiState.value.subscriptions["northlight"])
-        actions.error = java.io.IOException("offline")
+        actions.error = IOException("offline")
         vm.onAction(SearchAction.Subscribe("northlight"))
         advanceUntilIdle()
         assertTrue(vm.uiState.value.subscriptionsPending.isEmpty())
@@ -603,7 +667,7 @@ class SearchResultsViewModelTest {
     }
 
     @Test fun failedLiveSubscribeKeepsTheStateAndNotifies() = runTest {
-        val actions = RecordingVideoActions().apply { error = com.hhst.youtubelite.watch.domain.SignInRequiredException() }
+        val actions = RecordingVideoActions().apply { error = SignInRequiredException() }
         val vm = liveViewModel(actions = actions)
         advanceUntilIdle()
         vm.onAction(SearchAction.Subscribe("northlight"))
@@ -633,7 +697,7 @@ class SearchResultsViewModelTest {
         advanceUntilIdle()
         val sheet = vm.saveSheet?.state?.value
         assertEquals("harbour", sheet?.videoId)
-        assertEquals(listOf(com.hhst.youtubelite.saves.domain.SaveChoice("WL", "Watch later", false)), sheet?.choices)
+        assertEquals(listOf(SaveChoice("WL", "Watch later", false)), sheet?.choices)
         assertNull(withTimeoutOrNull(1) { vm.navigationRequests.first() })
     }
 
@@ -650,7 +714,6 @@ class SearchResultsViewModelTest {
         assertNull(withTimeoutOrNull(1) { vm.navigationRequests.first() })
     }
 
-    /** Live repository with deferred-menu reads; records get_panel and feedback operations. */
     private class MenuRepository(val cards: List<SearchResult>) : SearchRepository {
         var menuCalls = 0
         var menuError: Exception? = null
@@ -674,7 +737,7 @@ class SearchResultsViewModelTest {
     }
 
     private fun card(id: String, channelId: String = "northlight") = SearchResult(id, "Title $id", "Author", channelId,
-        "", "", "", "", menuEndpoint = com.hhst.youtubelite.home.domain.FeedMenuEndpoint("menu", "params-$id"),
+        "", "", "", "", menuEndpoint = FeedMenuEndpoint("menu", "params-$id"),
         feedbackGeneration = 2)
 
     @Test fun liveMenuReadsTheCardsOwnEndpointAndWritesBackItsCapabilities() = runTest {
@@ -693,7 +756,7 @@ class SearchResultsViewModelTest {
     }
 
     @Test fun failedMenuReadOffersRetryAndRecoveryClearsIt() = runTest {
-        val repository = MenuRepository(listOf(card("harbour"))).apply { menuError = java.io.IOException("offline") }
+        val repository = MenuRepository(listOf(card("harbour"))).apply { menuError = IOException("offline") }
         val vm = menuViewModel(repository)
         advanceUntilIdle()
         vm.onAction(SearchAction.OpenItemMenu("harbour"))

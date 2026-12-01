@@ -2,6 +2,7 @@ package com.hhst.youtubelite.data.media
 
 import android.os.SystemClock
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.VisitorSession
 import kotlinx.coroutines.CancellationException
 import okhttp3.Call
 import okhttp3.Connection
@@ -21,11 +22,9 @@ import java.net.Proxy
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Opt-in read-only live-network measurements, anonymous unless explicitly enabled. One
- * active sample per probe. The supplied base keeps its pool, dispatcher, timeouts and
- * diagnostics, but HTTP caching is disabled so a logical call cannot masquerade as a
- * round trip. Reports contain endpoint categories, counts and timings only — never
- * URLs, headers, credentials, visitor/account IDs or exception messages.
+ * Opt-in read-only live-network measurements, anonymous unless explicitly enabled. HTTP caching is
+ * disabled so a logical call cannot masquerade as a round trip; reports contain only endpoint
+ * categories, counts and timings — never URLs, headers, credentials, IDs or exception messages.
  */
 class MscLiveNetworkProbe(
     base: OkHttpClient,
@@ -98,7 +97,22 @@ class MscLiveNetworkProbe(
             val request = chain.request()
             check(readAllowed(request)) { "live_probe_read_endpoint_required" }
             val authorization = request.header("Authorization")
-            check((authorization == null || allowSignedIn && authorization.startsWith("Bearer ")) && anonymousCookies(request.header("Cookie"))) {
+            if (authorization != null || !anonymousCookies(request.header("Cookie"))) {
+                val canonical = context()
+                val mobileShorts = request.method == "GET" && request.url.host == "m.youtube.com" &&
+                    request.url.encodedPath == "/shorts" && canonical.onBehalfOfUser == null &&
+                    request.url.queryParameter("authuser") == canonical.webSession?.accountIndex?.toString() &&
+                    request.header("Cookie") == canonical.webSession?.cookies && authorization == null &&
+                    listOf("Origin", "X-Origin", "X-Goog-AuthUser", "X-Goog-PageId").all { request.header(it) == null }
+                val timestamp = Regex("SAPISIDHASH ([0-9]+)_[a-f0-9]{40}").matchEntire(authorization.orEmpty())
+                    ?.groupValues?.get(1)?.toLongOrNull()
+                check(allowSignedIn && canonical.signedIn && (mobileShorts || timestamp != null &&
+                    request.url.host == "www.youtube.com" &&
+                    canonical.webSession!!.headers(timestamp).all { (name, value) -> request.header(name) == value } &&
+                    request.header("X-Goog-PageId") == canonical.onBehalfOfUser)) {
+                    "live_probe_account_identity_mismatch"
+                }
+            } else check(request.header("X-Goog-AuthUser") == null && request.header("X-Goog-PageId") == null) {
                 "live_probe_anonymous_identity_required"
             }
             chain.proceed(request)
@@ -114,11 +128,11 @@ class MscLiveNetworkProbe(
         } }
         try {
             context().also {
-                check(it.webSession == null && anonymousCookies(it.visitorCookie) && (allowSignedIn ||
-                    !it.signedIn && it.accountId == null && it.accessToken == null && it.onBehalfOfUser == null)) {
+                check(allowSignedIn || it.webSession == null && anonymousCookies(it.visitorCookie) &&
+                    !it.signedIn && it.accountId == null && it.onBehalfOfUser == null) {
                     "live_probe_anonymous_identity_required"
                 }
-                sample?.let { sample -> synchronized(sample) { sample.profiles.add(if (it.signedIn) "oauth" else "anonymous") } }
+                sample?.let { sample -> synchronized(sample) { sample.profiles.add(if (it.signedIn) "web" else "anonymous") } }
             }
         } finally { sample?.let { synchronized(it) { it.contextNs += now() - start } } }
     }
@@ -253,11 +267,9 @@ class MscLiveNetworkProbe(
         fun ms(nanos: Long) = nanos.coerceAtLeast(0) / 1_000_000.0
         val contentPosts = setOf("browse", "search", "next", "player", "guide", "get_transcript", "get_panel",
             "navigation/resolve_url", "live_chat/get_live_chat", "live_chat/get_live_chat_replay",
-            "account/accounts_list", "notification/get_notification_menu")
-        val visitorCookies = setOf("VISITOR_INFO1_LIVE", "VISITOR_PRIVACY_METADATA", "YSC", "__Secure-ROLLOUT_TOKEN", "__Secure-YEC", "SOCS", "CONSENT")
-        fun anonymousCookies(header: String?) = header.isNullOrBlank() || header.split(';').all {
-            it.substringBefore('=').trim() in visitorCookies
-        }
+            "account/accounts_list", "notification/get_notification_menu", "reel/reel_watch_sequence", "reel/reel_item_watch")
+        fun anonymousCookies(header: String?) = header.isNullOrBlank() ||
+            runCatching { VisitorSession(header, "probe-validation") }.isSuccess
         fun youtubeHost(url: HttpUrl) = url.host in setOf("www.youtube.com", "m.youtube.com", "youtube.com")
         fun readAllowed(request: Request): Boolean {
             val url = request.url
@@ -265,7 +277,8 @@ class MscLiveNetworkProbe(
             val path = url.encodedPath
             return when (request.method) {
                 "POST" -> youtubeHost(url) && path.removePrefix("/youtubei/v1/") in contentPosts && path.startsWith("/youtubei/v1/")
-                "GET", "HEAD" -> youtubeHost(url) && (path in setOf("/", "/tv", "/watch") || path.startsWith("/s/player/") && path.endsWith("/base.js")) ||
+                "GET", "HEAD" -> youtubeHost(url) && (path in setOf("/", "/tv", "/watch", "/shorts") ||
+                    Regex("/post/[A-Za-z0-9_-]{6,200}").matches(path) || path.startsWith("/s/player/") && path.endsWith("/base.js")) ||
                     (url.host == "i.ytimg.com" || url.host.endsWith(".ytimg.com"))
                 else -> false
             }
@@ -276,6 +289,8 @@ class MscLiveNetworkProbe(
                 youtubeHost(url) && path.startsWith("/youtubei/v1/") -> path.removePrefix("/youtubei/v1/").takeIf { it in contentPosts } ?: "rejected_content_endpoint"
                 youtubeHost(url) && path == "/tv" -> "tv_html"
                 youtubeHost(url) && path == "/watch" -> "watch_html"
+                youtubeHost(url) && path == "/shorts" -> "shorts_html"
+                youtubeHost(url) && Regex("/post/[A-Za-z0-9_-]{6,200}").matches(path) -> "post_html"
                 youtubeHost(url) && path == "/" -> "home_html"
                 youtubeHost(url) && path.startsWith("/s/player/") && path.endsWith("/base.js") -> "player_script"
                 url.host == "i.ytimg.com" || url.host.endsWith(".ytimg.com") -> "thumbnail"

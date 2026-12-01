@@ -1,9 +1,11 @@
 package com.hhst.youtubelite.search
 
+import android.content.Context
 import android.content.Intent
 import android.net.TrafficStats
 import android.os.Process
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -12,23 +14,24 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import com.hhst.youtubelite.core.NativeChoicePicker
 import com.hhst.youtubelite.App
+import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.NativeChoicePicker
 import com.hhst.youtubelite.home.HomeActivity
 import com.hhst.youtubelite.home.data.HomeScenario
-import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.home.domain.HomeNavigationRequest
 import com.hhst.youtubelite.search.data.FixtureSearchRepository
 import com.hhst.youtubelite.search.data.SearchScenario
+import com.hhst.youtubelite.search.domain.SearchContent
 import com.hhst.youtubelite.search.domain.SearchDestination
 import com.hhst.youtubelite.search.domain.SearchNavigationRequest
 import com.hhst.youtubelite.search.domain.SearchResultType
+import com.hhst.youtubelite.search.domain.SearchUploadDate
 import com.hhst.youtubelite.search.domain.SearchVideoMenuAction
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import android.content.Context
 
 class SearchResultsScreenAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -80,7 +83,6 @@ class SearchResultsScreenAndroidTest {
         awaitResultsList()
         compose.onNodeWithTag("search-query").assertTextEquals("open movie")
         compose.onNodeWithTag("search-results-list").assertIsDisplayed()
-        // The results page is local: no other page was opened by the request.
         compose.onNodeWithTag("home-empty").assertDoesNotExist()
         compose.onNodeWithContentDescription("Back").performClick()
         awaitNode("home-empty")
@@ -127,14 +129,14 @@ class SearchResultsScreenAndroidTest {
         host.onActivity { assertEquals(SearchNavigationRequest.Watch(first.id), it.lastNavigationRequest) }
         awaitNode("watch-screen")
         // System Back key, not scenario.goBack: navigation crosses activity hosts.
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitResultsList()
         compose.onNodeWithTag("search-results-list").assertIsDisplayed()
         compose.onNodeWithTag("search-channel-${first.id}").performClick()
         host.onActivity { assertEquals(SearchNavigationRequest.Channel(first.channelId), it.lastNavigationRequest) }
         awaitNode("channel-page")
         awaitNode("channel-home-list")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         awaitNode("search-results-list")
         compose.onNodeWithTag("search-results-list").assertIsDisplayed()
         compose.onNodeWithContentDescription("More actions for ${first.title}").performClick()
@@ -179,7 +181,7 @@ class SearchResultsScreenAndroidTest {
         compose.waitUntil(10_000) {
             var applied = false
             host.onActivity {
-                val ids = (it.searchViewModel.uiState.value.content as? com.hhst.youtubelite.search.domain.SearchContent.Results)
+                val ids = (it.searchViewModel.uiState.value.content as? SearchContent.Results)
                     ?.page?.results?.map { result -> result.id }.orEmpty()
                 applied = "meadow" in ids && "orbit" !in ids
             }
@@ -188,7 +190,7 @@ class SearchResultsScreenAndroidTest {
         compose.onNodeWithTag("search-results-list").performScrollToNode(hasTestTag("search-result-meadow"))
         compose.onNodeWithTag("search-result-meadow").assertIsDisplayed()
         host.onActivity {
-            assertEquals(com.hhst.youtubelite.search.domain.SearchUploadDate.ThisYear,
+            assertEquals(SearchUploadDate.ThisYear,
                 it.searchViewModel.uiState.value.filters.uploaded)
         }
         compose.onNodeWithTag("search-filter-date").assertTextEquals("This year")
@@ -297,9 +299,9 @@ class SearchResultsScreenAndroidTest {
         host.onActivity {
             val intent = it.shareGateway.lastShareIntent
             assertNotNull(intent)
-            assertEquals(android.content.Intent.ACTION_SEND, intent!!.action)
+            assertEquals(Intent.ACTION_SEND, intent!!.action)
             assertEquals("text/plain", intent.type)
-            assertEquals("https://youtu.be/TLkA0RELQ1g", intent.getStringExtra(android.content.Intent.EXTRA_TEXT))
+            assertEquals("https://youtu.be/TLkA0RELQ1g", intent.getStringExtra(Intent.EXTRA_TEXT))
         }
         compose.onNodeWithTag("search-video-menu").assertDoesNotExist()
     }
@@ -316,7 +318,7 @@ class SearchResultsScreenAndroidTest {
             var applied = false
             results?.onActivity {
                 applied = it.searchViewModel.uiState.value.filters.uploaded ==
-                    com.hhst.youtubelite.search.domain.SearchUploadDate.ThisMonth
+                    SearchUploadDate.ThisMonth
             }
             applied
         }
@@ -333,8 +335,7 @@ class SearchResultsScreenAndroidTest {
         host.onActivity { activity = it }
         compose.onNodeWithTag("search-nav-Home").performClick()
         awaitNode("home-screen")
-        // Navigation may finish and destroy the results host before the assertion;
-        // read the captured host on main instead of resuming it via ActivityScenario.
+        // Navigation may finish and destroy the results host before the assertion; read the captured host on main instead of resuming it via ActivityScenario.
         compose.runOnIdle {
             assertEquals(SearchNavigationRequest.Destination(SearchDestination.Home), activity.lastNavigationRequest)
             assertTrue(activity.isFinishing || activity.isDestroyed)
@@ -395,9 +396,7 @@ class SearchResultsScreenAndroidTest {
         awaitNode("search-input")
         compose.onNodeWithTag("search-input").assertTextEquals("draft")
         compose.onNodeWithTag("search-panel-back").performClick()
-        // The close updates state synchronously, but the overlay leaves the
-        // semantics tree one frame; older APIs can serve the assert from the
-        // pre-close tree.
+        // The close updates state synchronously, but the overlay leaves the semantics tree one frame; older APIs can serve the assert from the pre-close tree.
         compose.waitUntil(5_000) { nodeCount("search-overlay") == 0 }
         compose.onNodeWithTag("search-overlay").assertDoesNotExist()
         compose.onNodeWithTag("search-query").assertTextEquals("open movie")
@@ -420,9 +419,7 @@ class SearchResultsScreenAndroidTest {
     }
 
     @Test fun resultsPageIsNativeAndStartsNoNetworkOrLegacyRuntime() {
-        // A previous suite class may have started the media runtime in this shared
-        // process; the contract is that opening this page does not start it, and
-        // first-visit traffic stays zero when genuinely cold.
+        // A previous suite class may have started the media runtime in this shared process; opening this page must not start it, and first-visit traffic stays zero when genuinely cold.
         val runtimeStartedBefore = (ApplicationProvider.getApplicationContext<Context>() as App).mediaRuntimeStarted
         val sent = TrafficStats.getUidTxBytes(Process.myUid())
         val received = TrafficStats.getUidRxBytes(Process.myUid())

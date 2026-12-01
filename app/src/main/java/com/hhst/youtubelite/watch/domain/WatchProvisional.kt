@@ -6,11 +6,7 @@ import com.hhst.youtubelite.library.domain.HistoryEntry
 import com.hhst.youtubelite.playlist.domain.PlaylistEntry
 import com.hhst.youtubelite.search.domain.SearchResult
 
-/**
- * Presentation-only summary a tapped card hands to Watch: fields the source list
- * already resolved. No tokens/account state/counts the card never showed; unknown
- * slots load independently with the page read.
- */
+/** Presentation-only card summary: no tokens/account state/counts the card never showed; unknown slots load with the page read. */
 data class WatchProvisional(
     val videoId: String,
     val title: String = "",
@@ -23,13 +19,10 @@ data class WatchProvisional(
     val duration: String = "",
     val live: Boolean = false,
     val progress: Float? = null,
+    val viewCount: Long? = null,
 )
 
-/**
- * Bounded in-process handoff of card summaries. Entries are consumed on read so a
- * later navigation without a card starts clean, and the map stays bounded when a
- * session walks many cards without opening them.
- */
+/** Bounded consume-on-read handoff: later navigation starts clean; map stays bounded across many cards. */
 object WatchProvisionalStore {
     private const val LIMIT = 24
     private val entries = object : LinkedHashMap<String, WatchProvisional>(16, 0.75f, true) {
@@ -56,6 +49,7 @@ fun FeedItem.Mix.toProvisional() = WatchProvisional(
 fun SearchResult.toProvisional() = WatchProvisional(
     videoId = id, title = title, channel = channel, channelId = channelId, avatar = avatar,
     artwork = artwork, views = views, age = age, duration = duration, progress = progress,
+    viewCount = viewCount,
 )
 
 fun ChannelVideo.toProvisional(channel: String, channelId: String, avatar: String?) = WatchProvisional(
@@ -75,5 +69,5 @@ fun HistoryEntry.toProvisional() = WatchProvisional(
 
 fun WatchRelated.toProvisional() = WatchProvisional(
     videoId = id, title = title, channel = channel, channelId = channelId, avatar = avatar,
-    artwork = artwork, views = views, age = age, duration = duration, progress = progress,
+    artwork = artwork, views = views, age = age, duration = duration, live = live, progress = progress,
 )

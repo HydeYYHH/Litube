@@ -21,10 +21,8 @@ import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.R
 
 /**
- * The one subscribe control: Watch and Shorts share this pill's geometry,
- * typography, pending/disabled states and 48dp touch target; only the surface
- * colors differ. A pending or disabled button ignores taps so an in-flight
- * write can never be double-submitted.
+ * The one subscribe control: Watch and Shorts share geometry, typography, pending/disabled states and the 48dp touch target;
+ * pending or disabled ignores taps so an in-flight write can never be double-submitted.
  */
 @Composable
 fun SubscribeButton(

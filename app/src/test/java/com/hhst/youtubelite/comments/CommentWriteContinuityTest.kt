@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.comments.domain.*
 import com.hhst.youtubelite.comments.presentation.CommentsViewModel
 import com.hhst.youtubelite.watch.domain.VideoRating
+import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -15,8 +16,9 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CommentWriteContinuityTest {
+    private val models = mutableListOf<CommentsViewModel>()
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
-    @After fun cleanup() { Dispatchers.resetMain() }
+    @After fun cleanup() { models.forEach(CommentsViewModel::dispose); Dispatchers.resetMain() }
     private val author = CommentAuthor("Reader", "@reader", "")
     private fun thread(id: String) = CommentThread(id, author, "1 day ago", "Body $id", "10", 1,
         listOf(CommentReply("r$id", author, "", "Reply", "2", ownedByViewer = true)), ownedByViewer = true,
@@ -39,7 +41,7 @@ class CommentWriteContinuityTest {
 
     @Test fun ratingKeepsAllPagesExpandedRepliesAndConcurrentPaginationWithoutAnyLoadingTransition() = runTest {
         val repo = Repository()
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "video")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "video").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("a"))
         val gate = CompletableDeferred<CommentMutation>()
@@ -69,7 +71,7 @@ class CommentWriteContinuityTest {
         val repo = Repository()
         val requests = mutableListOf<CommentNavigationRequest>()
         repo.write = { requests += it; CommentMutation() }
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "video")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "video").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -94,7 +96,7 @@ class CommentWriteContinuityTest {
 
     @Test fun deletionAndEditingPreserveOtherThreadsAndCursors() = runTest {
         val repo = Repository()
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "video")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "video").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -121,7 +123,7 @@ class CommentWriteContinuityTest {
 
     @Test fun serverCreatedCommentsAndRepliesAreInsertedWithoutDiscardingExistingPages() = runTest {
         val repo = Repository()
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "video")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "video").also(models::add)
         advanceUntilIdle()
         repo.write = { CommentMutation(thread("new")) }
         vm.onAction(CommentAction.Compose)
@@ -143,11 +145,11 @@ class CommentWriteContinuityTest {
 
     @Test fun failedRatingLeavesTheExactContentAndExpandedStateInPlace() = runTest {
         val repo = Repository()
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "video")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "video").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("a"))
         val before = vm.uiState.value
-        repo.write = { throw java.io.IOException("offline") }
+        repo.write = { throw IOException("offline") }
         vm.onAction(CommentAction.LikeThread("a"))
         advanceUntilIdle()
         assertSame(before.content, vm.uiState.value.content)

@@ -1,17 +1,22 @@
 package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.library.domain.HistoryEntry
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
-import com.liskovsoft.youtubeapi.videoinfo.V2.Account
-import com.liskovsoft.youtubeapi.videoinfo.V2.SignInClient
-import kotlinx.coroutines.runBlocking
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -26,7 +31,7 @@ class LibrarySourceIsolationTest {
     private class Recording(val calls: MutableList<String>) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
-            val body = request.body?.let { okio.Buffer().also(it::writeTo).readUtf8() }.orEmpty()
+            val body = request.body?.let { Buffer().also(it::writeTo).readUtf8() }.orEmpty()
             synchronized(calls) { calls += request.url.encodedPath + " " + body }
             val payload = when {
                 "accounts_list" in request.url.encodedPath -> """{"contents":[{"accountItemRenderer":
@@ -52,13 +57,10 @@ class LibrarySourceIsolationTest {
     }
 
     @After fun tearDown() {
-        MediaSession.tokenFactory = { initial, client -> com.liskovsoft.youtubeapi.videoinfo.V2.AccountToken(initial, client) }
         MediaSession.initialize(MemoryAuthStore())
     }
 
-    private fun signIn() = MediaSession.completeSignIn(SignInClient("id", "secret", "device"),
-        AccessToken("access", "refresh", 4_000_000_000_000),
-        listOf(Account("owner", "Owner", "owner@example.com", "", selected = true, disabled = false, pageId = null)))
+    private fun signIn() = signInTestAccount()
 
     private fun repositories(): Triple<MediaLibraryRepository, MediaSaveRepository, MediaPlaylistRepository> {
         val client = MediaClient(OkHttpClient.Builder().addInterceptor(Recording(calls)).build()) { MediaSession.freshContext() }
@@ -109,10 +111,10 @@ class LibrarySourceIsolationTest {
         val playlist = local.create("Offline", "", seed)
         local.setContaining(LocalLibraryStore.WATCH_LATER, seed, true)
         local.clear()
-        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val requests = AtomicInteger()
         val offline = MediaClient(OkHttpClient.Builder().addInterceptor {
             requests.incrementAndGet()
-            throw java.io.IOException("offline")
+            throw IOException("offline")
         }.build())
         val saves = MediaSaveRepository(offline, local)
 
@@ -140,7 +142,7 @@ class LibrarySourceIsolationTest {
         library.setHistoryPaused(false)
         assertEquals("no server call may fire while the app is anonymous", before, calls.size)
         assertEquals(listOf("seed"), local.playlist(LocalLibraryStore.WATCH_LATER)!!.entries.map { it.videoId })
-        assertEquals("refresh", sessionStore.read(MediaSession.KEY_REFRESH_TOKEN))
+        assertEquals("SAPISID=test-fixture", sessionStore.read(MediaSession.KEY_WEB_COOKIES))
         MediaSession.setAnonymousMode(false)
         saves.saveWatchLater("srv-video")
         assertTrue(calls.size > before)
@@ -183,7 +185,7 @@ class LibrarySourceIsolationTest {
         val (_, saves, _) = repositories()
         val before = calls.size
         val result = runCatching { saves.setContaining(LocalLibraryStore.WATCH_LATER, "seed", true) }
-        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertTrue(result.exceptionOrNull() is CancellationException)
         assertEquals(before, calls.size)
     }
 
@@ -192,28 +194,28 @@ class LibrarySourceIsolationTest {
         MediaSession.setAnonymousMode(true)
         val (_, saves, _) = repositories()
         val result = runCatching { saves.setContaining("server-playlist", "seed", true) }
-        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertTrue(result.exceptionOrNull() is CancellationException)
         assertTrue(calls.isEmpty())
     }
 
     @Test fun queuedAccountWritesAreCancelledAfterTheIdentitySwitches() = runBlocking {
         signIn()
-        val entered = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
         val client = MediaClient(OkHttpClient.Builder().addInterceptor(Recording(calls)).build()) {
             entered.countDown()
-            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            check(release.await(5, TimeUnit.SECONDS))
             MediaSession.snapshot()
         }
         val saves = MediaSaveRepository(client, local)
-        val pending = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).let { scope ->
+        val pending = CoroutineScope(Dispatchers.Default).let { scope ->
             scope.async { runCatching { saves.saveWatchLater("server-video") } }
         }
         try {
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
             MediaSession.setAnonymousMode(true)
         } finally { release.countDown() }
-        assertTrue(pending.await().exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertTrue(pending.await().exceptionOrNull() is CancellationException)
         assertTrue(calls.isEmpty())
         assertTrue(local.playlist(LocalLibraryStore.WATCH_LATER)!!.entries.isEmpty())
     }

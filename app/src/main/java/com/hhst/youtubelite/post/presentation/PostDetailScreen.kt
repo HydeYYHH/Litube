@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.post.presentation
 
-import com.hhst.youtubelite.ui.design.labelResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,35 +14,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.comments.domain.CommentAction
+import com.hhst.youtubelite.comments.domain.CommentsUiState
+import com.hhst.youtubelite.comments.presentation.CommentsPanel
+import com.hhst.youtubelite.post.domain.PostDestination
 import com.hhst.youtubelite.post.domain.PostDetailAction
 import com.hhst.youtubelite.post.domain.PostDetailContent
 import com.hhst.youtubelite.post.domain.PostDetailOverlay
 import com.hhst.youtubelite.post.domain.PostDetailUiState
 import com.hhst.youtubelite.post.domain.PostLayout
 import com.hhst.youtubelite.post.domain.PostMenuAction
-import com.hhst.youtubelite.post.domain.PostDestination
-import com.hhst.youtubelite.comments.domain.CommentAction
-import com.hhst.youtubelite.comments.domain.CommentsUiState
-import com.hhst.youtubelite.comments.presentation.CommentsPanel
+import com.hhst.youtubelite.ui.design.ActionProgress
 import com.hhst.youtubelite.ui.design.AppIcon
 import com.hhst.youtubelite.ui.design.AppIconButton
 import com.hhst.youtubelite.ui.design.AppText
 import com.hhst.youtubelite.ui.design.AppTheme
 import com.hhst.youtubelite.ui.design.Artwork
+import com.hhst.youtubelite.ui.design.BrowseNavigationBar
 import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
 import com.hhst.youtubelite.ui.design.MenuSheetItem
-import com.hhst.youtubelite.ui.design.BrowseNavigationBar
+import com.hhst.youtubelite.ui.design.SkeletonBox
+import com.hhst.youtubelite.ui.design.SkeletonCircle
+import com.hhst.youtubelite.ui.design.SkeletonPill
+import com.hhst.youtubelite.ui.design.SkeletonRadius
+import com.hhst.youtubelite.ui.design.SkeletonTextLine
 import com.hhst.youtubelite.ui.design.appDescription
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.rememberShimmerBrush
+import com.hhst.youtubelite.watch.domain.VideoRating
+import com.hhst.youtubelite.ui.components.MainNavigationBar
 
 @Composable
 fun PostDetailScreen(
@@ -62,18 +70,17 @@ fun PostDetailScreen(
             )) {
                 PostDetailTopBar(state, onAction, onBack)
                 when (val content = state.content) {
-                    PostDetailContent.Loading -> Box(
+                    PostDetailContent.Loading -> PostDetailSkeleton(
                         Modifier.weight(1f).fillMaxWidth().testTag("post-detail-loading"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 2.5.dp, color = DesignTokens.Secondary)
-                    }
-                    PostDetailContent.Failed -> Box(Modifier.weight(1f)) { PostDetailFailed(onAction) }
+                    )
+                    PostDetailContent.Failed -> Box(Modifier.weight(1f)) { PostDetailFailed(onAction, state.filtered) }
                     is PostDetailContent.Ready -> Box(Modifier.weight(1f)) {
                         PostDetailContentColumn(state, onAction)
                     }
                 }
-                BrowseNavigationBar("post-detail", state.signedIn) { onAction(PostDetailAction.SelectDestination(PostDestination.valueOf(it.name))) }
+                MainNavigationBar("post-detail", state.signedIn, null, selected = null) {
+                    onAction(PostDetailAction.SelectDestination(PostDestination.valueOf(it.name)))
+                }
             }
             when (val overlay = state.overlay) {
                 PostDetailOverlay.None -> Unit
@@ -105,7 +112,7 @@ fun PostDetailScreen(
                     onClose = { onAction(PostDetailAction.CloseComments) },
                     modifier = Modifier.fillMaxSize(),
                     listState = commentsListState,
-                    sheetTopOverride = PostLayout.DetailToolbar,
+                    sheetTopOverride = PostLayout.DETAIL_TOOLBAR,
                 )
             }
         }
@@ -120,7 +127,7 @@ private fun PostDetailTopBar(
 ) {
     val title = state.post?.text?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() } ?: stringResource(R.string.ui_post)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = PostLayout.DetailToolbar.dp).background(DesignTokens.Background)
+        Modifier.fillMaxWidth().heightIn(min = PostLayout.DETAIL_TOOLBAR.dp).background(DesignTokens.Background)
             .testTag("post-detail-topbar"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -133,7 +140,7 @@ private fun PostDetailTopBar(
             size = 20, line = 28, weight = FontWeight.Bold, maxLines = 1,
         )
         if (state.refreshing) Box(Modifier.size(48.dp).testTag("post-detail-refreshing"), contentAlignment = Alignment.Center) {
-            com.hhst.youtubelite.ui.design.ActionProgress()
+            ActionProgress()
         }
         if (!state.live) AppIconButton(
             AppIcon.More, stringResource(R.string.a11y_post_actions),
@@ -152,7 +159,7 @@ private fun PostDetailContentColumn(
     val post = state.post ?: return
     LazyColumn(
         Modifier.fillMaxSize().testTag("post-detail-list"),
-        contentPadding = PaddingValues(bottom = PostLayout.CardBottom.dp),
+        contentPadding = PaddingValues(bottom = PostLayout.CARD_BOTTOM.dp),
     ) {
         item("author") {
             Row(
@@ -221,32 +228,32 @@ private fun PostDetailContentColumn(
 private fun PostFeedbackRow(
     likes: String,
     comments: String,
-    rating: com.hhst.youtubelite.watch.domain.VideoRating,
+    rating: VideoRating,
     pending: Boolean,
     pendingAction: PostDetailAction?,
     onAction: (PostDetailAction) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 16.dp)
-            .heightIn(min = PostLayout.FeedbackHeight.dp).testTag("post-detail-feedback"),
+            .heightIn(min = PostLayout.FEEDBACK_HEIGHT.dp).testTag("post-detail-feedback"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AppIconButton(
-            AppIcon.Like, if (rating == com.hhst.youtubelite.watch.domain.VideoRating.Like) stringResource(R.string.ui_unlike_post) else stringResource(R.string.a11y_like_post),
-            modifier = Modifier.testTag("post-detail-like").semantics { selected = rating == com.hhst.youtubelite.watch.domain.VideoRating.Like },
+            if (rating == VideoRating.Like) AppIcon.LikeFilled else AppIcon.Like, if (rating == VideoRating.Like) stringResource(R.string.ui_unlike_post) else stringResource(R.string.a11y_like_post),
+            modifier = Modifier.testTag("post-detail-like").semantics { selected = rating == VideoRating.Like },
             diameter = 40.dp, enabled = !pending,
             pending = pendingAction == PostDetailAction.Like,
-            background = if (rating == com.hhst.youtubelite.watch.domain.VideoRating.Like) DesignTokens.Red.copy(alpha = 0.12f) else Color.Transparent,
-            color = if (rating == com.hhst.youtubelite.watch.domain.VideoRating.Like) DesignTokens.Red else DesignTokens.Ink,
+            background = if (rating == VideoRating.Like) DesignTokens.Red.copy(alpha = 0.12f) else Color.Transparent,
+            color = if (rating == VideoRating.Like) DesignTokens.Red else DesignTokens.Ink,
         ) { onAction(PostDetailAction.Like) }
         AppText(likes, Modifier.widthIn(min = 40.dp), size = 14, line = 20)
         AppIconButton(
-            AppIcon.Dislike, if (rating == com.hhst.youtubelite.watch.domain.VideoRating.Dislike) stringResource(R.string.ui_remove_dislike) else stringResource(R.string.a11y_dislike_post),
-            modifier = Modifier.testTag("post-detail-dislike").semantics { selected = rating == com.hhst.youtubelite.watch.domain.VideoRating.Dislike },
+            if (rating == VideoRating.Dislike) AppIcon.DislikeFilled else AppIcon.Dislike, if (rating == VideoRating.Dislike) stringResource(R.string.ui_remove_dislike) else stringResource(R.string.a11y_dislike_post),
+            modifier = Modifier.testTag("post-detail-dislike").semantics { selected = rating == VideoRating.Dislike },
             diameter = 40.dp, enabled = !pending,
             pending = pendingAction == PostDetailAction.Dislike,
-            background = if (rating == com.hhst.youtubelite.watch.domain.VideoRating.Dislike) DesignTokens.Red.copy(alpha = 0.12f) else Color.Transparent,
-            color = if (rating == com.hhst.youtubelite.watch.domain.VideoRating.Dislike) DesignTokens.Red else DesignTokens.Ink,
+            background = if (rating == VideoRating.Dislike) DesignTokens.Red.copy(alpha = 0.12f) else Color.Transparent,
+            color = if (rating == VideoRating.Dislike) DesignTokens.Red else DesignTokens.Ink,
         ) { onAction(PostDetailAction.Dislike) }
         Spacer(Modifier.weight(1f))
         Row(
@@ -261,13 +268,14 @@ private fun PostFeedbackRow(
 }
 
 @Composable
-private fun PostDetailFailed(onAction: (PostDetailAction) -> Unit) {
+private fun PostDetailFailed(onAction: (PostDetailAction) -> Unit, filtered: Boolean = false) {
     Column(
         Modifier.fillMaxSize().padding(24.dp).testTag("post-detail-failed"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        AppText(stringResource(R.string.ui_this_post_could_not_be_loaded), size = 16, line = 22, color = DesignTokens.Secondary)
+        AppText(stringResource(if (filtered) R.string.keyword_filter_hidden else R.string.ui_this_post_could_not_be_loaded), size = 16, line = 22, color = DesignTokens.Secondary)
+        if (filtered) return@Column
         Spacer(Modifier.height(12.dp))
         Box(
             Modifier.heightIn(min = 36.dp).clip(RoundedCornerShape(18.dp))
@@ -277,6 +285,36 @@ private fun PostDetailFailed(onAction: (PostDetailAction) -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             AppText(stringResource(R.string.retry), size = 14, line = 20, weight = FontWeight.Medium, color = DesignTokens.Background)
+        }
+    }
+}
+
+@Composable
+private fun PostDetailSkeleton(modifier: Modifier = Modifier) {
+    val brush = rememberShimmerBrush()
+    Column(
+        modifier.clearAndSetSemantics {}.padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SkeletonCircle(40.dp, brush)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SkeletonTextLine(0.45f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+                SkeletonTextLine(0.28f, 12.dp, SkeletonRadius.SUBTITLE, brush)
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SkeletonTextLine(0.95f, 15.dp, SkeletonRadius.SUBTITLE, brush)
+            SkeletonTextLine(0.88f, 15.dp, SkeletonRadius.SUBTITLE, brush)
+            SkeletonTextLine(0.62f, 15.dp, SkeletonRadius.SUBTITLE, brush)
+        }
+        SkeletonBox(Modifier.fillMaxWidth().aspectRatio(1f), SkeletonRadius.CARD, brush)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SkeletonPill(64.dp, 28.dp, brush)
+                SkeletonPill(36.dp, 28.dp, brush)
+            }
+            SkeletonPill(56.dp, 28.dp, brush)
         }
     }
 }

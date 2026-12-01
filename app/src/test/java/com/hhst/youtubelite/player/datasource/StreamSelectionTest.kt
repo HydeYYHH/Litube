@@ -11,7 +11,11 @@ class StreamSelectionTest {
 
     @Before
     fun setDecoderSupport() {
-        CodecCapabilities.setDecodersForTest(mapOf("video/avc" to listOf(CodecCapabilities.Decoder(true) { true })))
+        CodecCapabilities.setDecodersForTest(mapOf(
+            "video/avc" to listOf(CodecCapabilities.Decoder(true) { true }),
+            "audio/mp4a-latm" to listOf(CodecCapabilities.Decoder(false) { true }),
+            "audio/opus" to listOf(CodecCapabilities.Decoder(false) { true }),
+        ))
     }
 
     @After
@@ -21,15 +25,15 @@ class StreamSelectionTest {
 
     @Test
     fun codecPriority() {
-        assertEquals(4, StreamSelection.codecPriority("avc1"))
-        assertEquals(4, StreamSelection.codecPriority("H264"))
+        assertEquals(4, StreamSelection.codecPriority("av01"))
         assertEquals(3, StreamSelection.codecPriority("vp9"))
         // RFC 6381 form ("vp09.00.10.08") carries no "vp9" substring but must still rank as VP9.
         assertEquals(3, StreamSelection.codecPriority("vp09.00.10.08"))
         assertEquals(3, StreamSelection.codecPriority("vp8"))
         assertEquals(2, StreamSelection.codecPriority("h265"))
         assertEquals(2, StreamSelection.codecPriority("hvc1"))
-        assertEquals(1, StreamSelection.codecPriority("av01"))
+        assertEquals(1, StreamSelection.codecPriority("avc1"))
+        assertEquals(1, StreamSelection.codecPriority("H264"))
         assertEquals(0, StreamSelection.codecPriority(null))
     }
 
@@ -69,12 +73,18 @@ class StreamSelectionTest {
         )
 
     @Test
-    fun filterBest_dedupHeightFps_codecWins() {
-        val highBitrate = format(720, bitrate = 5_000_000, codec = "av01")
-        val lowBitrate = format(720, bitrate = 1_000_000, codec = "avc1")
-        val deduped = StreamSelection.filterBest(listOf(highBitrate, lowBitrate))
+    fun filterBest_dedupHeightFps_hardwareAndModernCodecWin() {
+        CodecCapabilities.setDecodersForTest(mapOf(
+            "video/avc" to listOf(CodecCapabilities.Decoder(true) { true }),
+            "video/x-vnd.on2.vp9" to listOf(CodecCapabilities.Decoder(true) { true }),
+            "video/av01" to listOf(CodecCapabilities.Decoder(false) { true }),
+        ))
+        val swAv1 = format(720, bitrate = 800_000, codec = "av01.0.05M.08")
+        val hwVp9 = format(720, bitrate = 1_000_000, codec = "vp09.00.31.08")
+        val hwAvc = format(720, bitrate = 2_500_000, codec = "avc1")
+        val deduped = StreamSelection.filterBest(listOf(swAv1, hwAvc, hwVp9))
         assertEquals(1, deduped.size)
-        assertEquals("avc1", deduped[0].codec)
+        assertEquals("vp09.00.31.08", deduped[0].codec)
     }
 
     @Test
@@ -93,6 +103,25 @@ class StreamSelectionTest {
     fun selectVideo_exactMatch() {
         val formats = listOf(format(720), format(1080), format(480))
         assertEquals(1080, StreamSelection.selectVideo(formats, "1080p")?.height)
+    }
+
+    @Test fun theCatalogRetainsRealHighResolutionsEvenWhenOnlyLowerTracksAreDecodable() {
+        CodecCapabilities.setDecodersForTest(mapOf("video/avc" to listOf(CodecCapabilities.Decoder(true) { it.height <= 1080 })))
+        val catalog = StreamSelection.videoCatalog(StreamSelection.preferTransport(
+            listOf(format(144), format(1080), format(1440), format(2160)),
+        ))
+        assertEquals(listOf(2160, 1440, 1080, 144), catalog.map { it.height })
+        assertEquals(1080, StreamSelection.selectVideo(StreamSelection.preferPlayable(catalog), null)?.height)
+        assertEquals(144, StreamSelection.selectVideo(StreamSelection.preferPlayable(catalog), "144p")?.height)
+    }
+
+    @Test fun codecAlternativesAtTheSameResolutionPreferAnActuallySupportedDecoder() {
+        CodecCapabilities.setDecodersForTest(mapOf(
+            "video/avc" to emptyList(),
+            "video/x-vnd.on2.vp9" to listOf(CodecCapabilities.Decoder(true) { true }),
+        ))
+        val vp9 = format(2160, codec = "vp09.00.51.08")
+        assertEquals(listOf(vp9), StreamSelection.videoCatalog(listOf(format(2160), vp9)))
     }
 
     @Test
@@ -247,8 +276,7 @@ class StreamSelectionTest {
 
     @Test
     fun qualityLabels_fromPlayablePool_only() {
-        // Mirrors PlaybackEngine.trackQualityLabels: the menu offers only what preferPlayable would select;
-        // when a poToken format exists, only poToken formats are playable.
+        // Mirrors PlaybackEngine.trackQualityLabels: the menu offers only what preferPlayable would select; when a poToken format exists, only poToken formats are playable.
         val vr = format(2160).copy(url = "https://gv/v?c=ANDROID_VR")
         val web = format(1080).copy(url = "https://gv/v?c=WEB&pot=xyz")
         val tv = format(720).copy(url = "https://gv/v?c=TVHTML5")
@@ -278,12 +306,63 @@ class StreamSelectionTest {
     fun isWindowExempt_windowBoundClients() {
         // Pot-less IOS/ANDROID/WEB/TVHTML5 adaptive URLs carry the 64 s window.
         for (client in listOf("IOS", "ANDROID", "WEB", "TVHTML5", "ANDROID_VR")) {
-            val f = format(720).copy(url = "https://gv/v?c=$client")
+            val format = format(720).copy(url = "https://gv/v?c=$client")
             assertEquals(
                 "client $client should be window-bound",
                 false,
-                StreamSelection.isWindowExempt(f),
+                StreamSelection.isWindowExempt(format),
             )
         }
+    }
+
+    private fun audioFormat(bitrate: Int, itag: Int = bitrate, codec: String = "mp4a.40.2"): Format =
+        Format(
+            url = "https://example.com/a$bitrate.m4a",
+            itag = itag,
+            height = 0,
+            width = 0,
+            bitrate = bitrate,
+            fps = 0,
+            codec = codec,
+            container = "M4A",
+            videoOnly = false,
+            audioOnly = true,
+            mimeType = "audio/mp4",
+            initStart = 0,
+            initEnd = 100,
+            indexStart = 101,
+            indexEnd = 200,
+            approxDurationMs = 120_000,
+        )
+
+    @Test
+    fun selectAudioBitrate_matchesTargetOrFallbackAndDedupesQualities() {
+        val low = audioFormat(48_000)
+        val med = audioFormat(128_000)
+        val medDup = audioFormat(128_200, codec = "opus")
+        val high = audioFormat(256_000)
+        val pool = listOf(low, med, medDup, high)
+
+        assertEquals(256_000, StreamSelection.selectAudioBitrate(pool, null)?.bitrate)
+        assertEquals(128_000, StreamSelection.selectAudioBitrate(listOf(low, med, high), 160_000)?.bitrate)
+        assertEquals(48_000, StreamSelection.selectAudioBitrate(pool, 32_000)?.bitrate)
+        assertEquals(listOf(256_000, 128_200, 48_000), StreamSelection.audioQualities(pool))
+    }
+
+    @Test
+    fun filterBest_prefersSdrOverHigherBitrateHdrAtSameResolutionAndFps() {
+        CodecCapabilities.setDecodersForTest(mapOf(
+            "video/x-vnd.on2.vp9" to listOf(CodecCapabilities.Decoder(true) { true }),
+            "video/av01" to listOf(CodecCapabilities.Decoder(true) { true }),
+        ))
+        val vp9Sdr = format(1080, fps = 60, bitrate = 3_082_000, codec = "vp09.00.41.08").copy(itag = 303, qualityLabel = "1080p60")
+        val vp9Hdr = format(1080, fps = 60, bitrate = 6_691_000, codec = "vp09.02.41.10").copy(itag = 335, qualityLabel = "1080p60 HDR")
+        val av1Hdr = format(1080, fps = 60, bitrate = 5_102_000, codec = "av01.0.09M.10").copy(itag = 699, qualityLabel = "1080p60 HDR")
+        val deduped = StreamSelection.filterBest(listOf(vp9Hdr, av1Hdr, vp9Sdr))
+        assertEquals(1, deduped.size)
+        assertEquals(303, deduped[0].itag)
+        assertTrue(StreamSelection.isHdr(vp9Hdr))
+        assertTrue(StreamSelection.isHdr(av1Hdr))
+        assertTrue(!StreamSelection.isHdr(vp9Sdr))
     }
 }

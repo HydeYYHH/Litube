@@ -38,8 +38,7 @@ class AndroidChallengeSolver(
 
     init {
         reaper.scheduleWithFixedDelay({ lock.tryRunIdle {
-            // A compiled sandbox solver is cheap to keep and spares the next video a cold compile;
-            // the WebView fallback peaks near 400 MiB, so it keeps the short idle lifetime.
+            // A compiled sandbox solver is cheap to keep; the WebView fallback peaks near 400 MiB, so it gets the short idle lifetime.
             val idle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && runtime is SandboxRuntime) SANDBOX_IDLE_MS else FALLBACK_IDLE_MS
             if (runtime != null && System.currentTimeMillis() - lastUsed >= idle) release()
         } }, 60, 60, TimeUnit.SECONDS)
@@ -59,7 +58,8 @@ class AndroidChallengeSolver(
         val missingN = throttles.filter { !values.containsKey("$key:n:$it") }
         val cold = runtime == null || active != key
         val start = System.nanoTime()
-        val execution = context.withTimeLimit(if (cold) 10_000 else 1_000)
+        // Cold work includes runtime startup and parsing; a multi-megabyte player can exceed 10 s in Android's isolated runtime.
+        val execution = context.withTimeLimit(if (cold) COLD_TIMEOUT_MS else 1_000)
         try {
             if (missingS.isNotEmpty() || missingN.isNotEmpty()) {
                 if (cold) heavy.run(execution) { compile(key, source, execution, allowFallback = true) }
@@ -79,15 +79,16 @@ class AndroidChallengeSolver(
             context.diagnostics.event("js", "EJS", "${runtime?.version ?: "result-cache"}:${if (cold) "cold" else "cached"}", (System.nanoTime() - start) / 1_000_000, 0)
             SignatureSolver.Solutions(signatures.associateWith { values.getValue("$key:s:$it") }, throttles.associateWith { values.getValue("$key:n:$it") })
         } catch (failure: Throwable) {
+            val reason = failure.message?.takeIf { it in setOf("JS_TIMEOUT", "EXTRACTION_DEADLINE",
+                "JS_HEAP_LIMIT", "JS_INVALID_RESULT", "JS_EMPTY_RESULT") }
+                ?: PlaybackDiagnosticCodes.cause(failure.javaClass.simpleName)
+            context.diagnostics.event("js", "EJS", "failed:$reason", (System.nanoTime() - start) / 1_000_000, 0)
             release()
             throw if (failure is IOException) failure else IOException("EJS_FAILURE", failure)
         } finally { if (lowRam) release() }
     }
 
-    /**
-     * Compiles [playerUrl] ahead of the first solve. Sandbox only: the WebView fallback is too heavy
-     * to start speculatively, so an unsupported sandbox leaves the first solve to do it on demand.
-     */
+    /** Compiles [playerUrl] ahead of the first solve; sandbox only — the WebView fallback is too heavy to start speculatively. */
     override fun initialize(playerUrl: String, context: ExtractionContext): Boolean = lock.run(context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || lowRam || runtime is RemoteEjsRuntime || !JavaScriptSandbox.isSupported()) return@run false
         val start = System.nanoTime()
@@ -95,7 +96,7 @@ class AndroidChallengeSolver(
             val source = source(playerUrl, context)
             val key = key(playerUrl, source, context)
             if (runtime == null || active != key) {
-                val execution = context.withTimeLimit(10_000)
+                val execution = context.withTimeLimit(COLD_TIMEOUT_MS)
                 heavy.run(execution) { compile(key, source, execution, allowFallback = false) }
                 if (runtime == null) return@run false
             }
@@ -150,9 +151,9 @@ class AndroidChallengeSolver(
         val prepared = File(directory, "$key.prepared")
         if (prepared.isFile) {
             prepared.setLastModified(System.currentTimeMillis())
-            runtime!!.compilePlayer(prepared, true, 10_000, execution)
+            runtime!!.compilePlayer(prepared, true, COMPILE_TIMEOUT_MS, execution)
         } else {
-            runtime!!.compilePlayer(source.file, false, 10_000, execution, prepared)
+            runtime!!.compilePlayer(source.file, false, COMPILE_TIMEOUT_MS, execution, prepared)
             trimDisk()
         }
         active = key
@@ -200,6 +201,8 @@ class AndroidChallengeSolver(
     private fun release() { runtime?.close(); runtime = null; active = "" }
 
     private companion object {
+        const val COLD_TIMEOUT_MS = 35_000L
+        const val COMPILE_TIMEOUT_MS = 30_000L
         const val SANDBOX_IDLE_MS = 10 * 60_000L
         const val FALLBACK_IDLE_MS = 2 * 60_000L
     }

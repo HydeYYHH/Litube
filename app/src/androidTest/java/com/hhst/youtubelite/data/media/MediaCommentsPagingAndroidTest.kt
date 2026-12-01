@@ -2,9 +2,12 @@ package com.hhst.youtubelite.data.media
 
 import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.comments.domain.CommentAction
+import com.hhst.youtubelite.comments.domain.CommentThread
 import com.hhst.youtubelite.comments.domain.CommentsContent
 import com.hhst.youtubelite.comments.presentation.CommentsViewModel
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -26,7 +29,6 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Real repository, ViewModel and loopback HTTP; no public account or timing benchmark. */
 class MediaCommentsPagingAndroidTest {
     @Test fun newestSkipsTopAndAnOpeningReplyCursorIsNeverRequestedTwice() = runBlocking<Unit> {
         val requestCounts = mutableListOf<Int>()
@@ -120,16 +122,29 @@ class MediaCommentsPagingAndroidTest {
         val transport = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).eventListener(listener).addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
         }.build()
-        return MediaCommentsRepository(MediaClient(transport) { RequestContext(accessToken = "fixture-access", generation = 7) })
+        val account = AccountSession(RequestContext(webSession = WebSession("SAPISID=fixture"), generation = 7))
+        return MediaCommentsRepository(MediaClient(transport, account::snapshot), coreSession = { account })
     }
 
-    private suspend fun awaitThread(vm: CommentsViewModel, predicate: (com.hhst.youtubelite.comments.domain.CommentThread) -> Boolean) =
+    private suspend fun awaitThread(vm: CommentsViewModel, predicate: (CommentThread) -> Boolean) =
         withTimeout(5_000) {
-            vm.uiState.first { state -> (state.content as? CommentsContent.Ready)?.threads?.singleOrNull()?.let(predicate) == true }
+            vm.uiState.first { state ->
+                check(state.content != CommentsContent.Failed) { "The comment opening failed" }
+                (state.content as? CommentsContent.Ready)?.threads?.singleOrNull()?.let {
+                    check(!it.repliesFailed) { "The reply read failed" }
+                    predicate(it)
+                } == true
+            }
                 .let { (it.content as CommentsContent.Ready).threads.single() }
         }
 
-    private val opening = """{"engagementPanelSectionListRenderer":{"panelIdentifier":"engagement-panel-comments-section","content":{"continuationEndpoint":{"continuationCommand":{"token":"top-comments"}}}},"sortFilterSubMenuRenderer":{"subMenuItems":[{"title":"Newest first","selected":false,"serviceEndpoint":{"continuationCommand":{"token":"newest"}}}]}}"""
+    private fun command(key: String) = """{"commandMetadata":{"webCommandMetadata":{"apiUrl":"/youtubei/v1/next"}},"continuationCommand":{"token":"$key"}}"""
+    private val opening = """{"videoDetails":{"videoId":"abcdefghijk","title":"Video"},
+        "engagementPanelSectionListRenderer":{"panelIdentifier":"engagement-panel-comments-section",
+        "content":{"continuationItemRenderer":{"continuationEndpoint":${command("top-comments")}}}},
+        "sortFilterSubMenuRenderer":{"subMenuItems":[
+          {"title":"Top","selected":true,"serviceEndpoint":${command("top-comments")}},
+          {"title":"Newest","selected":false,"serviceEndpoint":${command("newest")}}]}}"""
     private val comments = """{"continuationContents":{"itemSectionContinuation":{"contents":[{"commentThreadRenderer":{"comment":{"commentRenderer":{"commentId":"parent","contentText":{"simpleText":"Parent"},"replyCount":1}},"replies":{"commentRepliesRenderer":{"continuationCommand":{"token":"rk"}}}}}]}}}"""
     private fun replies(next: String?): String {
         val continuation = next?.let {

@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.downloader.ui
 
 import android.content.Context
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.downloader.core.BatchSnapshot
 import com.hhst.youtubelite.downloader.core.BatchSource
 import com.hhst.youtubelite.downloader.core.DownloadLimits
@@ -14,6 +15,7 @@ data class DownloadSingleSpec(
     val title: String = "",
     val author: String? = null,
     val thumbnailUrl: String? = null,
+    val preferAudio: Boolean = false,
 )
 
 object DownloadEntries {
@@ -31,7 +33,7 @@ object DownloadEntries {
     }
 
     fun single(item: QueueItem): DownloadSingleSpec? = request(item)?.let {
-        DownloadSingleSpec(it.videoId, it.title, it.author, it.thumbnailUrl)
+        DownloadSingleSpec(it.videoId, it.title, it.author, it.thumbnailUrl, preferAudio = item.music != null)
     }
 
     fun single(
@@ -39,13 +41,16 @@ object DownloadEntries {
         title: String = "",
         author: String? = null,
         thumbnailUrl: String? = null,
+        preferAudio: Boolean = false,
     ): DownloadSingleSpec? {
+        if (KeywordFilters.blocks(title, author)) return null
         val id = VideoId.parse(videoId) ?: return null
         return DownloadSingleSpec(
             videoId = id,
             title = title,
             author = author,
             thumbnailUrl = thumbnailUrl ?: VideoId.thumbnailUrl(id),
+            preferAudio = preferAudio,
         )
     }
 
@@ -56,10 +61,12 @@ object DownloadEntries {
             spec.title,
             spec.author,
             spec.thumbnailUrl,
+            spec.preferAudio,
         )
     }
 
     private fun request(item: QueueItem): DownloadRequest? {
+        if (KeywordFilters.blocks(item.title, item.author)) return null
         val id = VideoId.parse(item.videoId) ?: VideoId.parse(item.url) ?: return null
         return DownloadRequest(
             videoId = id,

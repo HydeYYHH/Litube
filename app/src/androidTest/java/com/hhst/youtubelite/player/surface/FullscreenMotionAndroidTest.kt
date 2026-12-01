@@ -1,33 +1,45 @@
 package com.hhst.youtubelite.player.surface
 
-import android.view.SurfaceView
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.media.AudioManager
+import android.view.Gravity
+import android.view.SurfaceView
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.ui.design.LocalMotionScale
 import com.hhst.youtubelite.ui.theme.AppTheme
+import kotlin.math.abs
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import com.hhst.youtubelite.core.SystemAnimationsRule
 
 class FullscreenMotionAndroidTest {
+    @get:Rule val systemAnimations = SystemAnimationsRule()
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun buttonFullscreenAnimatesRetargetsAndReversesOnOneSurface() = checkMotion(1f)
@@ -82,9 +94,8 @@ class FullscreenMotionAndroidTest {
                     assertTrue("Rotation must retain intermediate container bounds: $inFlight", inFlight.height > (if (enter) 0f else 180f * density))
                     assertTrue("Rotation must not snap to fullscreen: $inFlight", inFlight.height < fullHeight)
                 } else assertEquals(targetHeight, inFlight.height, 2f)
-                // Include two layout/frame handoffs, while still finishing sooner
-                // than a fresh 240 ms animation started after the rotation.
-                compose.mainClock.advanceTimeBy(192)
+                // Include two layout/frame handoffs, while still finishing sooner than a fresh 320 ms animation started after the rotation.
+                compose.mainClock.advanceTimeBy(240)
                 assertEquals("Rotation must not restart the release clock", targetHeight,
                     compose.onNodeWithTag("player-window").fetchSemanticsNode().boundsInRoot.height, 2f)
                 compose.runOnIdle { assertEquals(1f, handle!!.pictureScale, 0f); assertEquals(1, surfaces) }
@@ -93,7 +104,7 @@ class FullscreenMotionAndroidTest {
         } finally { compose.mainClock.autoAdvance = true }
     }
 
-    @Test @androidx.media3.common.util.UnstableApi
+    @Test @UnstableApi
     fun normalFullscreenGesturesTransformThePictureWithoutResizingThePlayer() {
         var fullscreen by mutableStateOf(false)
         var density = 1f
@@ -102,10 +113,10 @@ class FullscreenMotionAndroidTest {
         var creations = 0
         val commits = mutableListOf<String>()
         val callbacks = proxyActions("picture-fullscreen-motion")
-        val frame = android.graphics.Bitmap.createBitmap(320, 180, android.graphics.Bitmap.Config.ARGB_8888).apply {
-            eraseColor(android.graphics.Color.GREEN)
-            android.graphics.Canvas(this).drawRect(120f, 60f, 200f, 120f,
-                android.graphics.Paint().apply { color = android.graphics.Color.RED })
+        val frame = Bitmap.createBitmap(320, 180, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.GREEN)
+            Canvas(this).drawRect(120f, 60f, 200f, 120f,
+                Paint().apply { color = Color.RED })
         }
         val store = MiniPlayerStore(PreferenceStore.of(compose.activity, "picture-fullscreen-motion").apply { clearAll() })
         compose.mainClock.autoAdvance = false
@@ -124,7 +135,7 @@ class FullscreenMotionAndroidTest {
                         remember { mutableStateOf(0L) }, remember { mutableStateOf(0L) },
                         remember { mutableStateOf(null) }, remember { mutableStateOf(null) },
                         remember { mutableStateOf(emptyList()) }, callbacks,
-                        { surface = it; creations++ }, {}, managedByHost = true, transitionFrame = frame, chromeAlpha = { 0f },
+                        { surface = it; creations++ }, {}, managedByHost = true, transitionFrame = frame, chromeReveal = { 0f },
                     )
                 }
             } } }
@@ -144,14 +155,16 @@ class FullscreenMotionAndroidTest {
             compose.mainClock.advanceTimeBy(64)
             val embedded = bounds()
             val initialMarker = marker()
-            var nativeSize = androidx.compose.ui.unit.IntSize.Zero
-            compose.runOnIdle { nativeSize = androidx.compose.ui.unit.IntSize(surface!!.width, surface!!.height); handle!!.drag(-60f * density) }
-            compose.mainClock.advanceTimeByFrame()
+            var nativeSize = IntSize.Zero
+            compose.runOnIdle { nativeSize = IntSize(surface!!.width, surface!!.height); handle!!.drag(-60f * density) }
+            compose.mainClock.advanceTimeBy(32)
             val zoomed = marker()
             assertEquals("Upward entry leaves the player frame fixed", embedded, bounds())
-            assertTrue("Only the picture magnifies", zoomed.width > initialMarker.width * 1.1f && zoomed.height > initialMarker.height * 1.1f)
+            assertTrue("Only the picture magnifies: $initialMarker -> $zoomed", zoomed.width > initialMarker.width && zoomed.height > initialMarker.height)
+            assertEquals("Painted width follows the damped picture scale", initialMarker.width * handle!!.pictureScale, zoomed.width, 2f)
+            assertEquals("Painted height follows the damped picture scale", initialMarker.height * handle!!.pictureScale, zoomed.height, 2f)
             compose.runOnIdle {
-                assertEquals(nativeSize, androidx.compose.ui.unit.IntSize(surface!!.width, surface!!.height))
+                assertEquals(nativeSize, IntSize(surface!!.width, surface!!.height))
                 handle!!.end(false)
             }
             compose.mainClock.advanceTimeBy(64)
@@ -163,7 +176,7 @@ class FullscreenMotionAndroidTest {
             compose.mainClock.advanceTimeBy(400)
             val full = bounds()
             val fullMarker = marker()
-            compose.runOnIdle { nativeSize = androidx.compose.ui.unit.IntSize(surface!!.width, surface!!.height); handle!!.drag(120f * density) }
+            compose.runOnIdle { nativeSize = IntSize(surface!!.width, surface!!.height); handle!!.drag(120f * density) }
             compose.mainClock.advanceTimeByFrame()
             val translated = marker()
             assertEquals("Downward exit leaves the fullscreen frame fixed", full, bounds())
@@ -186,7 +199,7 @@ class FullscreenMotionAndroidTest {
             compose.mainClock.advanceTimeByFrame()
             assertEquals("Retracing the finger retraces the same resisted position", translated.top, marker().top, 2f)
             compose.runOnIdle {
-                assertEquals(nativeSize, androidx.compose.ui.unit.IntSize(surface!!.width, surface!!.height))
+                assertEquals(nativeSize, IntSize(surface!!.width, surface!!.height))
                 handle!!.end(false)
             }
             compose.mainClock.advanceTimeBy(64)
@@ -250,7 +263,7 @@ class FullscreenMotionAndroidTest {
                     compose.mainClock.advanceTimeByFrame()
                     compose.onNodeWithTag("player-window").fetchSemanticsNode().boundsInRoot.height
                 }
-                val increments = heights.zipWithNext { a, b -> kotlin.math.abs(b - a) }
+                val increments = heights.zipWithNext { a, b -> abs(b - a) }
                 assertTrue("Both container directions become progressively harder to drag: $heights",
                     increments[0] > increments[1] && increments[1] > increments[2])
                 compose.runOnIdle { assertEquals(1f, handle!!.pictureScale, 0f); handle!!.end(false) }
@@ -306,7 +319,7 @@ class FullscreenMotionAndroidTest {
         var surface: SurfaceView? = null
         var creations = 0
         val commits = mutableListOf<String>()
-        val layouts = mutableListOf<androidx.compose.ui.unit.IntSize>()
+        val layouts = mutableListOf<IntSize>()
         val store = MiniPlayerStore(PreferenceStore.of(compose.activity, "fullscreen-release-layout").apply { clearAll() })
         compose.mainClock.autoAdvance = false
         try {
@@ -320,30 +333,29 @@ class FullscreenMotionAndroidTest {
                     modifier = Modifier.size(320.dp, 600.dp)) {
                     handle = LocalFullscreenSwipeHandle.current
                     AndroidView(factory = { context ->
-                        androidx.media3.ui.AspectRatioFrameLayout(context).apply {
+                        AspectRatioFrameLayout(context).apply {
                             setAspectRatio(16f / 9f)
                             addView(SurfaceView(context).also { video ->
                                 creations++
                                 surface = video
                                 video.holder.setFixedSize(640, 360)
                                 video.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-                                    layouts += androidx.compose.ui.unit.IntSize(right - left, bottom - top)
+                                    layouts += IntSize(right - left, bottom - top)
                                 }
-                            }, android.widget.FrameLayout.LayoutParams(
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.view.Gravity.CENTER))
+                            }, FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
                         }
                     }, modifier = Modifier.fillMaxSize())
                 }
             } } }
             compose.mainClock.advanceTimeBy(64)
-            var minimum = androidx.compose.ui.unit.IntSize.Zero
+            var minimum = IntSize.Zero
             compose.runOnIdle {
-                minimum = androidx.compose.ui.unit.IntSize(surface!!.width, surface!!.height)
+                minimum = IntSize(surface!!.width, surface!!.height)
                 assertTrue("The embedded native surface must be laid out", minimum.width > 1 && minimum.height > 1)
             }
-            // Player, content pull and fallback releases in both directions; the listener retains
-            // transient native layouts even if the next frame repairs them.
+            // Player, content pull and fallback releases in both directions; the listener retains transient native layouts even if the next frame repairs them.
             for (route in listOf("player", "content", "fallback")) for (enter in listOf(true, false)) {
                 val distance = -120f * density
                 val contentPull = route == "content" && enter
@@ -372,7 +384,7 @@ class FullscreenMotionAndroidTest {
                         if (contentPull) "content" else "player", commits.last())
                     assertEquals("Each release commits once", 1, commits.size)
                     commits.clear()
-                    val observed = layouts + androidx.compose.ui.unit.IntSize(surface!!.width, surface!!.height)
+                    val observed = layouts + IntSize(surface!!.width, surface!!.height)
                     assertTrue("Fullscreen release must never measure a tiny native output: route=$route enter=$enter layouts=$observed",
                         observed.all { it.width >= minimum.width - 1 && it.height >= minimum.height - 1 })
                     assertEquals("Swipes must retain the SurfaceView", 1, creations)

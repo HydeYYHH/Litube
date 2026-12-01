@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.playlist
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Activity
 import android.content.Intent
 import android.view.View
@@ -12,6 +13,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.channel.ChannelActivity
 import com.hhst.youtubelite.channel.domain.*
+import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.playlist.data.*
 import com.hhst.youtubelite.playlist.domain.*
 import com.hhst.youtubelite.search.SearchResultsActivity
@@ -30,7 +32,7 @@ class PlaylistHostAndroidTest {
     private fun await(tag: String) = compose.waitUntil(15_000) {
         runCatching { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
     }
-    private fun back() { instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); compose.waitForIdle() }
+    private fun back() { instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); compose.waitForIdle() }
     @After fun close() { host?.close(); instrumentation.waitForIdleSync() }
 
     @Test fun searchFilterOpensPlaylistAndReturnsToItsQueryAndCards() {
@@ -77,7 +79,7 @@ class PlaylistHostAndroidTest {
         val playlist = ActivityScenario.launch<PlaylistActivity>(PlaylistActivity.intent(ApplicationProvider.getApplicationContext(), id))
         host = playlist
         await("playlist-heading")
-        com.hhst.youtubelite.core.DeviceEvidence.captureScene("playlist-host-detail")
+        DeviceEvidence.captureScene("playlist-host-detail")
         compose.onNodeWithContentDescription("More playlist actions").performClick()
         await("playlist-menu")
         back()
@@ -97,6 +99,23 @@ class PlaylistHostAndroidTest {
         }
     }
 
+    @Test fun downloadIntentWaitsForPlaylistContinuation() {
+        val intent = PlaylistActivity.intent(ApplicationProvider.getApplicationContext(), id, PlaylistScenario.Paged)
+            .putExtra(PlaylistActivity.EXTRA_DOWNLOAD, true)
+        val playlist = ActivityScenario.launch<PlaylistActivity>(intent)
+        host = playlist
+        compose.waitUntil(8_000) {
+            var handled = false
+            playlist.onActivity { handled = it.lastNavigationRequest == PlaylistNavigationRequest.Download(id) }
+            handled
+        }
+        playlist.onActivity {
+            val page = (it.playlistViewModel.uiState.value.content as PlaylistContent.Ready).page
+            assertEquals(6, page.entries.size)
+            assertNull(page.nextKey)
+        }
+    }
+
     @Test fun entriesOpenTheExistingPlayerHostAndReturnWithoutLosingPlaylist() {
         val playlist = ActivityScenario.launch<PlaylistActivity>(PlaylistActivity.intent(ApplicationProvider.getApplicationContext(), id))
         host = playlist
@@ -107,7 +126,7 @@ class PlaylistHostAndroidTest {
         compose.onNodeWithTag("watch-metadata").assertIsDisplayed()
         back()
         await("playlist-list")
-        playlist.onActivity { assertEquals(PlaylistNavigationRequest.Watch("dream"), it.lastNavigationRequest) }
+        playlist.onActivity { assertEquals(PlaylistNavigationRequest.Watch("dream", "dream-1"), it.lastNavigationRequest) }
         compose.onNodeWithTag("playlist-entry-cover-dream-1").assertIsDisplayed()
     }
 }

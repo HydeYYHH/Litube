@@ -1,0 +1,35 @@
+{
+  "rows": [
+    {
+      "fixture": "bootstrap",
+      "decodedSha256": "a859110efbd272c7b1370778e516012c177c340b2f790db5c4ad2e7727639451",
+      "bytes": {
+        "identity": 1412358,
+        "gzip": 345466,
+        "br": 133526
+      }
+    },
+    {
+      "fixture": "browse",
+      "decodedSha256": "2d7e2c8ad09a1ed534f04a58684cbfe62efafddfada7a684aa34734307c46bf4",
+      "bytes": {
+        "identity": 15748,
+        "gzip": 4369,
+        "br": 4216
+      }
+    },
+    {
+      "fixture": "script",
+      "decodedSha256": "fe26c065ddda2a478ad2c3cb5369987d8809d47fc97292020363e3b84a3dc756",
+      "bytes": {
+        "identity": 78940,
+        "gzip": 23823,
+        "br": 23338
+      }
+    }
+  ],
+  "gzipLevel": 6,
+  "brotliQuality": 5,
+  "sameDecodedPayload": true,
+  "scope": "Public response fixtures with identical decoded payloads. Codec settings are controlled test inputs, not YouTube server settings."
+}

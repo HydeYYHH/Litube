@@ -4,4 +4,12 @@
         <item quantity="one">og %1$d link mere</item>
         <item quantity="other">og %1$d links mere</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s visning</item>
+        <item quantity="other">%1$s visninger</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s video</item>
+        <item quantity="other">%1$s videoer</item>
+    </plurals>
 </resources>

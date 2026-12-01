@@ -1,10 +1,11 @@
 package com.hhst.youtubelite.core
 
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 
 class StorageMinifiedAndroidTest {
     @Test fun cacheRecordsSurviveOptimization() {
-        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         StorageVerification.verify(context)
     }
 }

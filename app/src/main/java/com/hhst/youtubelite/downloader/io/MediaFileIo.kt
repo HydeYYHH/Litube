@@ -1,13 +1,14 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.io
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
-import java.io.EOFException
 import androidx.media3.common.DataReader
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.ParsableByteArray
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
@@ -19,8 +20,10 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.text.SubtitleParser
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.RandomAccessFile
+import kotlin.math.abs
 
 /** File-backed MP4/fMP4 reads; scanning retains metadata, muxing retains only the current sample. */
 object MediaFileIo {
@@ -95,7 +98,7 @@ object MediaFileIo {
         if (audio.isEmpty()) return "no-audio"
         if (!audioOnly) {
             if (video.isEmpty()) return "no-video"
-            if (kotlin.math.abs(video.maxOf { it.durationUs } - audio.maxOf { it.durationUs }) > 2_000_000L) {
+            if (abs(video.maxOf { it.durationUs } - audio.maxOf { it.durationUs }) > 2_000_000L) {
                 return "av-desync"
             }
         }
@@ -150,7 +153,8 @@ object MediaFileIo {
             check()
             count++
             durationUs = maxOf(durationUs, timeUs)
-            if (timeUs < 0) error = error ?: "negative-timestamp"
+            // MP4 edit lists can expose negative decoder preroll. Preserve those timestamps so the muxer can retain the edit and inter-track timing.
+            if (timeUs == C.TIME_UNSET || timeUs == Long.MIN_VALUE) error = error ?: "invalid-timestamp"
             if (MimeTypes.isAudio(format?.sampleMimeType.orEmpty())) {
                 if (timeUs + 50_000L < previousAudioTimeUs) error = error ?: "timestamp-regression"
                 previousAudioTimeUs = maxOf(previousAudioTimeUs, timeUs)

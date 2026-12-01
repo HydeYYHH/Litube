@@ -1,22 +1,28 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.shorts
 
 import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.serialization.json.JsonObject
 import com.hhst.youtubelite.extractor.*
-import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.datasource.PlaybackClaim
+import com.hhst.youtubelite.player.datasource.MediaSourceResolver
+import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.datasource.YoutubeHttpDataSource
 import com.hhst.youtubelite.player.engine.streamCache
 import com.hhst.youtubelite.shorts.data.ShortsMediaPreloader
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -25,10 +31,84 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.TimeUnit
 
 class ShortsPreloadAndroidTest {
+    @Test fun selectedAudioTrackWarmsTheSameBytesThatPlaybackReads() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val bytes = ByteArray(1024) { (it % 251).toByte() }
+        val paths = ConcurrentLinkedQueue<String>()
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    paths.add(request.requestUrl!!.encodedPath)
+                    return MockResponse().setHeader("Content-Type", "audio/mp4")
+                        .setBody(Buffer().write(bytes))
+                }
+            }
+            start()
+        }
+        val session = YoutubeWebSession("audio-prefetch", WebAccount.ANONYMOUS, 0, null, null, null,
+            "visitor", "fixture-UA", 0, null, "fixture", JsonObject(emptyMap())) { "" }
+        val plan = MediaRequestPlan(session, StreamClient.VISIONOS, MediaProtocol.DASH,
+            MediaRange.QUERY, resourceLength = bytes.size.toLong())
+        fun audio(track: String, original: Boolean) = Format(
+            url = server.url("/$track.mp4").toString(),
+            audioOnly = true, mimeType = "audio/mp4", codec = "mp4a.40.2",
+            bitrate = if (original) 192_000 else 128_000,
+            initStart = 0, initEnd = 15, indexStart = 16, indexEnd = 31,
+            audioTrackId = track, audioTrackType = if (original) "original" else "dubbed",
+            audioTrackOriginal = original, audioLocale = if (original) "en" else "es",
+            resourceIdentity = "audio-prefetch-${server.port}-$track", requestPlan = plan,
+        )
+        val original = audio("original", true)
+        val dubbed = audio("dubbed", false)
+        val stream = Stream(formats = listOf(original, dubbed))
+        val demand = PlaybackDemand(0, "id:dubbed", true, emptySet())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val http = OkHttpClient()
+        val sources = PlayerDataSource.create(app, http, YoutubeMediaRequests({ true }, ExtractionDiagnostics()))
+        val preloader = ShortsMediaPreloader(app, Extractor(streamCache(stream), scope), sources,
+            demandFor = { demand })
+        try {
+            PlaybackClaim.videoId = null
+            val metadata = Metadata(id = "audioWarm01", duration = 20)
+            val resolver = MediaSourceResolver(sources)
+            assertEquals(original, resolver.resolve(stream, metadata).audioFormat)
+            val playbackAudio = requireNotNull(resolver.resolve(stream, metadata,
+                audioTrackKey = demand.audioTrack).audioFormat)
+            assertEquals(dubbed, playbackAudio)
+
+            preloader.preload("audioWarm01")
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (preloader.prefetchedBytes("audioWarm01") == 0L && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10)
+            assertEquals("Warming must follow the selected track", listOf("/dubbed.mp4"), paths.toList())
+            assertEquals(bytes.size.toLong(), preloader.prefetchedBytes("audioWarm01"))
+            val requestCount = server.requestCount
+
+            val source = sources.formats(listOf(playbackAudio)).createDataSource()
+            try {
+                source.open(DataSpec.Builder().setUri(playbackAudio.url).setLength(bytes.size.toLong()).build())
+                val actual = ByteArrayOutputStream()
+                val buffer = ByteArray(128)
+                while (true) {
+                    val count = source.read(buffer, 0, buffer.size)
+                    if (count == C.RESULT_END_OF_INPUT) break
+                    actual.write(buffer, 0, count)
+                }
+                assertArrayEquals(bytes, actual.toByteArray())
+            } finally { source.close() }
+            assertEquals("Playback must reuse the selected track's cached bytes", requestCount, server.requestCount)
+        } finally {
+            preloader.cancel()
+            PlaybackClaim.videoId = null
+            scope.cancel()
+            http.connectionPool.evictAll()
+            http.dispatcher.executorService.shutdown()
+            server.shutdown()
+        }
+    }
+
     @Test fun relativeHlsSegmentsAreAvailableToPlaybackWithoutAnotherRequest() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val bytes = instrumentation.context.assets.open("player/audio-original/audio.ts").use { it.readBytes() }
@@ -72,7 +152,7 @@ class ShortsPreloadAndroidTest {
             assertEquals("200 Content-Length must bound the requested budget", available.toLong(),
                 source.open(DataSpec.Builder().setUri(server.url("/segment.ts").toString())
                     .setPosition(position.toLong()).setLength(1024 * 1024L).build()))
-            val actual = java.io.ByteArrayOutputStream()
+            val actual = ByteArrayOutputStream()
             val buffer = ByteArray(32 * 1024)
             while (true) {
                 val count = source.read(buffer, 0, buffer.size)

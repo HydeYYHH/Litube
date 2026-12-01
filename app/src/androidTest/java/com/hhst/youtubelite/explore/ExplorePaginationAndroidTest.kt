@@ -5,6 +5,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.explore.data.ExploreScenario
 import org.junit.After
 import org.junit.Rule
@@ -24,7 +25,7 @@ class ExplorePaginationAndroidTest {
 
     @After fun close() {
         scenario?.close()
-        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
     @Test fun pageTailAppendsTheSecondPageOnceAndEnds() {
@@ -47,8 +48,7 @@ class ExplorePaginationAndroidTest {
         launch(ExploreScenario.Sections)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("explore-sections").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("explore-section-0-title").assertIsDisplayed()
-        // Shelf tail fires once visible: on wide windows it is already on screen and
-        // the append may finish before a scroll finds the tile, so scroll is best-effort.
+        // Shelf tail fires once visible: on wide windows it is already on screen and the append may finish before a scroll finds the tile, so scroll is best-effort.
         runCatching { compose.onNodeWithTag("explore-carousel-0").performScrollToNode(hasTestTag("explore-shelf-0-tail")) }
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("explore-item-music-bunny-s0-1").fetchSemanticsNodes().isNotEmpty() }
         listOf("music-bunny-s0-1", "music-dream-s0-1").forEach { id ->

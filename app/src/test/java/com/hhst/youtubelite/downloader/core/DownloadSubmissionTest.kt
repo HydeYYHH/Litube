@@ -11,58 +11,58 @@ class DownloadSubmissionTest {
 
     @Test
     fun submissionId_replaysOriginalResult() = runTest {
-        val h = DownloadHarness()
-        val first = h.coordinator.enqueue(request("a"), "sub-1")
-        val second = h.coordinator.enqueue(request("a"), "sub-1")
+        val harness = DownloadHarness()
+        val first = harness.coordinator.enqueue(request("a"), "sub-1")
+        val second = harness.coordinator.enqueue(request("a"), "sub-1")
         assertEquals(1, first.newCount)
         assertEquals(0, first.skippedCount)
         assertEquals(first, second)
-        val tasks = h.coordinator.observeDownloads().first()
+        val tasks = harness.coordinator.observeDownloads().first()
         assertEquals(1, tasks.size)
     }
 
     @Test
     fun fingerprint_skipsIdenticalRequest() = runTest {
-        val h = DownloadHarness()
-        val first = h.coordinator.enqueue(request("a"), "sub-1")
-        val second = h.coordinator.enqueue(request("a"), "sub-2")
+        val harness = DownloadHarness()
+        val first = harness.coordinator.enqueue(request("a"), "sub-1")
+        val second = harness.coordinator.enqueue(request("a"), "sub-2")
         assertEquals(1, first.newCount)
         assertEquals(0, second.newCount)
         assertEquals(1, second.skippedCount)
         assertEquals(first.created.single().taskId, second.existing.single().taskId)
         assertEquals(false, second.existing.single().owned)
-        assertEquals(1, h.coordinator.observeDownloads().first().size)
+        assertEquals(1, harness.coordinator.observeDownloads().first().size)
     }
 
     @Test
     fun fingerprint_doesNotSkipDifferentQuality() = runTest {
-        val h = DownloadHarness()
-        h.coordinator.enqueue(request("a", config = DownloadConfig(videoQuality = "720p")), "s1")
-        val second = h.coordinator.enqueue(
+        val harness = DownloadHarness()
+        harness.coordinator.enqueue(request("a", config = DownloadConfig(videoQuality = "720p")), "s1")
+        val second = harness.coordinator.enqueue(
             request("a", config = DownloadConfig(videoQuality = "1080p")),
             "s2",
         )
         assertEquals(1, second.newCount)
         assertEquals(0, second.skippedCount)
-        assertEquals(2, h.coordinator.observeDownloads().first().size)
+        assertEquals(2, harness.coordinator.observeDownloads().first().size)
     }
 
     @Test
     fun cancelledTask_isNotReusedByFingerprint() = runTest {
-        val h = DownloadHarness()
-        val first = h.coordinator.enqueue(request("a"), "s1")
-        h.coordinator.cancel(DownloadTarget.Task(first.created.single().taskId))
-        val second = h.coordinator.enqueue(request("a"), "s2")
+        val harness = DownloadHarness()
+        val first = harness.coordinator.enqueue(request("a"), "s1")
+        harness.coordinator.cancel(DownloadTarget.Task(first.created.single().taskId))
+        val second = harness.coordinator.enqueue(request("a"), "s2")
         assertEquals(1, second.newCount)
         assertNotEquals(first.created.single().taskId, second.created.single().taskId)
     }
 
     @Test
     fun allSkipped_isNoNewTasks() = runTest {
-        val h = DownloadHarness()
-        h.coordinator.enqueue(request("a"), "s1")
-        h.coordinator.enqueue(request("b"), "s2")
-        val batch = h.coordinator.enqueueBatch(
+        val harness = DownloadHarness()
+        harness.coordinator.enqueue(request("a"), "s1")
+        harness.coordinator.enqueue(request("b"), "s2")
+        val batch = harness.coordinator.enqueueBatch(
             snapshot = BatchSnapshot(
                 source = BatchSource.PLAYLIST,
                 name = "P",

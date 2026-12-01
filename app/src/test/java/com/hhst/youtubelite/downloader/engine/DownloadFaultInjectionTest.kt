@@ -29,7 +29,7 @@ import com.hhst.youtubelite.downloader.core.BatchSource
 import com.hhst.youtubelite.downloader.core.DownloadFinalizer
 import com.hhst.youtubelite.downloader.core.DownloadStatus
 import com.hhst.youtubelite.downloader.core.request
-import com.hhst.youtubelite.downloader.core.vid
+import com.hhst.youtubelite.downloader.core.fixtureVideoId
 import com.hhst.youtubelite.downloader.data.InMemoryDownloadRepository
 import com.hhst.youtubelite.downloader.io.DownloadDirectories
 import com.hhst.youtubelite.downloader.io.DownloadPublishedUris
@@ -109,28 +109,28 @@ class DownloadFaultInjectionTest {
 
     @Test
     fun externallyDeletedFile_isMissingAndOffersRedownload() = runTest {
-        val h = SchedulerHarness(33)
+        val harness = SchedulerHarness(33)
         val dir = File(System.getProperty("java.io.tmpdir"), "dl-ext-${System.nanoTime()}").also { it.mkdirs() }
         val backend = LocalPublishBackend(dir)
         val publisher = DownloadPublisherImpl(backend)
         val rec = DownloadStartupReconciler(
-            repository = h.repo,
-            coordinator = h.wired,
-            scheduler = h.scheduler,
+            repository = harness.repo,
+            coordinator = harness.wired,
+            scheduler = harness.scheduler,
             publisher = publisher,
             directories = DownloadDirectories(File(dir, "work")),
         )
-        val id = h.wired.enqueue(request("a"), "s1").created.single().taskId
+        val id = harness.wired.enqueue(request("a"), "s1").created.single().taskId
         val source = File(dir, "src.bin").also { it.writeBytes(ByteArray(8) { 2 }) }
         val published = publisher.publish(
             PublishRequest("p1", "a1", "clip.mp4", "video/mp4", source),
         ) as PublishResult.Published
-        h.wired.reportAssetPublished(id, 0, AssetKind.VIDEO, published.uri)
+        harness.wired.reportAssetPublished(id, 0, AssetKind.VIDEO, published.uri)
         val file = backend.fileFor(published.uri)!!
         assertTrue(file.isFile)
         assertTrue(file.delete())
         rec.reconcile()
-        val snap = h.repo.transact { snapshot(id) }!!
+        val snap = harness.repo.transact { snapshot(id) }!!
         assertEquals(DownloadPhase.COMPLETE, snap.task.phase)
         assertEquals(CompletionKind.FULL, snap.task.completion)
         assertEquals(FileAvailability.MISSING, snap.task.fileAvailability)
@@ -139,27 +139,27 @@ class DownloadFaultInjectionTest {
         assertFalse(ui.watchPageDownloaded)
         assertTrue(DownloadPresentation.actionsFor(ui).contains(DownloadRowAction.REDOWNLOAD))
         assertFalse(DownloadPresentation.actionsFor(ui).contains(DownloadRowAction.OPEN))
-        val redo = h.wired.redownload(DownloadTarget.Task(id))
+        val redo = harness.wired.redownload(DownloadTarget.Task(id))
         assertEquals(1, redo.newCount)
         dir.deleteRecursively()
     }
 
     @Test
     fun invalidPublishedUri_isInaccessibleNotOpenable() = runTest {
-        val h = SchedulerHarness(33)
+        val harness = SchedulerHarness(33)
         val rec = DownloadStartupReconciler(
-            repository = h.repo,
-            coordinator = h.wired,
-            scheduler = h.scheduler,
+            repository = harness.repo,
+            coordinator = harness.wired,
+            scheduler = harness.scheduler,
             publisher = NoOpPublisher,
             directories = DownloadDirectories(
                 File(System.getProperty("java.io.tmpdir"), "dl-inv-${System.nanoTime()}"),
             ),
         )
-        val id = h.wired.enqueue(request("a"), "s1").created.single().taskId
-        h.wired.reportAssetPublished(id, 0, AssetKind.VIDEO, "not-a-uri")
+        val id = harness.wired.enqueue(request("a"), "s1").created.single().taskId
+        harness.wired.reportAssetPublished(id, 0, AssetKind.VIDEO, "not-a-uri")
         rec.reconcile()
-        val snap = h.repo.transact { snapshot(id) }!!
+        val snap = harness.repo.transact { snapshot(id) }!!
         assertEquals(FileAvailability.INACCESSIBLE, snap.task.fileAvailability)
         assertFalse(DownloadPublishedUris.isOpenable("not-a-uri"))
         assertFalse(DownloadPublishedUris.isOpenable("http://example.com/clip.mp4"))
@@ -171,24 +171,24 @@ class DownloadFaultInjectionTest {
 
     @Test
     fun listAndNotificationShareTheSameRoomState() = runTest {
-        val h = SchedulerHarness(33)
-        val vm = DownloadViewModel(h.wired)
+        val harness = SchedulerHarness(33)
+        val vm = DownloadViewModel(harness.wired)
         val result = vm.enqueue(request("a"), "s1")
         val id = result.created.single().taskId
         val uri = "content://com.hhst.youtubelite.download.fileprovider/downloads/a.mp4"
-        h.wired.reportAssetPublished(id, 0, AssetKind.VIDEO, uri)
+        harness.wired.reportAssetPublished(id, 0, AssetKind.VIDEO, uri)
         val listed = vm.observeDownloads().first().single()
-        val video = vm.observeVideo(vid("a")).first()
-        val batch = h.wired.observeBatch(result.batchId).first()!!
+        val video = vm.observeVideo(fixtureVideoId("a")).first()
+        val batch = harness.wired.observeBatch(result.batchId).first()!!
         val notif = DownloadNotificationController(RecordingNotificationPort()).payload(batch)
         assertTrue(listed.watchPageDownloaded)
         assertEquals(listed.watchPageDownloaded, video.watchPageDownloaded)
         assertTrue(notif.complete)
 
-        h.wired.reportFileAvailability(id, 0, AssetKind.VIDEO, FileAvailability.MISSING)
+        harness.wired.reportFileAvailability(id, 0, AssetKind.VIDEO, FileAvailability.MISSING)
         val listedMissing = vm.observeDownloads().first().single()
-        val videoMissing = vm.observeVideo(vid("a")).first()
-        val batchMissing = h.wired.observeBatch(result.batchId).first()!!
+        val videoMissing = vm.observeVideo(fixtureVideoId("a")).first()
+        val batchMissing = harness.wired.observeBatch(result.batchId).first()!!
         val notifMissing = DownloadNotificationController(RecordingNotificationPort()).payload(batchMissing)
         assertTrue(listedMissing.fileMissing)
         assertFalse(listedMissing.watchPageDownloaded)
@@ -198,14 +198,14 @@ class DownloadFaultInjectionTest {
 
     @Test
     fun shareQueueAndPlaylistUseTheSameCoordinatorFingerprint() = runTest {
-        val h = DownloadHarness()
+        val harness = DownloadHarness()
         val parsed = DownloadShareParser.parse(
             Intent.ACTION_SEND,
             "Watch https://youtu.be/dQw4w9wgGcQ",
             null,
         )
         val videoId = (parsed as DownloadShareTarget.Video).videoId
-        val fromShare = h.coordinator.enqueue(
+        val fromShare = harness.coordinator.enqueue(
             DownloadRequest(videoId = videoId, title = "Share"),
             "share-1",
         )
@@ -220,8 +220,8 @@ class DownloadFaultInjectionTest {
                 ),
             ),
         )
-        val fromQueue = h.coordinator.enqueueBatch(queue, BatchSelection(setOf(0)), "queue-1")
-        val fromPlaylist = h.coordinator.enqueueBatch(
+        val fromQueue = harness.coordinator.enqueueBatch(queue, BatchSelection(setOf(0)), "queue-1")
+        val fromPlaylist = harness.coordinator.enqueueBatch(
             BatchSnapshot(BatchSource.PLAYLIST, "playlist", listOf(DownloadRequest(videoId = videoId, title = "Playlist"))),
             BatchSelection(setOf(0)),
             "playlist-1",

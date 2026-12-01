@@ -11,12 +11,7 @@ import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.player.engine.PlaybackNotificationController
 
-/**
- * Forwards playback state to [PlaybackService]; the connection stays for the
- * app lifetime (the service stops itself on hide). When background-play is
- * disabled no notification is shown — the activity already pauses playback,
- * so a leftover paused notification would be misleading.
- */
+/** Forwards playback state to [PlaybackService]; the connection stays for the app lifetime (the service stops itself on hide). When background-play is disabled no notification is shown — the activity already pauses playback, so a leftover paused notification would be misleading. */
 @UnstableApi
 class ServiceNotificationController(
     private val context: Context,
@@ -45,12 +40,20 @@ class ServiceNotificationController(
         }
     }
 
-    // Explicit type: the callbacks reference [connection] itself, and an
-    // inferred type would make that a cyclic declaration.
+    // Explicit type: the callbacks reference [connection] itself, and an inferred type would make that a cyclic declaration.
     private val connection: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val svc = (binder as? PlaybackService.LocalBinder)?.getService() ?: return
             service = svc
+            svc.onHidden = {
+                service = null
+                pendingLoad = null
+                pendingNav = null
+                if (bound) {
+                    runCatching { context.unbindService(this) }
+                    bound = false
+                }
+            }
             pendingNav?.let { (next, prev) -> svc.updateQueueNavigation(next, prev) }
             pendingNav = null
             pendingLoad?.invoke()
@@ -62,9 +65,7 @@ class ServiceNotificationController(
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            // The service process died: the binding is dead but still counted,
-            // so bound must be cleared or later onLoaded calls queue in
-            // pendingLoad forever with no notification or MediaSession.
+            // The service process died: the binding is dead but still counted, so bound must be cleared or later onLoaded calls queue in pendingLoad forever with no notification or MediaSession.
             runCatching { context.unbindService(connection) }
             bound = false
             service = null
@@ -96,7 +97,12 @@ class ServiceNotificationController(
     }
 
     override fun onPlayingChanged(isPlaying: Boolean) {
-        service?.refresh(showAsPlaying = isPlaying)
+        val svc = service
+        if (svc != null) {
+            svc.refresh(showAsPlaying = isPlaying)
+        } else if (isPlaying) {
+            lastPlayer?.let { onLoaded(it, lastTitle, lastAuthor, lastThumbnailUrl) }
+        }
     }
 
     override fun onStopped() {
@@ -108,14 +114,13 @@ class ServiceNotificationController(
     }
 
     private fun hideService() {
+        service?.onHidden = null
         service?.hide()
         if (bound) {
             runCatching { context.unbindService(connection) }
             bound = false
         } else {
-            // startForegroundService may have succeeded while bindService
-            // failed: nothing holds the service reference, so stop the
-            // placeholder foreground service here or it outlives playback.
+            // startForegroundService may have succeeded while bindService failed: nothing holds the service reference, so stop the placeholder foreground service here or it outlives playback.
             runCatching { context.stopService(Intent(context, PlaybackService::class.java)) }
         }
         service = null
@@ -134,10 +139,9 @@ class ServiceNotificationController(
 
     private fun ensureStartedAndBound() {
         if (!bound) {
-            PlaybackService.start(context)
+            if (!PlaybackService.startSafely(context)) return
             val intent = Intent(context, PlaybackService::class.java)
-            // bindService can fail (e.g. backgrounded start on some OEMs); a
-            // stuck bound=true would never retry.
+            // bindService can fail (e.g. backgrounded start on some OEMs); a stuck bound=true would never retry.
             if (context.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
                 bound = true
             }

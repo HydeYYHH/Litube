@@ -5,10 +5,8 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * Byte-cache identity for googlevideo `/videoplayback` URLs. Two schemes coexist, prefixes never collide:
- * - [of] keys by the extractor's opaque resource identity ("yt:v4:…"); rotating
- *   `sig`/`expire`/`pot`/`rn` are omitted so a 403 refresh still hits cached bytes.
- * - [ofQuery] keys by raw query parameters ("yt:v2:…"); [VERSION] isolates pre-v2 entries.
+ * Byte-cache identity for googlevideo `/videoplayback`: [of] omits rotating sig/expire so 403
+ * refreshes still hit cache ("yt:v4:"); [ofQuery] keys raw query ("yt:v2:"); prefixes never collide.
  */
 object YoutubePlaybackCacheKey {
     fun of(format: Format): String {

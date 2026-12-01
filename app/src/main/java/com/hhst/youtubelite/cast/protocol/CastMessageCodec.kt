@@ -10,16 +10,12 @@ import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 
 /**
- * Wire codec for the one protobuf message CASTV2 uses ([CastMessage]) plus stream framing
- * (4-byte big-endian length prefix per message). Implemented directly: a protobuf runtime
- * is unnecessary for a single seven-field message. Unknown fields are skipped so
- * receiver-side additions cannot break parsing; malformed/truncated input throws
- * [IOException].
+ * CASTV2 wire codec: one protobuf message plus a 4-byte big-endian length prefix.
+ * Unknown fields are skipped so receiver additions can't break parsing; malformed input throws [IOException].
  */
 object CastMessageCodec {
 
-    /** Frame size sanity cap: the Cast spec caps messages at 64 KB; anything larger means
-     *  garbage/desync, and rejecting early avoids allocating a corruption-sized buffer. */
+    /** Cast spec caps messages at 64 KB; larger means garbage/desync, so reject before allocating. */
     private const val MAX_MESSAGE_BYTES = 64 * 1024
 
     private const val WIRE_VARINT = 0
@@ -64,7 +60,6 @@ object CastMessageCodec {
         out.write(bytes, 0, bytes.size)
     }
 
-    /** Standard protobuf base-128 varint: 7 bits per byte, LSB group first, high bit = continue. */
     private fun writeVarint(out: ByteArrayOutputStream, value: Long) {
         var remaining = value
         while ((remaining and 0x7FL.inv()) != 0L) {

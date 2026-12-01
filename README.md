@@ -60,14 +60,14 @@ Get APKs and release notes from [GitHub Releases](https://github.com/HydeYYHH/Li
 
 Use **JDK 21**, **Android SDK Platform 36**, and **Build Tools 36.0.0** to match the CI environment. The repository includes a **Gradle 8.11.1** wrapper.
 
-Clone the repository:
+Clone the active development branch:
 
 ```sh
-git clone https://github.com/HydeYYHH/Litube.git
+git clone --branch ytm https://github.com/HydeYYHH/Litube.git
 cd Litube
 ```
 
-Gradle downloads MediaServiceCore v1.0.0 from JitPack using the version pinned in `gradle/libs.versions.toml`.
+Gradle downloads MediaServiceCore v1.0.1 from JitPack using the version pinned in `gradle/libs.versions.toml`.
 
 Set `ANDROID_HOME` to your Android SDK directory, or set `sdk.dir` in an untracked `local.properties` file. Then build the debug APK:
 

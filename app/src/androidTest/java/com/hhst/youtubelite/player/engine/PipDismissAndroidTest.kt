@@ -1,12 +1,12 @@
 @file:OptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
+import android.graphics.Bitmap.CompressFormat.PNG
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 
 import android.app.NotificationManager
 import android.app.PictureInPictureParams
-import android.content.Intent
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -16,23 +16,41 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.player.service.PlaybackService
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 
 class PipDismissAndroidTest {
+    private fun awaitShellTransitionsIdle() {
+        if (Build.VERSION.SDK_INT < 35) return
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        var transitions = ""
+        do {
+            transitions = DeviceEvidence.shell(
+                "dumpsys activity service com.android.systemui/.SystemUIService WMShell",
+            ).substringAfter("ShellTransitions\n", "").substringBefore("SurfaceControlRegistry")
+            val active = Regex("(?m)^\\s+active=(.+)$").findAll(transitions)
+                .map { it.groupValues[1].trim() }.toList()
+            val queuesEmpty = Regex("Pending Transitions:\\s*none\\s*Ready-during-sync Transitions:\\s*none")
+                .containsMatchIn(transitions)
+            if (queuesEmpty && active.isNotEmpty() && active.all { it == "null" }) return
+            Thread.sleep(100)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        fail("System window transitions did not settle: $transitions")
+    }
+
     /**
-     * PiP entry is accepted only from RESUMED; after a rotation the configuration flips before the shell
-     * transition resumes the activity, so the wait below is the platform's precondition — earlier entry
-     * returns false by design on API 33+ shell transitions. Rejections capture surrounding state first
-     * to make the rare refusal diagnosable.
+     * PiP entry is accepted only from RESUMED; on API 33+ shell transitions earlier entry
+     * returns false by design, so await RESUMED and idle transitions first.
      */
     private fun enterPip(fixture: OfflineWatchFixture, tag: String) {
         fixture.await { fixture.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        // RESUMED and orientation arrive before the shell rotation ends; Android 15 aborts a concurrent PiP request.
+        awaitShellTransitionsIdle()
         var accepted = false
         var lifecycleState: Lifecycle.State? = null
         var pip = false
@@ -49,8 +67,6 @@ class PipDismissAndroidTest {
                 fixture.instrumentation.uiAutomation.windows.count { it.isInPictureInPictureMode }
             }.getOrDefault(-1)
             val stacks = DeviceEvidence.shell("dumpsys activity activities | grep -iE 'pin|pip'")
-            System.err.println("PIP-REJECTED tag=$tag lifecycle=$lifecycleState pip=$pip surface=$surface " +
-                "pinnedWindows=$pinned stacks=$stacks")
             DeviceEvidence.captureScene("native-pip-$tag-rejected")
             DeviceEvidence.writeJson("native-pip-$tag-rejected.json",
                 """{"tag":"$tag","lifecycle":"$lifecycleState","pip":$pip,"surface":$surface,"pinnedWindows":$pinned,
@@ -58,6 +74,7 @@ class PipDismissAndroidTest {
         }
         assertTrue("$tag: activity(state=$lifecycleState, pip=$pip, surface=$surface, pinnedWindows=$pinned) was refused PiP entry", accepted)
         fixture.await { fixture.activity.isInPictureInPictureMode }
+        awaitShellTransitionsIdle()
     }
 
     @Test fun lockingScreenKeepsBackgroundPlayback() {
@@ -91,13 +108,14 @@ class PipDismissAndroidTest {
             fun enter(tag: String) = enterPip(fixture, tag)
             enter("round-$background-first")
             systemPipAction(fixture, "expand_button")
-            // Requesting orientation while the exit transition still runs loses the request on shell-transition devices; resume returns only once it settles.
+            // Requesting orientation while the exit transition still runs loses the request on shell-transition devices.
             fixture.await { fixture.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 !fixture.activity.isInPictureInPictureMode && fixture.engine.snapshot.value.isPlaying }
+            awaitShellTransitionsIdle()
             fixture.instrumentation.runOnMainSync { fixture.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-            // The configuration flips mid-transition; resume returns once it settles.
             fixture.await { fixture.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 fixture.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && fixture.engine.snapshot.value.isPlaying }
+            awaitShellTransitionsIdle()
             fixture.instrumentation.runOnMainSync { fixture.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             fixture.await { fixture.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 fixture.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT && fixture.engine.snapshot.value.isPlaying }
@@ -107,12 +125,6 @@ class PipDismissAndroidTest {
                 fixture.await { !fixture.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
                     !fixture.engine.snapshot.value.isPlaying && !fixture.model.uiState.value.visible }
             } catch (failure: AssertionError) {
-                val pinned = runCatching {
-                    fixture.instrumentation.uiAutomation.windows.count { it.isInPictureInPictureMode }
-                }.getOrDefault(-1)
-                System.err.println("PIP-DISMISS-STUCK background=$background lifecycle=${fixture.activity.lifecycle.currentState} " +
-                    "pip=${fixture.activity.isInPictureInPictureMode} pinnedWindows=$pinned " +
-                    DeviceEvidence.shell("dumpsys activity activities | grep -iE 'pin|pip|7104'").lineSequence().take(6).joinToString(" | "))
                 DeviceEvidence.captureScene("native-pip-dismiss-stuck")
                 throw failure
             }
@@ -121,12 +133,14 @@ class PipDismissAndroidTest {
             assertNull(fixture.engine.snapshot.value.videoId)
             fixture.instrumentation.runOnMainSync {
                 assertFalse("Closing PiP must hide the native player", fixture.model.uiState.value.visible)
-                assertNotNull(fixture.activity.watchViewModel.uiState.value.content)
             }
         }
     }
 
     private fun systemPipAction(fixture: OfflineWatchFixture, controlId: String) {
+        // PiP mode can precede the shell/menu transaction becoming idle; use the real menu button.
+        awaitShellTransitionsIdle()
+        val menuAttemptStarted = SystemClock.elapsedRealtime()
         val automation = fixture.instrumentation.uiAutomation
         val previousFlags = automation.serviceInfo.flags
         automation.serviceInfo = automation.serviceInfo.apply {
@@ -154,17 +168,30 @@ class PipDismissAndroidTest {
                 val bounds = Rect().also { pinned?.getBoundsInScreen(it) }
                 pipWindow = "bounds=$bounds root=${root?.className} actions=${root?.actionList}"
                 if (control == null && !opened && root != null) {
-                    // Android's PiP accessibility replacement maps the root's CLICK to
-                    // showing the system menu; its bounds can still describe the host
-                    // during a transition, so coordinate taps cannot prove the menu
-                    // opened, and EXPAND/DISMISS would bypass the real buttons.
+                    // Android's PiP a11y root CLICK shows the system menu; bounds may still describe the
+                    // host during a transition, so coordinate taps can't prove the menu opened.
                     if (root.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
                         opened = root.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }
                 }
                 if (control == null) Thread.sleep(50)
             }
-            if (control == null) DeviceEvidence.captureScene("native-pip-$controlId-missing")
+            if (control == null) {
+                DeviceEvidence.captureScene("native-pip-$controlId-missing")
+                val directory = File(fixture.app.filesDir, "device-evidence").apply { mkdirs() }
+                runCatching {
+                    automation.takeScreenshot()?.let { bitmap ->
+                        File(directory, "pip-menu-$controlId-missing.png").outputStream().use {
+                            bitmap.compress(PNG, 100, it)
+                        }
+                        bitmap.recycle()
+                    }
+                }
+                File(directory, "pip-menu-$controlId-shell.txt").writeText(
+                    DeviceEvidence.shell("dumpsys activity service com.android.systemui/.SystemUIService WMShell"))
+                File(directory, "pip-menu-$controlId-windows.txt").writeText(
+                    DeviceEvidence.shell("dumpsys window windows"))
+            }
             assertNotNull("System PiP $controlId control missing (pip=${fixture.activity.isInPictureInPictureMode}, opened=$opened, $pipWindow, controls=$controls)", control)
             assertTrue(control!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         } finally {

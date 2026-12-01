@@ -5,11 +5,16 @@ import androidx.media3.common.util.UnstableApi
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.cast.LocalStreamProxy
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.downloader.core.*
 import com.hhst.youtubelite.downloader.io.FileIntegrity
 import com.hhst.youtubelite.downloader.net.DownloadResourceIdentity
 import com.hhst.youtubelite.downloader.net.DownloadTransportImpl
+import java.io.DataInputStream
 import java.io.File
+import java.io.RandomAccessFile
+import java.net.Socket
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -79,16 +84,15 @@ class YoutubeTransferAndroidTest {
             proxy.configure(null, "Device acceptance", id, format.url, format.mimeType, null, null,
                 LocalStreamProxy.StreamRanges(-1, -1, length), null, videoItag = format.itag, videoRequestPlan = plan)
             proxy.start()
-            // A receiver uses plain HTTP. A raw loopback socket exercises that path without
-            // relaxing the application's HTTPS-only outbound networking policy.
-            val uri = java.net.URI(proxy.proxyUrl("stream/v?g=${proxy.currentConfigId()}"))
+            // A receiver uses plain HTTP; a raw loopback socket exercises that path without relaxing the app's HTTPS-only outbound policy.
+            val uri = URI(proxy.proxyUrl("stream/v?g=${proxy.currentConfigId()}"))
             val target = uri.rawPath + (uri.rawQuery?.let { "?$it" } ?: "")
-            java.net.Socket("127.0.0.1", uri.port).use { socket ->
+            Socket("127.0.0.1", uri.port).use { socket ->
                 socket.soTimeout = 30_000
                 socket.getOutputStream().write(("GET $target HTTP/1.1\r\n" +
                     "Host: 127.0.0.1:${uri.port}\r\nRange: bytes=65536-81919\r\nConnection: close\r\n\r\n")
                     .toByteArray(Charsets.US_ASCII))
-                val input = java.io.DataInputStream(socket.getInputStream().buffered())
+                val input = DataInputStream(socket.getInputStream().buffered())
                 fun line(): String {
                     val text = StringBuilder()
                     while (true) {
@@ -108,7 +112,7 @@ class YoutubeTransferAndroidTest {
                 assertEquals("16384", headers["content-length"])
                 val bytes = ByteArray(16 * 1024).also(input::readFully)
                 assertEquals(16 * 1024, bytes.size)
-                val expected = java.io.RandomAccessFile(dest, "r").use { file ->
+                val expected = RandomAccessFile(dest, "r").use { file ->
                     file.seek(65536)
                     ByteArray(bytes.size).also(file::readFully)
                 }
@@ -117,11 +121,11 @@ class YoutubeTransferAndroidTest {
                 record["proxyBytes"] = bytes.size
                 record["proxyMatchesDownload"] = true
             }
-            instrumentation.sendStatus(2, Bundle().apply { putString("youtubeTransfer", com.hhst.youtubelite.core.TestJson.any(record)) })
+            instrumentation.sendStatus(2, Bundle().apply { putString("youtubeTransfer", TestJson.any(record)) })
         } finally {
             proxy.stop()
             transport.cancelInFlight("device-transfer")
-            File(app.filesDir, "youtube-transfer.json").writeText(com.hhst.youtubelite.core.TestJson.any(record))
+            File(app.filesDir, "youtube-transfer.json").writeText(TestJson.any(record))
             File(app.filesDir, "youtube-transfer-diagnostics.txt").writeText(extractor.extractionDiagnostics())
             directory.listFiles()?.forEach { it.delete() }
             directory.delete()

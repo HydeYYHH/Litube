@@ -4,4 +4,12 @@
         <item quantity="one">ve %1$d bağlantı daha</item>
         <item quantity="other">ve %1$d bağlantı daha</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s görüntüleme</item>
+        <item quantity="other">%1$s görüntüleme</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s video</item>
+        <item quantity="other">%1$s video</item>
+    </plurals>
 </resources>

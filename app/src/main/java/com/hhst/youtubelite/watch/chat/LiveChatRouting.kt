@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.watch.chat
 
 import com.hhst.youtubelite.watch.domain.WatchVideo
+import com.liskovsoft.youtubeapi.videoinfo.V2.chatMessageParameters
 
 data class LiveChatTarget(val key: String, val replay: Boolean, val messageParams: String? = null)
 
@@ -17,5 +18,5 @@ fun liveChatTarget(
     if (!playerLive && video?.live != true) return null
     val key = video?.chatKey?.takeIf { it.isNotBlank() } ?: return null
     return LiveChatTarget(key, replay = false,
-        messageParams = com.liskovsoft.youtubeapi.videoinfo.V2.chatMessageParameters(video.id, video.channelId))
+        messageParams = chatMessageParameters(video.id, video.channelId))
 }

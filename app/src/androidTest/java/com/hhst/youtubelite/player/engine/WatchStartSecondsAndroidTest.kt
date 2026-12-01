@@ -6,7 +6,6 @@ import com.hhst.youtubelite.watch.WatchActivity.Companion.startSecondsExtra
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Launch-intent start contract: missing extra resumes progress, 0 is explicit, negatives are ignored. */
@@ -82,12 +81,10 @@ class WatchStartSecondsAndroidTest {
         OfflineWatchFixture("startsec005").use { fixture ->
             val calls = AtomicInteger()
             fixture.stubRemoteResume({ calls.incrementAndGet(); 30_000L })
-            val pending = fixture.engine.javaClass.getDeclaredField("pendingExplicitStartMs")
+            val pending = fixture.engine.javaClass.getDeclaredField("pendingStartPositionMs")
                 .apply { isAccessible = true }
             try {
-                // First load never reaches first frame: the explicit start must survive for the
-                // retry. A real network retry re-extracts, which an offline fixture cannot resolve,
-                // so the field contract is asserted directly and recovery runs via play().
+                // First load never reaches first frame: the explicit start must survive for the retry. A real network retry re-extracts, which an offline fixture cannot resolve, so the field contract is asserted directly and recovery runs via play().
                 fixture.mediaRefused = true
                 fixture.launch(expectFailure = true, startSeconds = 90L)
                 assertEquals(90_000L, pending.get(fixture.engine))

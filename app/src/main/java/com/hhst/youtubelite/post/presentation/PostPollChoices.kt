@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.post.domain.PostPollData
+import com.hhst.youtubelite.ui.design.ActionProgress
 import com.hhst.youtubelite.ui.design.AppText
 import com.hhst.youtubelite.ui.design.Artwork
 import com.hhst.youtubelite.ui.design.DesignTokens
@@ -35,7 +36,7 @@ fun PostPollChoices(poll: PostPollData, pending: Boolean, modifier: Modifier = M
                 AppText(option.text, Modifier.weight(1f), size = 15, line = 21)
                 // Keep the same trailing slot before, during and after the vote.
                 Box(Modifier.width(48.dp).height(24.dp), contentAlignment = Alignment.CenterEnd) {
-                    if (pendingOption == index) com.hhst.youtubelite.ui.design.ActionProgress()
+                    if (pendingOption == index) ActionProgress()
                     else if (poll.voted) option.percentage?.let { AppText(it, size = 14, line = 20) }
                 }
             }

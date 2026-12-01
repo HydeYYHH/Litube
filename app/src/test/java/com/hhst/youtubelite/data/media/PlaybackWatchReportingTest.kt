@@ -1,12 +1,9 @@
 package com.hhst.youtubelite.data.media
 
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
-import com.liskovsoft.youtubeapi.videoinfo.V2.Account
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
-import com.liskovsoft.youtubeapi.videoinfo.V2.SignInClient
 import com.liskovsoft.youtubeapi.videoinfo.V2.WatchHistory
 import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -22,8 +19,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import com.hhst.youtubelite.music.domain.MusicMetadata
 
 class PlaybackWatchReportingTest {
+    @Test fun refreshingWatchMetadataKeepsTheActiveSongsTypeInSharedHistory() {
+        anonymousVisitor()
+        val reporting = reporting()
+        val metadata = MusicMetadata()
+        reporting.publish(video("v1").copy(music = metadata))
+        reporting.publish(video("v1"))
+        reporting.tick(PlaybackSample("v1", 10_000, 100_000, true))
+        awaitHistory(1)
+        assertEquals(metadata, library.history().entries.single().music)
+        reporting.detach()
+    }
 
     private var activeReporter: WatchTimeReporter? = null
     private val requests = ConcurrentLinkedQueue<HttpRequest>()
@@ -129,7 +138,7 @@ class PlaybackWatchReportingTest {
         anonymousVisitor()
         var now = 0L
         var reads = 0
-        val successfulRefreshAllowed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val successfulRefreshAllowed = CompletableDeferred<Unit>()
         val reporting = reporting(clock = { now }) { id ->
             reads++
             if (reads == 1) throw IOException("offline")
@@ -222,10 +231,35 @@ class PlaybackWatchReportingTest {
         reporting.detach()
     }
 
+    @Test fun completionPersistsFullLocalProgressEvenInsideTheWriteInterval() {
+        anonymousVisitor()
+        val reporting = reporting()
+        reporting.publish(video("v1"))
+        reporting.tick(PlaybackSample("v1", 98_000, 100_000, playing = true))
+        reporting.finishPlayback(PlaybackSample("v1", 99_900, 100_000, playing = false, ended = true))
+        awaitLocalProgress(1f)
+        reporting.detach()
+    }
+
+    @Test fun closingPausedPlaybackPersistsTheLastPositionAlreadyWatched() {
+        anonymousVisitor()
+        val reporting = reporting()
+        reporting.publish(video("v1"))
+        reporting.tick(PlaybackSample("v1", 12_000, 100_000, playing = true))
+        reporting.finishPlayback(PlaybackSample("v1", 15_000, 100_000, playing = false))
+        awaitLocalProgress(0.15f)
+        reporting.detach()
+    }
+
+    private fun awaitLocalProgress(progress: Float) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (library.history().entries.singleOrNull()?.progress != progress &&
+            System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(progress, library.history().entries.single().progress!!, 0.001f)
+    }
+
     @Test fun signedInPlaybackReportsWatchTimeButLeavesLocalHistoryAlone() {
-        MediaSession.completeSignIn(SignInClient("id", "secret", "device"),
-            AccessToken("access", "refresh", 4_000_000_000_000),
-            listOf(Account("owner", "Owner", null, null, selected = true, disabled = false, pageId = null)))
+        signInTestAccount()
         val reporting = reporting()
         reporting.publish(video("v1"))
         reporting.tick(PlaybackSample("v1", 10_000, 100_000, playing = true))

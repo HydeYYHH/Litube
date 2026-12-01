@@ -2,19 +2,20 @@ package com.hhst.youtubelite.account
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.data.media.MediaClient
+import com.hhst.youtubelite.data.media.MediaException
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.requireValue
 import com.liskovsoft.youtubeapi.videoinfo.V2.*
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.junit.Assert.assertTrue
 import org.koin.core.context.GlobalContext
-import java.io.File
 
 class ContentCompatibilityAndroidTest {
     @Test fun inspectReadContracts() = runBlocking(Dispatchers.IO) {
@@ -63,7 +64,7 @@ class ContentCompatibilityAndroidTest {
                                 failures += "$operation:${session.signedIn}:${failure.javaClass.simpleName}"
                                 JSONObject().put("operation", operation).put("account", session.signedIn)
                                     .put("failure", failure.javaClass.simpleName).apply {
-                                        (failure as? com.hhst.youtubelite.data.media.MediaException)?.failure?.let { error ->
+                                        (failure as? MediaException)?.failure?.let { error ->
                                             put("kind", error.kind.name)
                                             put("code", error.code)
                                             put("status", error.status)

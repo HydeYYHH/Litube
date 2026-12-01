@@ -1,33 +1,38 @@
 package com.hhst.youtubelite.extractor
 
+import android.content.BroadcastReceiver
 import android.content.Context
-import java.util.concurrent.Semaphore
-import java.util.concurrent.Executors
-import java.net.URI
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.os.Build
-import android.net.LinkProperties
 import android.net.Proxy
-import android.content.BroadcastReceiver
-import android.content.Intent
-import android.content.IntentFilter
+import android.os.Build
 import androidx.core.content.ContextCompat
-import android.webkit.CookieManager
 import com.hhst.youtubelite.core.Constants
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.hhst.youtubelite.core.PreferenceStore
+import com.hhst.youtubelite.data.media.MediaSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import java.io.IOException
+import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 
 /** Captures credentials once; consumers never merge a newer Cookie into an older response. */
 class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
@@ -48,13 +53,11 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var route = ""
     private val routeLock = Any()
+    private val invalidationListeners = CopyOnWriteArrayList<() -> Unit>()
     private var configSource = "same-session-watch"
-    private var browserConfig: BrowserConfig? = null
     private data class IdentityHint(val cookies: String, val userAgent: String, val route: Long, val value: String)
     @Volatile private var identityHint: IdentityHint? = null
     private val mediaCookies = MediaCookieIdentity()
-    private data class BrowserConfig(val value: JsonObject, val scope: String, val generation: Long,
-                                     val document: () -> Long, val capturedAt: Long)
 
     init {
         routeChanged()
@@ -73,53 +76,60 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
         ContextCompat.registerReceiver(context.applicationContext, object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) { routeChanged() }
         }, IntentFilter(Proxy.PROXY_CHANGE_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
+        Promise.DEFAULT_SCOPE.launch {
+            MediaSession.changes.collect { notifyInvalidation() }
+        }
     }
 
-    private fun routeChanged() = synchronized(routeLock) {
-        val active = connectivity.activeNetwork
-        val caps = active?.let(connectivity::getNetworkCapabilities)
-        val next = "$active:${caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}:${connectivity.defaultProxy}"
-        if (route != next) {
-            route = next
-            networkGeneration.incrementAndGet()
+    /** Event-driven notification when network route, account session, or config generation changes. */
+    internal fun subscribeInvalidation(listener: () -> Unit): () -> Unit {        invalidationListeners.add(listener)
+        return { invalidationListeners.remove(listener) }
+    }
+
+    private fun notifyInvalidation() {
+        invalidationListeners.forEach { listener -> runCatching { listener() } }
+    }
+
+    private fun routeChanged() {
+        var changed = false
+        synchronized(routeLock) {
+            val active = connectivity.activeNetwork
+            val caps = active?.let(connectivity::getNetworkCapabilities)
+            val next = "$active:${caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}:${connectivity.defaultProxy}"
+            if (route != next) {
+                route = next
+                networkGeneration.incrementAndGet()
+                changed = true
+            }
         }
+        if (changed) notifyInvalidation()
     }
 
     fun capture(videoId: String): YoutubeWebSession = captureBounded(videoId, false, Long.MAX_VALUE, { true })
 
-    /** A known anonymous native identity can issue direct requests without a browser document. */
     internal fun captureNative(deadline: Long, current: () -> Boolean): YoutubeWebSession? {
         if (System.nanoTime() >= deadline || !current() || Thread.currentThread().isInterrupted)
             throw IOException("SESSION_CHANGED_OR_CANCELLED")
-        val native = com.hhst.youtubelite.data.media.MediaSession.snapshot()
-        if (native.signedIn || native.visitor.isNullOrBlank()) return null
-        val domains = listOf(ORIGIN, "https://youtube.com", "https://m.youtube.com", "https://music.youtube.com")
-            .associateWith { CookieManager.getInstance().getCookie(it).orEmpty() }
-        if (domains.values.any { authCookies(it).isNotEmpty() }) return null
+        val native = MediaSession.snapshot()
+        if (!native.signedIn && native.visitor.isNullOrBlank()) return null
+        val domains = sessionCookies(native)
         val ua = Constants.userAgent()
         val capturedRoute = networkGeneration.get()
         val hint = scopeHint()
         synchronized(lock) {
             // Reuse an already prepared web revision so catalog and startup share MSC results.
             val now = System.currentTimeMillis()
-            if (pageIdentity == hint && configAt != 0L && now - configAt < CONFIG_TTL_MS ||
-                browserConfig?.let { it.scope == hint && it.generation == it.document() &&
-                    now - it.capturedAt < 120_000 } == true) return null
-            if (browserConfig?.takeIf { it.scope == hint }?.value?.flag("LOGGED_IN", false) == true ||
-                pageIdentity == hint && config.flag("LOGGED_IN", false)) return null
+            if (pageIdentity == hint && configAt != 0L && now - configAt < CONFIG_TTL_MS) return null
         }
-        val snapshot = YoutubeWebSession(digest("native:$hint:${nativeRecovery.get()}:${native.visitor}"), WebAccount.ANONYMOUS, 0, null, null, null,
-            native.visitor, ua, capturedRoute, null, "native-session", JsonObject(emptyMap()),
+        val snapshot = YoutubeWebSession(digest("native:$hint:${nativeRecovery.get()}:${native.visitor}"),
+            if (native.signedIn) WebAccount.AUTHENTICATED else WebAccount.ANONYMOUS,
+            native.webSession?.accountIndex ?: 0, native.onBehalfOfUser, null, null,
+            native.visitor, ua, capturedRoute, null, "native-session", JsonObject(emptyMap()), native,
             SessionCredentials { domains[it].orEmpty() })
-        if (native != com.hhst.youtubelite.data.media.MediaSession.snapshot() || !current() ||
-            ua != Constants.userAgent() || domains.any { (origin, cookie) ->
-                CookieManager.getInstance().getCookie(origin).orEmpty() != cookie
-            } || !isCurrent(snapshot)) throw IOException("SESSION_CHANGED_OR_CANCELLED")
+        if (native != MediaSession.snapshot() || !current() ||
+            ua != Constants.userAgent() || !isCurrent(snapshot)) throw IOException("SESSION_CHANGED_OR_CANCELLED")
         return snapshot
     }
-
-    /** Invoked off the lock whenever a browser document supplies session configuration. */
-    @Volatile var onBrowserConfiguration: (() -> Unit)? = null
 
     /** The configured session when no page read is needed; never touches the network. */
     fun captureCached(): YoutubeWebSession? = try {
@@ -128,66 +138,88 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
 
     fun captureBounded(videoId: String, fresh: Boolean, deadline: Long, current: () -> Boolean,
                        allowPage: Boolean = true): YoutubeWebSession = withPermit(deadline, current) {
-        val cookies = CookieManager.getInstance().getCookie(ORIGIN).orEmpty()
-        val domainCookies = listOf(ORIGIN, "https://youtube.com", "https://m.youtube.com", "https://music.youtube.com")
-            .associateWith { if (it == ORIGIN) cookies else CookieManager.getInstance().getCookie(it).orEmpty() }
+        val accountContext = MediaSession.snapshot()
+        val domainCookies = sessionCookies(accountContext)
+        val cookies = domainCookies.getValue(ORIGIN)
         val ua = Constants.userAgent()
         val capturedRoute = networkGeneration.get()
-        val nextIdentity = identityHint(cookies, ua, capturedRoute)
+        val nextIdentity = identityHint(cookies, ua, capturedRoute, accountContext)
         var capturedGeneration: Long
         val fetchPage: Boolean
         var targetAccount: JsonObject? = null
         synchronized(lock) {
             if (nextIdentity != identity) { identity = nextIdentity; generation++; configAt = 0 }
-            val browser = browserConfig?.takeIf { it.scope == identity && it.generation == it.document()
-                && System.currentTimeMillis() - it.capturedAt < 120_000 }
-            targetAccount = browser?.value ?: config.takeIf { pageIdentity == identity }
-            if (!fresh && browser != null && (configAt == 0L || browser.capturedAt > configAt)) {
-                config = browser.value; configAt = browser.capturedAt
-                pageIdentity = identity; configSource = "browser-document"
-            }
+            targetAccount = config.takeIf { pageIdentity == identity }
             if (fresh) { generation++; nativeRecovery.incrementAndGet(); configAt = 0 }
-            // A cold process starts with no configuration; the persisted snapshot spares the
-            // watch-page bootstrap within the same TTL window as the in-memory config.
+            // A cold process starts with no configuration; the persisted snapshot spares the watch-page bootstrap within the same TTL.
             if (!fresh && configAt == 0L) restorePersisted(identity)
             capturedGeneration = generation
-            // Innertube account/visitor/player configuration belongs to the session: a different
-            // video needs a different /player request, not another page or minter. Browser identity
-            // changes and explicit recovery still refresh it.
+            // Innertube config belongs to the session, not one video: a different video needs a different /player request, not another page.
             fetchPage = fresh || configAt == 0L || System.currentTimeMillis() - configAt >= CONFIG_TTL_MS
         }
         if (fetchPage && !allowPage) throw IOException("SESSION_PAGE_REQUIRED")
         if (fetchPage) {
             val requested = targetAccount
-            val index = requested?.let(::accountIndex) ?: 0
-            val html = readPage("$ORIGIN/watch?v=$videoId&authuser=$index&app=desktop", ua, domainCookies, deadline) {
+            val index = accountContext.webSession?.accountIndex ?: 0
+            val guard = {
                 current() && generation == capturedGeneration && networkGeneration.get() == capturedRoute && scopeHint() == nextIdentity
             }
-            val parseStarted = System.nanoTime()
-            var parsed = parseConfig(html)
-            diagnostics?.event("page-parse", "WEB", "configuration", (System.nanoTime() - parseStarted) / 1_000_000, 200)
-            if (requested?.flag("LOGGED_IN", false) == true && (!parsed.flag("LOGGED_IN", false)
-                    || accountIndex(parsed) != index
-                    || requested.text("DATASYNC_ID", "").let { it.isNotBlank() && it != parsed.text("DATASYNC_ID", "") })) {
-                throw IOException("SESSION_ACCOUNT_PAGE_MISMATCH")
+            // Prefer lightweight /embed/<id> (~62 KiB vs ~260 KiB /watch HTML), falling back to desktop /watch when embed is restricted.
+            var parsed: JsonObject? = null
+            var resolvedSource = "same-session-watch"
+            if (videoId.isNotBlank()) {
+                val embedAttempt = runCatching {
+                    val embedHtml = readPage("$ORIGIN/embed/$videoId?hl=en&authuser=$index", ua, domainCookies, deadline, accountContext, guard)
+                    var candidate = parseConfig(embedHtml)
+                    val embedJs = candidate.text("PLAYER_JS_URL") ?: Regex("\"jsUrl\"\\s*:\\s*\"([^\"]+)\"")
+                        .find(embedHtml)?.groupValues?.get(1)?.replace("\\/", "/")
+                    if (embedJs != null) candidate = JsonObject(candidate.toMap() +
+                        ("PLAYER_JS_URL" to JsonPrimitive(if (embedJs.startsWith('/')) ORIGIN + embedJs else embedJs)))
+                    val matchesAccount = configurationMatches(candidate, accountContext) &&
+                        (requested?.flag("LOGGED_IN", false) != true || (candidate.flag("LOGGED_IN", false) &&
+                            accountIndex(candidate) == index &&
+                            requested.text("DATASYNC_ID", "").let { it.isBlank() || it == candidate.text("DATASYNC_ID", "") }))
+                    val hasClient = candidate.obj("INNERTUBE_CONTEXT").obj("client").isNotEmpty()
+                    val hasPlayerJs = !candidate.text("PLAYER_JS_URL").isNullOrBlank()
+                    if (matchesAccount && hasClient && hasPlayerJs) candidate else null
+                }.getOrNull()
+                if (embedAttempt != null) {
+                    parsed = embedAttempt
+                    resolvedSource = "same-session-embed"
+                }
             }
-            val js = parsed.text("PLAYER_JS_URL") ?: Regex("\"jsUrl\"\\s*:\\s*\"([^\"]+)\"")
-                .find(html)?.groupValues?.get(1)?.replace("\\/", "/")
-            if (js != null) parsed = JsonObject(parsed.toMap() +
-                ("PLAYER_JS_URL" to JsonPrimitive(if (js.startsWith('/')) ORIGIN + js else js)))
+            if (parsed == null) {
+                val html = readPage("$ORIGIN/watch?v=$videoId&authuser=$index&app=desktop", ua, domainCookies, deadline, accountContext, guard)
+                val parseStarted = System.nanoTime()
+                var watchParsed = parseConfig(html)
+                diagnostics?.event("page-parse", "WEB", "configuration", (System.nanoTime() - parseStarted) / 1_000_000, 200)
+                if (!configurationMatches(watchParsed, accountContext)) throw IOException("SESSION_ACCOUNT_PAGE_MISMATCH")
+                if (requested?.flag("LOGGED_IN", false) == true && (!watchParsed.flag("LOGGED_IN", false)
+                        || accountIndex(watchParsed) != index
+                        || requested.text("DATASYNC_ID", "").let { it.isNotBlank() && it != watchParsed.text("DATASYNC_ID", "") })) {
+                    throw IOException("SESSION_ACCOUNT_PAGE_MISMATCH")
+                }
+                val js = watchParsed.text("PLAYER_JS_URL") ?: Regex("\"jsUrl\"\\s*:\\s*\"([^\"]+)\"")
+                    .find(html)?.groupValues?.get(1)?.replace("\\/", "/")
+                if (js != null) watchParsed = JsonObject(watchParsed.toMap() +
+                    ("PLAYER_JS_URL" to JsonPrimitive(if (js.startsWith('/')) ORIGIN + js else js)))
+                parsed = watchParsed
+            }
+            val finalParsed = parsed!!
             synchronized(lock) {
                 if (generation != capturedGeneration || scopeHint() != nextIdentity) throw IOException("SESSION_CHANGED_OR_CANCELLED")
-                if (configAt != 0L && configurationIdentity(config) != configurationIdentity(parsed)) {
+                if (configAt != 0L && configurationIdentity(config) != configurationIdentity(finalParsed)) {
                     generation++
                     capturedGeneration = generation
                 }
-                config = parsed; configAt = System.currentTimeMillis()
-                pageIdentity = identity; configSource = "same-session-watch"
+                config = finalParsed; configAt = System.currentTimeMillis()
+                pageIdentity = identity; configSource = resolvedSource
             }
-            persistConfig(identity, parsed)
+            persistConfig(identity, finalParsed)
         }
         synchronized(lock) {
-        if (pageIdentity != identity || generation != capturedGeneration || scopeHint() != nextIdentity) throw IOException("SESSION_PAGE_MISMATCH")
+        if (accountContext != MediaSession.snapshot() || pageIdentity != identity || generation != capturedGeneration || scopeHint() != nextIdentity) throw IOException("SESSION_PAGE_MISMATCH")
+        if (!configurationMatches(config, accountContext)) throw IOException("SESSION_ACCOUNT_PAGE_MISMATCH")
         val sync = config.text("DATASYNC_ID", "")
         val syncParts = sync.split("||")
         val secondary = syncParts.getOrNull(1)?.isNotBlank() == true
@@ -202,14 +234,14 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
         YoutubeWebSession(scope, account, accountIndex(config), delegated, user,
             sync.takeIf { it.isNotBlank() }, visitor, ua,
             capturedRoute, config.text("PLAYER_JS_URL"), if (fetchPage) configSource else "config-cache:$configSource", config,
-            SessionCredentials { origin -> domainCookies[origin].orEmpty() })
+            accountContext, SessionCredentials { origin -> domainCookies[origin].orEmpty() })
         }
     }
 
     private fun restorePersisted(identity: String) {
         val entry = runCatching {
             appPreferenceStore().readString(PERSIST_KEY_PREFIX + identity)?.let { text ->
-                org.json.JSONObject(text).let { stored ->
+                JSONObject(text).let { stored ->
                     if (stored.optLong("until") <= System.currentTimeMillis()) null
                     else stored.getString("config")
                 }
@@ -230,21 +262,21 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
                 .forEach(store::remove)
             val encoded = parsed.toString()
             if (encoded.isNotEmpty() && encoded.length <= PERSIST_MAX_BYTES) {
-                store.putString(PERSIST_KEY_PREFIX + identity, org.json.JSONObject()
+                store.putString(PERSIST_KEY_PREFIX + identity, JSONObject()
                     .put("until", System.currentTimeMillis() + CONFIG_TTL_MS)
                     .put("config", encoded).toString())
             }
         }
     }
 
-    private fun appPreferenceStore() = com.hhst.youtubelite.core.PreferenceStore.app(app)
+    private fun appPreferenceStore() = PreferenceStore.app(app)
 
-    private fun readPage(initialUrl: String, ua: String, cookies: Map<String, String>, deadline: Long, current: () -> Boolean): String {
+    private fun readPage(initialUrl: String, ua: String, cookies: Map<String, String>, deadline: Long,
+                         account: RequestContext, current: () -> Boolean): String {
         var url = initialUrl
         var transientRetried = false
         var retryDeadline = Long.MAX_VALUE
-        // Bound a stalled TLS/header/body read without shortening healthy body
-        // transfers or weakening a caller's stricter read timeout.
+        // Bound a stalled TLS/header/body read without shortening healthy body transfers or weakening a caller's stricter read timeout.
         val readTimeout = http.readTimeoutMillis.toLong().takeIf { it > 0 }?.coerceAtMost(PAGE_STALL_MS) ?: PAGE_STALL_MS
         val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
             .readTimeout(readTimeout, TimeUnit.MILLISECONDS).build()
@@ -252,7 +284,7 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
             val requestDeadline = minOf(deadline, retryDeadline)
             val remaining = (requestDeadline - System.nanoTime()) / 1_000_000
             if (remaining <= 0 || !current()) throw IOException("EXTRACTION_DEADLINE")
-            val call = client.newCall(pageRequest(url, ua, cookies))
+            val call = client.newCall(pageRequest(url, ua, cookies, account))
             call.timeout().timeout(minOf(10_000, remaining), TimeUnit.MILLISECONDS)
             val abort = cancellation.scheduleAtFixedRate({ if (System.nanoTime() >= requestDeadline || !current()) call.cancel() }, 100, 100, TimeUnit.MILLISECONDS)
             val started = System.nanoTime()
@@ -269,8 +301,7 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
                     source.readUtf8().also { diagnostics?.event("request", "session-page", "GET", (System.nanoTime() - started) / 1_000_000, response.code) }
                 }
             } } catch (failure: IOException) {
-                // OkHttp call timeouts surface as InterruptedIOException and handshake
-                // EOFs as SSLException; both need the transient path.
+                // OkHttp call timeouts surface as InterruptedIOException and handshake EOFs as SSLException; both need the transient path.
                 val now = System.nanoTime()
                 if (!ExtractionReadRetry.isTransient(failure) || transientRetried || !current() ||
                     deadline - now < TimeUnit.MILLISECONDS.toNanos(500)) throw failure
@@ -294,37 +325,33 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
     }
 
     fun isCurrent(session: YoutubeWebSession): Boolean = synchronized(lock) {
+        (session.requestContext == null || session.requestContext == MediaSession.snapshot()) &&
         session.networkGeneration == networkGeneration.get() && if (session.nativeBootstrap) {
-            val native = com.hhst.youtubelite.data.media.MediaSession.snapshot()
-            !native.signedIn && !native.visitor.isNullOrBlank() &&
-                session.key == digest("native:${scopeHint()}:${nativeRecovery.get()}:${native.visitor}") &&
-                listOf(ORIGIN, "https://youtube.com", "https://m.youtube.com", "https://music.youtube.com")
-                    .all { authCookies(CookieManager.getInstance().getCookie(it).orEmpty()).isEmpty() }
+            val native = MediaSession.snapshot()
+            session.requestContext == native &&
+                session.key == digest("native:${scopeHint()}:${nativeRecovery.get()}:${native.visitor}")
         } else session.key == currentKey() && identity == scopeHint()
     }
 
-    /**
-     * Media bytes come from already-issued CDN URLs with no account credentials; page-config
-     * refresh must not abort an in-flight read. Only a different signed-in account or network
-     * route does, because those can invalidate the issued URL or its audience.
-     */
+    /** Media bytes come from already-issued CDN URLs with no credentials; page-config refresh must not abort an in-flight read. Only a different signed-in account or network route does. */
     fun isMediaCurrent(session: YoutubeWebSession): Boolean =
         mediaInvalidationReason(session) == null
 
     /** A safe reason code, never a cookie, account identifier or network address. */
     fun mediaInvalidationReason(session: YoutubeWebSession): String? = when {
         session.networkGeneration != networkGeneration.get() -> "network_route_changed"
-        !mediaCookies.matches(session.cookies(ORIGIN), CookieManager.getInstance().getCookie(ORIGIN).orEmpty()) -> "account_cookie_changed"
+        session.requestContext?.let { it.generation != MediaSession.snapshot().generation } == true -> "account_session_changed"
+        !mediaCookies.matches(session.cookies(ORIGIN), activeCookies()) -> "account_cookie_changed"
         else -> null
     }
 
     fun scopeHint(): String {
-        val cookies = CookieManager.getInstance().getCookie(ORIGIN).orEmpty()
+        val cookies = activeCookies()
         return identityHint(cookies, Constants.userAgent(), networkGeneration.get())
     }
 
-    private fun identityHint(cookies: String, ua: String, route: Long): String {
-        val account = com.hhst.youtubelite.data.media.MediaSession.snapshot()
+    private fun identityHint(cookies: String, ua: String, route: Long,
+                             account: RequestContext = MediaSession.snapshot()): String {
         val scopedAgent = "$ua:${account.accountId}:${account.generation}"
         identityHint?.takeIf { it.cookies == cookies && it.userAgent == scopedAgent && it.route == route }?.let { return it.value }
         val auth = cookies.split(';').map { it.trim() }.filter {
@@ -338,50 +365,13 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
 
     /** Refreshes themselves advance generation; concurrent consumers still share one recovery. */
     fun recoveryScope(): String = synchronized(lock) {
-        val page = browserConfig?.takeIf { it.scope == scopeHint() && it.generation == it.document() && it.capturedAt > configAt }?.value ?: config
+        val page = config
         digest("${scopeHint()}:${configurationIdentity(page)}")
     }
 
     private fun currentKey(): String {
         val visitor = config.text("VISITOR_DATA") ?: config.obj("INNERTUBE_CONTEXT").obj("client").text("visitorData")
         return digest("$identity:$generation:$visitor:${config.text("DATASYNC_ID", "")}:${accountIndex(config)}")
-    }
-
-    /** Origin and document generation are checked by BrowserPlayerResponses before this call. */
-    fun acceptBrowserConfig(value: JsonObject, documentGeneration: Long, document: () -> Long) {
-        if (storeBrowserConfig(value, documentGeneration, document)) onBrowserConfiguration?.invoke()
-    }
-
-    private fun storeBrowserConfig(value: JsonObject, documentGeneration: Long, document: () -> Long): Boolean = synchronized(lock) {
-        val picked = LinkedHashMap<String, JsonElement>()
-        CONFIG_FIELDS.forEach { name -> value.get(name)?.let { picked[name] = it } }
-        if (JsonObject(picked).obj("INNERTUBE_CONTEXT").obj("client").isEmpty()) return@synchronized false
-        picked["PLAYER_JS_URL"]?.let { current ->
-            (current as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { js ->
-                picked["PLAYER_JS_URL"] = JsonPrimitive(when {
-                    js.startsWith("//") -> "https:$js"
-                    js.startsWith('/') -> ORIGIN + js
-                    else -> js
-                })
-            }
-        }
-        val filtered = JsonObject(picked)
-        val hint = scopeHint()
-        val old = browserConfig
-        val previous = old?.takeIf { it.scope == hint }?.value ?: config
-        if (hint != identity || configurationIdentity(filtered) != configurationIdentity(previous)) {
-            identity = hint
-            generation++
-            configAt = 0
-        }
-        val copied = filtered
-        val stored = BrowserConfig(copied, hint, documentGeneration, document, System.currentTimeMillis())
-        browserConfig = if (old?.generation != documentGeneration) {
-            stored.copy(capturedAt = System.currentTimeMillis())
-        } else {
-            stored
-        }
-        true
     }
 
     /** Metadata never crosses the captured identity boundary. */
@@ -400,8 +390,33 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
             (base.toHttpUrlOrNull()?.resolve(location)?.toString() ?: throw IOException("PAGE_REDIRECT_INVALID"))
                 .also { pageOrigin(it) }
 
-        internal fun pageRequest(url: String, ua: String, cookies: Map<String, String>): Request = Request.Builder()
-            .url(url).header("User-Agent", ua).header("Cookie", cookies[pageOrigin(url)].orEmpty()).build()
+        internal fun pageRequest(url: String, ua: String, cookies: Map<String, String>,
+                                 account: RequestContext? = null): Request = Request.Builder()
+            .url(url).header("User-Agent", ua).header("Cookie", cookies[pageOrigin(url)].orEmpty())
+            .apply {
+                if (account?.signedIn == true) {
+                    header("X-Goog-AuthUser", account.webSession!!.accountIndex.toString())
+                    account.onBehalfOfUser?.let { header("X-Goog-PageId", it) }
+                }
+            }.build()
+
+        internal fun configurationMatches(config: JsonObject, account: RequestContext): Boolean {
+            if (config.flag("LOGGED_IN", false) != account.signedIn) return false
+            if (!account.signedIn) return true
+            if (accountIndex(config) != account.webSession?.accountIndex) return false
+            val syncParts = config.text("DATASYNC_ID", "").split("||")
+            val delegated = config.text("DELEGATED_SESSION_ID")?.takeIf { it.isNotBlank() }
+                ?: syncParts.firstOrNull()?.takeIf { syncParts.getOrNull(1)?.isNotBlank() == true }
+            return delegated == account.onBehalfOfUser
+        }
+
+        private fun sessionCookies(account: RequestContext): Map<String, String> {
+            val cookies = account.webSession?.takeIf { it.signedIn }?.cookies ?: account.visitorCookie.orEmpty()
+            return listOf(ORIGIN, "https://youtube.com", "https://m.youtube.com", "https://music.youtube.com")
+                .associateWith { cookies }
+        }
+
+        private fun activeCookies(): String = sessionCookies(MediaSession.snapshot()).getValue(ORIGIN)
 
         internal fun configurationIdentity(value: JsonObject) = listOf(accountIndex(value),
             value.text("DELEGATED_SESSION_ID", ""), value.text("USER_SESSION_ID", ""),
@@ -411,12 +426,8 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
             value.obj("WEB_PLAYER_CONTEXT_CONFIGS").entries.map { (it.value as? JsonObject)?.text("serializedExperimentFlags", "") }.sortedBy { it.orEmpty() }).toString()
         const val ORIGIN = "https://www.youtube.com"
 
-        /**
-         * Account/visitor/player-URL/experiment config belong to the session, not one video.
-         * Identity changes and explicit recovery already refresh it; this is only the upper
-         * bound for an unchanged session.
-         */
-        private const val CONFIG_TTL_MS = 15 * 60_000L
+        /** Session-wide config TTL (not per-video): account/visitor/player-URL/experiment belong to the session. */
+        private const val CONFIG_TTL_MS = 30 * 60_000L
 
         private const val PERSIST_KEY_PREFIX = "youtube-session:config:"
         private const val PERSIST_MAX_BYTES = 1_500_000
@@ -468,8 +479,7 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
         private fun jsonObjects(html: String, marker: Regex): Sequence<JsonObject> = objectPayloads(html, marker)
             .mapNotNull { runCatching { parseJson(it) as JsonObject }.getOrNull() }
 
-        // Only capture the argument, without evaluating page code. BgUtils parses
-        // the loose JSON challenge in its isolated, network-disabled runtime.
+        // Only capture the argument, without evaluating page code; BgUtils parses the loose JSON challenge in its isolated, network-disabled runtime.
         private fun objectPayloads(html: String, marker: Regex): Sequence<String> = sequence {
             for (match in marker.findAll(html)) {
                 val start = html.indexOf('{', match.range.first)

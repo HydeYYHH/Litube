@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.downloader.data
 
-import kotlinx.serialization.builtins.serializer
 import com.hhst.youtubelite.downloader.core.AssetKind
 import com.hhst.youtubelite.downloader.core.AssetSnapshot
 import com.hhst.youtubelite.downloader.core.BatchSource
@@ -26,16 +25,19 @@ import com.hhst.youtubelite.downloader.core.PublishPhase
 import com.hhst.youtubelite.downloader.core.PublishRecord
 import com.hhst.youtubelite.downloader.core.ScheduleRecord
 import com.hhst.youtubelite.downloader.core.TaskSnapshot
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 
 internal object DownloadJson {
-    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun config(text: String): DownloadConfig =
         json.decodeFromString(DownloadConfig.serializer(), text)
 
     fun configJson(config: DownloadConfig): String = json.encodeToString(DownloadConfig.serializer(), config)
 
-    private val stringsSerializer = kotlinx.serialization.builtins.ListSerializer(String.serializer())
+    private val stringsSerializer = ListSerializer(String.serializer())
 
     fun strings(text: String): List<String> = json.decodeFromString(stringsSerializer, text)
 

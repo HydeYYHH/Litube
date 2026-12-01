@@ -1,6 +1,8 @@
 package com.hhst.youtubelite.data.media
 
+import com.hhst.youtubelite.watch.domain.VideoRating
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -18,7 +20,7 @@ class LiveChatDiscoveryTest {
         "microformat":{"playerMicroformatRenderer":{"publishDate":"2026-11-04"}},
         "playbackTracking":{"videostatsPlaybackUrl":{"baseUrl":"https://www.youtube.com/api/stats/playback?account=1"}}}"""
 
-    private fun repository(live: Boolean = true, inline: Boolean = false, guest: Boolean = false,
+    private fun repository(live: Boolean = true, inline: Boolean = true, guest: Boolean = false,
         publicReply: () -> Pair<Int, String> = { 200 to next("Public", chat) }): Pair<MediaWatchRepository, MutableList<Pair<String, Boolean>>> {
         val calls = mutableListOf<Pair<String, Boolean>>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
@@ -34,7 +36,7 @@ class LiveChatDiscoveryTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status).message("Reply")
                 .body(body.toResponseBody()).build()
         }.build()
-        return MediaWatchRepository(MediaClient(http) { RequestContext(accessToken = if (guest) null else "test", generation = 7) }) to calls
+        return MediaWatchRepository(MediaClient(http) { RequestContext(webSession = if (guest) null else WebSession("SAPISID=test"), generation = 7) }) to calls
     }
 
     @Test fun signedInLiveChatIsDiscoveredWithoutReplacingAccountMetadata() = runBlocking {
@@ -45,31 +47,30 @@ class LiveChatDiscoveryTest {
         assertEquals("Account", page.video.channel)
         assertEquals("Account title", page.video.title)
         assertTrue(page.video.subscribed)
-        assertEquals(com.hhst.youtubelite.watch.domain.VideoRating.Like, page.video.rating)
+        assertEquals(VideoRating.Like, page.video.rating)
         assertEquals(listOf("Account-related"), page.related.map { it.id })
         assertTrue(page.video.tracking?.playbackUrl.orEmpty().contains("account=1"))
-        assertEquals(1, calls.count { it == "next" to false })
+        assertEquals(0, calls.count { !it.second })
+        assertEquals(2, calls.size)
     }
 
     @Test fun aConfirmedChatDisabledStreamDoesNotFabricateAChat() = runBlocking {
-        val (repository, _) = repository(publicReply = { 200 to next("Public") })
+        val (repository, _) = repository(inline = false)
         val video = repository.watch("abcdefghijk").video
         assertNull(video.chatKey)
         assertFalse(video.chatLookupFailed)
         assertTrue(video.live)
     }
 
-    @Test fun failedDiscoveryKeepsPlaybackAndCanBeRetriedFresh() = runBlocking {
-        var unavailable = true
-        val (repository, _) = repository(publicReply = { if (unavailable) 503 to "{}" else 200 to next("Public", chat) })
-        val failed = repository.watch("abcdefghijk").video
-        assertEquals("Account title", failed.title)
-        assertTrue(failed.live)
-        assertTrue(failed.chatLookupFailed)
-        unavailable = false
-        val recovered = repository.watchFresh("abcdefghijk").video
-        assertEquals("chat-key", recovered.chatKey)
-        assertFalse(recovered.chatLookupFailed)
+    @Test fun missingChatNeverProbesAnotherIdentity() = runBlocking {
+        val (repository, calls) = repository(inline = false,
+            publicReply = { error("An account read must not probe the anonymous identity") })
+        val video = repository.watch("abcdefghijk").video
+        assertEquals("Account title", video.title)
+        assertNull(video.chatKey)
+        assertFalse(video.chatLookupFailed)
+        assertTrue(calls.all { it.second })
+        assertEquals(2, calls.size)
     }
 
     @Test fun existingChatContinuationsDoNotCostAnotherRead() = runBlocking {

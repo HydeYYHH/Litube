@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.downloader.resolve
 
-import kotlinx.serialization.encodeToString
 import com.hhst.youtubelite.downloader.core.AssetKind
 import com.hhst.youtubelite.downloader.core.BackgroundDecision
 import com.hhst.youtubelite.downloader.core.DownloadComponentSource
@@ -8,8 +7,8 @@ import com.hhst.youtubelite.downloader.core.DownloadCoordinator
 import com.hhst.youtubelite.downloader.core.DownloadPhase
 import com.hhst.youtubelite.downloader.core.DownloadResolveOutcome
 import com.hhst.youtubelite.downloader.core.DownloadResolver
-import com.hhst.youtubelite.downloader.core.DownloadStatus
 import com.hhst.youtubelite.downloader.core.DownloadStateMachine
+import com.hhst.youtubelite.downloader.core.DownloadStatus
 import com.hhst.youtubelite.downloader.core.DownloadTask
 import com.hhst.youtubelite.downloader.core.InputComponentKind
 import com.hhst.youtubelite.downloader.core.ResolvedComponentUpdate
@@ -17,10 +16,13 @@ import com.hhst.youtubelite.downloader.data.DownloadRepository
 import com.hhst.youtubelite.downloader.net.DownloadRangeMode
 import com.hhst.youtubelite.downloader.net.DownloadResourceIdentity
 import com.hhst.youtubelite.downloader.net.RecoveredSource
-import com.hhst.youtubelite.extractor.MediaRequestPlan
 import com.hhst.youtubelite.downloader.net.YoutubeDownloadRequestAdapter
-import kotlinx.coroutines.CancellationException
+import com.hhst.youtubelite.extractor.MediaRequestPlan
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.serializer
 
 /**
  * Fills download metadata and selection during RESOLVE; does not start the transfer.
@@ -108,8 +110,7 @@ class DownloadResolverImpl(
         val previous = sourcesOf(taskId, generation).firstOrNull { it.resourceIdentity == identity }
         val ok = recoverForbidden(taskId, generation)
         val snapshot = repository.transact { snapshot(taskId)?.takeIf { it.task.accepts(generation) } } ?: return null
-        // Strict identity match only: a first-source fallback could hand an audio
-        // refresh a video URL and splice foreign bytes.
+        // Strict identity match only: a first-source fallback could hand an audio refresh a video URL and splice foreign bytes.
         val next = sourcesOf(taskId, generation).firstOrNull { identity == null || it.resourceIdentity == identity }
             ?: previous?.let { old -> sourcesOf(taskId, generation).firstOrNull { it.assetKind == old.assetKind && it.componentKind == old.componentKind } }
             ?: return RecoveredSource(
@@ -152,7 +153,7 @@ class DownloadResolverImpl(
         val now = System.currentTimeMillis()
         val expiry = catalog.formats.mapNotNull { it.expiresAtMillis }.minOrNull() ?: now + 120_000
         val fallback = FallbackCatalog(generation, catalog, catalogs.scope(), minOf(now + 120_000, expiry - 30_000),
-            kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.serializer(DownloadCatalog::class.java), catalog).toByteArray().size)
+            Json.encodeToString(serializer(DownloadCatalog::class.java), catalog).toByteArray().size)
         val updates = buildUpdates(task, plan)
         val previous = repository.transact { snapshot(task.id)?.takeIf { it.task.accepts(generation) } }
             ?: return DownloadResolveOutcome.Stale
@@ -168,8 +169,7 @@ class DownloadResolverImpl(
         if (!coordinator.reportResolved(task.id, generation, updates)) {
             return if (task.userCancelled) DownloadResolveOutcome.Cancelled else DownloadResolveOutcome.Stale
         }
-        // Serialize this check and cache publication with pause/resume transactions;
-        // an old suspended result must not replace a newer plan.
+        // Serialize this check and cache publication with pause/resume transactions; an old suspended result must not replace a newer plan.
         val committed = repository.transact {
             if (getTask(task.id)?.accepts(generation) != true) return@transact false
             sources[task.id] = ResolvedSources(generation, resolvedSources)

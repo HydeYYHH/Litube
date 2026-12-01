@@ -17,7 +17,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
-/** The segment dialog in short landscape at 1.5x font: timestamp row must stay visible and usable. */
 class SegmentDialogAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<PlayerTestActivity>()
 

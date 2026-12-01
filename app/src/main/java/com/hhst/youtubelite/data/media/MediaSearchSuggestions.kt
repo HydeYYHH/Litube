@@ -4,8 +4,11 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.SearchHistory
 import com.liskovsoft.youtubeapi.videoinfo.V2.SearchHistoryStore
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadSearchSuggestions
 import com.hhst.youtubelite.core.PreferenceStore
+import com.hhst.youtubelite.content.KeywordFilters
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 class PreferenceSearchHistoryStore(private val kv: PreferenceStore) : SearchHistoryStore {
     private fun key(account: String) = "search_history:$account"
@@ -30,15 +33,23 @@ internal fun mergeSearchRows(history: List<String>, remote: List<String>, query:
 }
 
 /** Best-effort server suggestions; failures degrade to an empty remote list — the panel never errors over them. */
-class MediaSearchSuggestions(private val client: MediaClient, kv: PreferenceStore,
+class MediaSearchSuggestions internal constructor(private val client: MediaClient, store: SearchHistoryStore,
     private val privateBrowsing: () -> Boolean = { false },
+    private val onlineEnabled: () -> Boolean = { true },
+    private val music: (suspend (String) -> List<String>)? = null,
     private val identity: () -> RequestContext = MediaSession::snapshot) {
-    private val history = SearchHistory(PreferenceSearchHistoryStore(kv))
+    constructor(client: MediaClient, kv: PreferenceStore,
+        privateBrowsing: () -> Boolean = { false }, onlineEnabled: () -> Boolean = { true },
+        music: (suspend (String) -> List<String>)? = null,
+        identity: () -> RequestContext = MediaSession::snapshot) :
+        this(client, PreferenceSearchHistoryStore(kv), privateBrowsing, onlineEnabled, music, identity)
+
+    private val history = SearchHistory(store)
 
     /** Local rows are ready while the debounced remote request is still pending. */
     fun localRows(query: String): SearchRowSet {
         val captured = identity()
-        val rows = mergeSearchRows(history.read(captured), emptyList(), query)
+        val rows = mergeSearchRows(history.read(captured).filterNot { KeywordFilters.blocks(it) }, emptyList(), query)
         return if (isCurrent(captured)) rows else SearchRowSet(emptyList(), emptyList())
     }
 
@@ -46,18 +57,28 @@ class MediaSearchSuggestions(private val client: MediaClient, kv: PreferenceStor
         val captured = identity()
         val local = history.read(captured)
         val trimmed = query.trim()
-        val remote = if (trimmed.isEmpty()) emptyList() else try {
-            client.read { context, http ->
+        val remote = if (trimmed.isEmpty() || !onlineEnabled()) emptyList() else try {
+            coroutineScope {
+            val songs = async {
+                try { music?.invoke(trimmed).orEmpty() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { emptyList() }
+            }
+            val videos = async { try { client.read { context, http ->
                 if (context.generation != captured.generation || context.accountId != captured.accountId ||
                     context.onBehalfOfUser != captured.onBehalfOfUser || context.signedIn != captured.signedIn)
                     throw CancellationException("Session changed")
                 loadSearchSuggestions(trimmed, context, http).value.orEmpty()
+            } } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { emptyList() } }
+            (videos.await() + songs.await()).distinct()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) { emptyList() }
         if (!isCurrent(captured)) throw CancellationException("Session changed")
-        return mergeSearchRows(local, remote, trimmed)
+        return mergeSearchRows(local.filterNot { KeywordFilters.blocks(it) },
+            remote.takeIf { onlineEnabled() }.orEmpty().filterNot { KeywordFilters.blocks(it) }, trimmed)
     }
 
     private fun isCurrent(captured: RequestContext): Boolean {

@@ -2,12 +2,8 @@ package com.hhst.youtubelite.explore
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import com.hhst.youtubelite.ui.design.setAppContent
-import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,17 +12,25 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.hhst.youtubelite.BuildConfig
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.ContentSnapshots
+import com.hhst.youtubelite.core.PageSnapshotIdentity
+import com.hhst.youtubelite.core.TrafficVerificationActivity
 import com.hhst.youtubelite.core.trafficChallenge
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.data.media.MediaAvatarDirectory
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.explore.data.ExploreRepository
 import com.hhst.youtubelite.explore.data.ExploreScenario
 import com.hhst.youtubelite.data.media.ContentSource
@@ -34,10 +38,26 @@ import com.hhst.youtubelite.explore.domain.ExploreAction
 import com.hhst.youtubelite.explore.domain.ExploreCategory
 import com.hhst.youtubelite.explore.domain.ExploreContent
 import com.hhst.youtubelite.explore.domain.ExploreNavigationRequest
+import com.hhst.youtubelite.explore.domain.ExplorePage
+import com.hhst.youtubelite.explore.domain.ExplorePageSnapshot
+import com.hhst.youtubelite.explore.domain.ExploreSection
+import com.hhst.youtubelite.explore.domain.ExploreSectionSnapshot
+import com.hhst.youtubelite.explore.domain.ExploreUiState
 import com.hhst.youtubelite.explore.presentation.ExploreScreen
 import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.playlist.PlaylistActivity
+import com.hhst.youtubelite.ui.ContentActivity
+import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.setAppContent
 import com.hhst.youtubelite.watch.WatchActivity
+import java.util.EnumMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,37 +65,44 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.java.KoinJavaComponent
 
 class ExploreViewModel(private val repository: ExploreRepository, private val scenario: ExploreScenario,
-    private val savedState: androidx.lifecycle.SavedStateHandle = androidx.lifecycle.SavedStateHandle(),
-    /** Shared per-channel avatar completion; null in fixtures. */
-    private val avatars: com.hhst.youtubelite.data.media.MediaAvatarDirectory? = null,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
+    private val avatars: MediaAvatarDirectory? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val snapshots: ContentSnapshots? = null,
+    private val snapshotIdentity: () -> PageSnapshotIdentity? = { null },
+    private val seedDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(com.hhst.youtubelite.explore.domain.ExploreUiState(category =
+    private val _uiState = MutableStateFlow(ExploreUiState(category =
         ExploreCategory.entries.firstOrNull { it.name == savedState.get<String>("category") } ?: ExploreCategory.Music))
-    val uiState: StateFlow<com.hhst.youtubelite.explore.domain.ExploreUiState> = _uiState.asStateFlow()
+    val uiState: StateFlow<ExploreUiState> = _uiState.asStateFlow()
     private val navigation = Channel<ExploreNavigationRequest>(Channel.BUFFERED)
     val navigationRequests: Flow<ExploreNavigationRequest> = navigation.receiveAsFlow()
 
-    private var loadJob: kotlinx.coroutines.Job? = null
+    private var loadJob: Job? = null
+    private var snapshotJob: Job? = null
     private var generation = 0
-    private var sessionGeneration = com.hhst.youtubelite.data.media.MediaSession.snapshot().generation
+    private var sessionGeneration = MediaSession.snapshot().generation
 
-    /** Loaded category content survives tab switches; identity changes drop it. */
-    private val pages = java.util.EnumMap<ExploreCategory, com.hhst.youtubelite.explore.domain.ExploreContent>(ExploreCategory::class.java)
-    private var appendJob: kotlinx.coroutines.Job? = null
+    /** Loaded category content survives tab switches within the freshness window; identity changes drop it. */
+    private val pages = EnumMap<ExploreCategory, ExploreContent>(ExploreCategory::class.java)
+    private val loadedAt = EnumMap<ExploreCategory, Long>(ExploreCategory::class.java)
+    private var appendJob: Job? = null
     private val consumedPages = mutableMapOf<ExploreCategory, MutableSet<String>>()
     private val consumedShelves = mutableMapOf<Pair<ExploreCategory, Int>, MutableSet<String>>()
-    /** Live shelf appends by shelf position; a full load or a tab switch cancels them. */
-    private val shelfJobs = mutableMapOf<Int, kotlinx.coroutines.Job>()
+    private val shelfJobs = mutableMapOf<Int, Job>()
 
-    /** Identity-scoped sections re-read after an account switch. */
     fun updateSession(generation: Long) {
         if (generation == sessionGeneration) return
         sessionGeneration = generation
         pages.clear()
+        loadedAt.clear()
         consumedPages.clear()
         consumedShelves.clear()
+        _uiState.update { it.copy(content = ExploreContent.Loading) }
         load(_uiState.value.category)
     }
 
@@ -92,7 +119,6 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
                 if (action.category == _uiState.value.category) return
                 savedState["category"] = action.category.name
                 val current = _uiState.value
-                // Retain the outgoing page with appends reset: their reads die with the switch.
                 pages[current.category] = (current.content as? ExploreContent.Ready)?.let {
                     it.copy(append = AppendState.Idle,
                         page = it.page.copy(sections = it.page.sections.map { section -> section.copy(append = AppendState.Idle) }))
@@ -102,8 +128,12 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
                 cancelAppends()
                 _uiState.update { it.copy(category = action.category) }
                 val retained = pages[action.category]
-                if (retained is ExploreContent.Ready) _uiState.update { it.copy(content = retained) }
-                else load(action.category)
+                val fresh = loadedAt[action.category]?.let { now() - it < 15 * 60 * 1000L } == true
+                if (retained is ExploreContent.Ready && fresh) _uiState.update { it.copy(content = retained) }
+                else {
+                    _uiState.update { it.copy(content = ExploreContent.Loading) }
+                    load(action.category)
+                }
             }
             ExploreAction.LoadMore -> loadMore()
             ExploreAction.AutomaticLoadMore -> loadMore(automatic = true)
@@ -126,25 +156,67 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
 
     private fun load(category: ExploreCategory) {
         loadJob?.cancel()
+        snapshotJob?.cancel()
         cancelAppends()
         val request = ++generation
+        val requestIdentity = snapshotIdentity()
+        val store = snapshots
         consumedPages.remove(category)
         consumedShelves.keys.removeAll { it.first == category }
         _uiState.update { it.copy(content = ExploreContent.Loading) }
+        if (store != null && requestIdentity != null) {
+            snapshotJob = viewModelScope.launch {
+                val cached = withContext(seedDispatcher) {
+                    store.read("explore-page", requestIdentity.owner, requestIdentity.query(category.name), ExplorePageSnapshot::class.java)
+                }?.firstOrNull() ?: return@launch
+                if (request == generation && _uiState.value.category == category && _uiState.value.content is ExploreContent.Loading) {
+                    val page = ExplorePage(
+                        category = category,
+                        videos = cached.videos,
+                        sections = cached.sections.map { ExploreSection(it.title, it.videos, playlists = it.playlists) },
+                        playlists = cached.playlists,
+                    )
+                    _uiState.update { it.copy(content = ExploreContent.Ready(page)) }
+                }
+            }
+        }
         loadJob = viewModelScope.launch {
             runCatching { repository.explore(category) }.fold(
                 onSuccess = { page ->
                     if (request != generation) return@fold
+                    snapshotJob?.cancel()
                     val content = ExploreContent.Ready(page)
                     pages[category] = content
+                    loadedAt[category] = now()
                     _uiState.update { it.copy(content = content) }
+                    if (store != null && requestIdentity != null) withContext(seedDispatcher) {
+                        val owner = currentCoroutineContext()[Job]!!
+                        val snap = ExplorePageSnapshot(
+                            category = category.name,
+                            videos = page.videos.take(40),
+                            sections = page.sections.take(12).map { s ->
+                                ExploreSectionSnapshot(s.title, s.videos.take(20), s.playlists.take(20))
+                            },
+                            playlists = page.playlists.take(20),
+                        )
+                        store.writeCurrent("explore-page", requestIdentity.owner, requestIdentity.query(category.name),
+                            listOf(snap), ExplorePageSnapshot::class.java) {
+                            owner.isActive && request == generation && requestIdentity == snapshotIdentity()
+                        }
+                    }
                     fillMissingAvatars(page.videos + page.sections.flatMap { it.videos })
                 },
-                onFailure = { failure -> if (failure is kotlinx.coroutines.CancellationException) throw failure
+                onFailure = { failure ->
+                    if (failure is CancellationException) {
+                        if (request == generation) _uiState.update { it.copy(content = ExploreContent.Failed) }
+                        throw failure
+                    }
                     if (request != generation) return@fold
-                    val challenge = (failure as? com.hhst.youtubelite.data.media.MediaException)
+                    snapshotJob?.cancel()
+                    val hasContent = _uiState.value.content is ExploreContent.Ready
+                    val challenge = (failure as? MediaException)
                         ?.let(::trafficChallenge)
-                    _uiState.update { it.copy(content = ExploreContent.Failed, verification = challenge ?: it.verification) } },
+                    _uiState.update { it.copy(content = if (hasContent) it.content else ExploreContent.Failed, verification = challenge ?: it.verification) } },
             )
         }
     }
@@ -171,7 +243,14 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
                     fillMissingAvatars(page.videos + page.sections.flatMap { it.videos })
                 },
                 onFailure = { failure ->
-                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    if (failure is CancellationException) {
+                        if (request == generation) _uiState.update {
+                            val current = it.content as? ExploreContent.Ready
+                            if (it.category == category && current != null && current.page.nextKey == key)
+                                it.copy(content = current.copy(append = AppendState.Failed)) else it
+                        }
+                        throw failure
+                    }
                     if (request != generation) return@fold
                     val current = (_uiState.value.content as? ExploreContent.Ready)
                         ?.takeIf { _uiState.value.category == category && it.page.nextKey == key } ?: return@fold
@@ -181,12 +260,12 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
         }
     }
 
-    private fun mergePage(current: ExploreContent.Ready, page: com.hhst.youtubelite.explore.domain.ExplorePage,
+    private fun mergePage(current: ExploreContent.Ready, page: ExplorePage,
         key: String): ExploreContent.Ready {
         val looped = page.nextKey == key || page.nextKey in consumedPages[_uiState.value.category].orEmpty()
         val sections = current.page.sections.toMutableList()
         val incomingSections = if (sections.isNotEmpty() && page.sections.isEmpty() && (page.videos.isNotEmpty() || page.playlists.isNotEmpty()))
-            listOf(com.hhst.youtubelite.explore.domain.ExploreSection(null, page.videos, playlists = page.playlists)) else page.sections
+            listOf(ExploreSection(null, page.videos, playlists = page.playlists)) else page.sections
         for (section in incomingSections) {
             val index = sections.indexOfFirst {
                 it.title == section.title && (it.videos.firstOrNull()?.id?.let { first ->
@@ -214,7 +293,7 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
             emptyAutoLoads = if (addedCards) 0 else current.emptyAutoLoads + 1)
     }
 
-    private fun com.hhst.youtubelite.explore.domain.ExplorePage.cardKeys(): Set<String> = buildSet {
+    private fun ExplorePage.cardKeys(): Set<String> = buildSet {
         videos.forEach { add("video:${it.id}") }
         playlists.forEach { add("playlist:${it.id}") }
         sections.forEach { section ->
@@ -252,7 +331,11 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
                     fillMissingAvatars(result.videos)
                 },
                 onFailure = { failure ->
-                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    if (failure is CancellationException) {
+                        if (request == generation && category == _uiState.value.category)
+                            updateShelf(index, key) { it.copy(append = AppendState.Failed) }
+                        throw failure
+                    }
                     if (request == generation && category == _uiState.value.category)
                         updateShelf(index, key) { it.copy(append = AppendState.Failed) }
                 },
@@ -262,7 +345,7 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
     }
 
     /** Applies [edit] only while the shelf still owns the cursor that launched the read. */
-    private fun updateShelf(index: Int, key: String, edit: (com.hhst.youtubelite.explore.domain.ExploreSection) -> com.hhst.youtubelite.explore.domain.ExploreSection) {
+    private fun updateShelf(index: Int, key: String, edit: (ExploreSection) -> ExploreSection) {
         val ready = _uiState.value.content as? ExploreContent.Ready ?: return
         val section = ready.page.sections.getOrNull(index) ?: return
         if (section.nextKey != key) return
@@ -272,10 +355,9 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
     }
 
     /**
-     * One coalesced directory read per channel; a real-missing channel keeps its
-     * null and the card's stable placeholder, never a perpetual loading state.
+     * One coalesced directory read per channel; a real-missing channel keeps its null and the card's stable placeholder, never a perpetual loading state.
      */
-    private fun fillMissingAvatars(items: List<com.hhst.youtubelite.home.domain.FeedItem.Video>) {
+    private fun fillMissingAvatars(items: List<FeedItem.Video>) {
         val directory = avatars ?: return
         val missing = items.filter { it.avatar == null && it.channelId.isNotBlank() }
             .distinctBy { it.channelId }.takeIf { it.isNotEmpty() } ?: return
@@ -285,7 +367,7 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
                 if (requestSession != sessionGeneration) return@resolveAll
                 fun patchContent(value: ExploreContent): ExploreContent {
                     val content = value as? ExploreContent.Ready ?: return value
-                    fun patch(videos: List<com.hhst.youtubelite.home.domain.FeedItem.Video>) = videos.map { item ->
+                    fun patch(videos: List<FeedItem.Video>) = videos.map { item ->
                         if (item.avatar == null && item.channelId == channelId) item.copy(avatar = avatar) else item
                     }
                     val page = content.page
@@ -301,18 +383,18 @@ class ExploreViewModel(private val repository: ExploreRepository, private val sc
 
 }
 
-class ExploreActivity : com.hhst.youtubelite.ui.ContentActivity() {
+class ExploreActivity : ContentActivity() {
     lateinit var exploreViewModel: ExploreViewModel
         private set
     var lastNavigationRequest: ExploreNavigationRequest? = null
         private set
 
     private val verificationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         // Cancelled verification keeps the card; a completed one grants one retry.
         if (result.resultCode == RESULT_OK) {
-            val challenge = result.data?.getStringExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE)
+            val challenge = result.data?.getStringExtra(TrafficVerificationActivity.EXTRA_CHALLENGE)
             if (challenge != null && exploreViewModel.uiState.value.verification?.challengeUrl == challenge) {
                 exploreViewModel.onAction(ExploreAction.DismissVerification)
                 exploreViewModel.onAction(ExploreAction.Retry)
@@ -323,16 +405,16 @@ class ExploreActivity : com.hhst.youtubelite.ui.ContentActivity() {
     override fun onResume() {
         super.onResume()
         // Explore sections are identity-scoped server-side (visitor vs account).
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
-            exploreViewModel.updateSession(com.hhst.youtubelite.data.media.MediaSession.snapshot().generation)
+        if (!ContentRepositories.fixtures(intent)) {
+            exploreViewModel.updateSession(MediaSession.snapshot().generation)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
-        enableEdgeToEdge(SystemBarStyle.light(Color.WHITE, Color.WHITE), SystemBarStyle.light(Color.WHITE, Color.WHITE))
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
+        enableThemedEdgeToEdge()
         val scenario = if (BuildConfig.DEBUG) ExploreScenario.parse(intent.getStringExtra(EXTRA_SCENARIO)) else ExploreScenario.Content
         val category = ExploreCategory.parse(intent.getStringExtra(EXTRA_CATEGORY))
         exploreViewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
@@ -341,8 +423,11 @@ class ExploreActivity : com.hhst.youtubelite.ui.ContentActivity() {
                 require(modelClass == ExploreViewModel::class.java)
                 val handle = extras.createSavedStateHandle()
                 if (!handle.contains("category")) handle["category"] = category.name
-                return ExploreViewModel(if (fixtures) ContentSource.fixtureCatalog!!.explore(scenario) else sources.explore, scenario, handle,
-                    if (fixtures) null else sources.avatars) as T
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.explore(scenario) ?: sources.explore()
+                return ExploreViewModel(repository, scenario, handle,
+                    if (fixtures) null else sources.avatars,
+                    snapshots = if (fixtures) null else sources.snapshots,
+                    snapshotIdentity = if (fixtures) { { null } } else PageSnapshotIdentity::current) as T
             }
         })[ExploreViewModel::class.java]
         lifecycleScope.launch {
@@ -352,11 +437,10 @@ class ExploreActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     when (request) {
                         is ExploreNavigationRequest.Watch -> launchNavigation(WatchActivity.intent(this@ExploreActivity, request.videoId))
                         is ExploreNavigationRequest.Channel -> launchNavigation(ChannelActivity.intent(this@ExploreActivity, request.channelId))
-                        is ExploreNavigationRequest.Playlist -> launchNavigation(com.hhst.youtubelite.playlist.PlaylistActivity.intent(this@ExploreActivity, request.playlistId))
+                        is ExploreNavigationRequest.Playlist -> launchNavigation(PlaylistActivity.intent(this@ExploreActivity, request.playlistId))
                         is ExploreNavigationRequest.OpenVerification -> verificationLauncher.launch(
-                            android.content.Intent(this@ExploreActivity, com.hhst.youtubelite.core.TrafficVerificationActivity::class.java)
-                                .putExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
-                        // No `else`: a new request type must fail to compile here.
+                            Intent(this@ExploreActivity, TrafficVerificationActivity::class.java)
+                                .putExtra(TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
                     }
                 }
             }
@@ -364,7 +448,7 @@ class ExploreActivity : com.hhst.youtubelite.ui.ContentActivity() {
         setAppContent {
             val state by exploreViewModel.uiState.collectAsStateWithLifecycle()
             ExploreScreen(state, exploreViewModel::onAction, onBack = { finish() },
-                modifier = Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)
+                modifier = Modifier.fillMaxSize().background(DesignTokens.Background)
                     .windowInsetsPadding(WindowInsets.safeDrawing))
         }
     }

@@ -31,11 +31,11 @@ class SidxParserTest {
             refs = listOf(Ref(size = 500, duration = 2000)),
         )
         val moof = box("moof", ByteArray(0))
-        val data = moof + sidx
-        val index = SidxParser.parse(data, 100L)!!
+        val bytes = moof + sidx
+        val index = SidxParser.parse(bytes, 100L)!!
         assertEquals(1, index.length)
         assertEquals(500, index.sizes[0])
-        assertEquals(100L + data.size, index.offsets[0])
+        assertEquals(100L + bytes.size, index.offsets[0])
     }
 
     @Test

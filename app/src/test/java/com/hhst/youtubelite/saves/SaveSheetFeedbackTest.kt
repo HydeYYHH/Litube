@@ -4,6 +4,7 @@ import com.hhst.youtubelite.core.AppNotice
 import com.hhst.youtubelite.saves.domain.SaveChoice
 import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.saves.presentation.SaveSheetController
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.*
@@ -17,11 +18,15 @@ class SaveSheetFeedbackTest {
         var fail = false
         var calls = 0
         override suspend fun choices(videoId: String) = listOf(SaveChoice("p", "Playlist", false))
-        override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) { gate.await() }
+        override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) {
+            calls++
+            gate.await()
+            if (fail) throw IOException("offline")
+        }
         override suspend fun create(title: String, description: String, videoId: String): SaveChoice {
             calls++
             gate.await()
-            if (fail) throw java.io.IOException("offline")
+            if (fail) throw IOException("offline")
             return SaveChoice("created", title, true)
         }
         override suspend fun saveWatchLater(videoId: String) { calls++; gate.await() }
@@ -69,5 +74,24 @@ class SaveSheetFeedbackTest {
         saves.gate.complete(Unit)
         runCurrent()
         assertTrue(sheet.writes.pending.value.isEmpty())
+    }
+
+    @Test fun toggleUpdatesOptimisticallyAndRollsBackOnFailure() = runTest {
+        val saves = Saves()
+        val notices = mutableListOf<AppNotice>()
+        val sheet = SaveSheetController(saves, this, notices::add)
+        sheet.open("v")
+        runCurrent()
+        val choice = sheet.state.value!!.choices!!.single()
+        assertFalse(choice.contains)
+        sheet.toggle(choice)
+        assertTrue(sheet.state.value!!.pending)
+        assertTrue(sheet.state.value!!.choices!!.single().contains)
+        saves.fail = true
+        saves.gate.complete(Unit)
+        runCurrent()
+        assertFalse(sheet.state.value!!.pending)
+        assertFalse(sheet.state.value!!.choices!!.single().contains)
+        assertEquals(1, notices.size)
     }
 }

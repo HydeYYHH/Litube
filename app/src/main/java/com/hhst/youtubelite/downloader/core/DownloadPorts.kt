@@ -19,9 +19,7 @@ sealed class DownloadResolveOutcome {
     data object Ignored : DownloadResolveOutcome()
 }
 
-/**
- * Resolved byte source. URLs are not identity; [resourceIdentity] is the `dl:` key.
- */
+/** Resolved byte source; URLs are not identity — [resourceIdentity] is the `dl:` key. */
 data class DownloadComponentSource(
     val assetKind: AssetKind,
     val componentKind: InputComponentKind,
@@ -38,9 +36,7 @@ data class DownloadComponentSource(
     @Transient val requestPlan: MediaRequestPlan? = null,
 )
 
-/**
- * Byte-range HTTP. Pause/cancel must drop the current request while keeping verified chunks.
- */
+/** Byte-range HTTP: pause/cancel drops the current request while keeping verified chunks. */
 interface DownloadTransport {
     fun cancelInFlight(taskId: String)
     suspend fun downloadComponent(
@@ -64,7 +60,6 @@ sealed class TransferResult {
     data class Failed(val reason: String) : TransferResult()
 }
 
-/** Sample-based mux / verify. */
 interface DownloadFinalizer {
     suspend fun muxAndVerify(
         inputs: List<File>,
@@ -80,10 +75,7 @@ sealed class MuxResult {
     data object Interrupted : MuxResult()
 }
 
-/**
- * Production is WorkManager (API 26–33) / UIDT (API 34+) plus a network-free FinalizeWorker;
- * JVM tests may keep an in-process scheduler.
- */
+/** Production is WorkManager (API 26–33) / UIDT (API 34+) plus a network-free FinalizeWorker; JVM tests may keep an in-process scheduler. */
 interface DownloadScheduler {
     suspend fun schedule(taskId: String)
     suspend fun cancel(taskId: String)

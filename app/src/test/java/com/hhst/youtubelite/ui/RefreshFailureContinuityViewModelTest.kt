@@ -10,6 +10,7 @@ import com.hhst.youtubelite.playlist.domain.*
 import com.hhst.youtubelite.playlist.presentation.PlaylistViewModel
 import com.hhst.youtubelite.search.domain.*
 import com.hhst.youtubelite.search.presentation.SearchResultsViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -38,9 +39,11 @@ class RefreshFailureContinuityViewModelTest {
         val painted = vm.uiState.value.content
         fail = true
         vm.onAction(SearchAction.Retry)
-        assertEquals(SearchContent.Loading, vm.uiState.value.content)
+        assertEquals(painted, vm.uiState.value.content)
+        assertTrue(vm.uiState.value.refreshing)
         advanceUntilIdle()
         assertEquals(painted, vm.uiState.value.content)
+        assertFalse(vm.uiState.value.refreshing)
         assertTrue(vm.actionNotices.first() is AppNotice.Message)
         fail = false
         title = "Updated"
@@ -71,9 +74,11 @@ class RefreshFailureContinuityViewModelTest {
         val painted = vm.uiState.value.content
         fail = true
         vm.onAction(PlaylistAction.Retry)
-        assertEquals(PlaylistContent.Loading, vm.uiState.value.content)
+        assertEquals(painted, vm.uiState.value.content)
+        assertTrue(vm.uiState.value.refreshing)
         advanceUntilIdle()
         assertEquals(painted, vm.uiState.value.content)
+        assertFalse(vm.uiState.value.refreshing)
         assertTrue(vm.actionNotices.first() is AppNotice.Message)
         fail = false
         vm.onAction(PlaylistAction.Retry)
@@ -102,9 +107,11 @@ class RefreshFailureContinuityViewModelTest {
         val painted = vm.uiState.value.content
         fail = true
         vm.onAction(ChannelAction.Retry)
-        assertEquals(ChannelContent.Loading, vm.uiState.value.content)
+        assertEquals(painted, vm.uiState.value.content)
+        assertTrue(vm.uiState.value.refreshing)
         advanceUntilIdle()
         assertEquals(painted, vm.uiState.value.content)
+        assertFalse(vm.uiState.value.refreshing)
         assertTrue(vm.actionNotices.first() is AppNotice.Message)
         fail = false
         vm.onAction(ChannelAction.Retry)
@@ -210,7 +217,7 @@ class RefreshFailureContinuityViewModelTest {
     @Test fun channelWholeRefreshFailureResumesAnInterruptedVisibleSectionRead() = runTest {
         var failPage = false
         var sectionReads = 0
-        val firstSection = kotlinx.coroutines.CompletableDeferred<ChannelShortsPage>()
+        val firstSection = CompletableDeferred<ChannelShortsPage>()
         val base = FixtureChannelRepository()
         val repository = object : ChannelRepository by base {
             override suspend fun channel(channelId: String): ChannelPage {

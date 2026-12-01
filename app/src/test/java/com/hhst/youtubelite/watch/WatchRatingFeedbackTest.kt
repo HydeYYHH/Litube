@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.watch
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+
 import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.core.AppNotice
 import com.hhst.youtubelite.data.media.MediaClient
@@ -52,19 +54,22 @@ class WatchRatingFeedbackTest {
             val gate = CompletableDeferred<Unit>()
             val vm = model(initial, actions = actions { _, _ -> gate.await() })
             advanceUntilIdle()
+            val next = if (initial == selection) VideoRating.None else selection
+            val expectedLikes = (100 + (if (next == VideoRating.Like) 1 else 0) - (if (initial == VideoRating.Like) 1 else 0)).toString()
+            val expectedDislikes = (10 + (if (next == VideoRating.Dislike) 1 else 0) - (if (initial == VideoRating.Dislike) 1 else 0)).toString()
             vm.onAction(if (selection == VideoRating.Like) WatchAction.Like else WatchAction.Dislike)
             runCurrent()
-            assertEquals(initial, vm.video().rating)
-            assertEquals("100", vm.video().likeCount)
-            assertEquals("10", vm.video().dislikeCount)
-            assertTrue(vm.uiState.value.actionPending)
+            // Optimistic UI updates rating and aggregate counts immediately while keeping pending lock.
+            assertEquals(next, vm.video().rating)
+            assertEquals(expectedLikes, vm.video().likeCount)
+            assertEquals(expectedDislikes, vm.video().dislikeCount)
+            assertTrue(vm.uiState.value.ratingPending)
             gate.complete(Unit)
             advanceUntilIdle()
-            val next = if (initial == selection) VideoRating.None else selection
             assertEquals(next, vm.video().rating)
-            assertEquals((100 + (if (next == VideoRating.Like) 1 else 0) - (if (initial == VideoRating.Like) 1 else 0)).toString(), vm.video().likeCount)
-            assertEquals((10 + (if (next == VideoRating.Dislike) 1 else 0) - (if (initial == VideoRating.Dislike) 1 else 0)).toString(), vm.video().dislikeCount)
-            assertFalse(vm.uiState.value.actionPending)
+            assertEquals(expectedLikes, vm.video().likeCount)
+            assertEquals(expectedDislikes, vm.video().dislikeCount)
+            assertFalse(vm.uiState.value.ratingPending)
         }
     }
 
@@ -129,12 +134,12 @@ class WatchRatingFeedbackTest {
 
     private fun client(server: MockWebServer) = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
         chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
-    }.build()) { RequestContext(accountId = "account", accessToken = "access", generation = 7) }
+    }.build()) { RequestContext(accountId = "account", webSession = WebSession("SAPISID=" + "access"), generation = 7) }
 
     @Test fun anActualWriteAndMatchingServerReadbackUpdateTheOrdinaryVideo() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"responseContext":{}}"""))
-            server.enqueue(MockResponse().setBody("""{"likeStatusEntity":{"likeStatus":"LIKE"}}"""))
+            server.enqueue(MockResponse().setBody("""{"videoDetails":{"videoId":"abcdefghijk","title":"Video"},"likeStatusEntity":{"likeStatus":"LIKE"}}"""))
             val vm = model(actions = MediaVideoActions(client(server)))
             dispatcher.scheduler.advanceUntilIdle()
             vm.onAction(WatchAction.Like)
@@ -151,7 +156,7 @@ class WatchRatingFeedbackTest {
         MockWebServer().use { server ->
             repeat(2) {
                 server.enqueue(MockResponse().setBody("""{"responseContext":{}}"""))
-                repeat(2) { server.enqueue(MockResponse().setBody("""{"likeStatusEntity":{"likeStatus":"INDIFFERENT"}}""")) }
+                repeat(2) { server.enqueue(MockResponse().setBody("""{"videoDetails":{"videoId":"abcdefghijk","title":"Video"},"likeStatusEntity":{"likeStatus":"INDIFFERENT"}}""")) }
             }
             val vm = model(actions = MediaVideoActions(client(server)))
             dispatcher.scheduler.advanceUntilIdle()
@@ -169,7 +174,7 @@ class WatchRatingFeedbackTest {
     private suspend fun awaitAction(vm: WatchViewModel) {
         dispatcher.scheduler.runCurrent()
         withTimeout(5_000) {
-            while (vm.uiState.value.actionPending) {
+            while (vm.uiState.value.ratingPending) {
                 delay(10)
                 dispatcher.scheduler.advanceTimeBy(10)
                 dispatcher.scheduler.runCurrent()

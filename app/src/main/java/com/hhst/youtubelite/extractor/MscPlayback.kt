@@ -1,19 +1,26 @@
 package com.hhst.youtubelite.extractor
 
+import com.hhst.youtubelite.data.media.SharedWatchReads
 import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.extension.PrefStore
+import com.liskovsoft.youtubeapi.videoinfo.V2.ClientQueueKey
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlaybackForm
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlaybackPreference
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlaybackLoad
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlaybackSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerAccessRestriction
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerChallenge
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerChallengeRequest
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerClient
-import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerLoadAttempt
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerClientQueues
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerFormat
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerLoadAttempt
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerScript
-import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerSolver
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerScriptProvider
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerSolver
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerToken
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTokenProvider
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTokenRequest
@@ -21,46 +28,75 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.ReadResult
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import com.liskovsoft.youtubeapi.videoinfo.V2.SignIn
 import com.liskovsoft.youtubeapi.videoinfo.V2.TokenPurpose
-import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch
+import com.liskovsoft.youtubeapi.videoinfo.V2.playerUserAgent
 import com.liskovsoft.youtubeapi.videoinfo.V2.transportError
 import java.io.IOException
 
-/**
- * Adapters publish the active task through a thread-local so the synchronous
- * core path stays cancellable and diagnostics stay bound.
- */
+/** Adapters publish the active task through a thread-local so the synchronous core path stays cancellable and diagnostics stay bound. */
 class MscPlayback(
     private val solver: SignatureSolver,
     private val tokens: PoTokenMinter,
     private val identity: () -> RequestContext = { RequestContext() },
-    private val onAnonymousVisitor: (String?, Long) -> Unit = { _, _ -> },
-    private val sharedWatchReads: com.hhst.youtubelite.data.media.SharedWatchReads? = null,
+    private val sharedWatchReads: SharedWatchReads? = null,
+    private val clientOrderStore: PrefStore? = null,
 ) {
     private class Task(var context: ExtractionContext, val videoId: String) {
         val attempts = mutableListOf<PlayerLoadAttempt>()
         fun webContext(): ExtractionContext = context.withWebConfiguration().also { context = it }
     }
 
-    private val active = ThreadLocal<Task?>()
+    private val active = InheritableThreadLocal<Task?>()
     private val transport = HttpClientBridge()
+    private val clientQueues = PlayerClientQueues(
+        vodFirst = PlayerClient.VISIONOS,
+        onChange = { key, order -> persistQueueOrder(key, order) },
+        liveFirst = PlayerClient.VISIONOS,
+    ).also { restoreQueueOrders(it) }
+
+    private fun queueStoreKey(key: ClientQueueKey) = "perf:client_queue:${key.signIn.name}:${key.form.name}"
+
+    private fun persistQueueOrder(key: ClientQueueKey, order: List<PlayerClient>) {
+        val store = clientOrderStore ?: return
+        val encoded = "${System.currentTimeMillis()}|${order.joinToString(",") { it.name }}"
+        runCatching { store.putString(queueStoreKey(key), encoded) }
+    }
+
+    private fun restoreQueueOrders(queues: PlayerClientQueues) {
+        val store = clientOrderStore ?: return
+        val now = System.currentTimeMillis()
+        val restored = HashMap<ClientQueueKey, List<PlayerClient>>()
+        for (signIn in SignIn.entries) for (form in PlaybackForm.entries) {
+            val key = ClientQueueKey(signIn, form)
+            val raw = store.getString(queueStoreKey(key), "").takeIf { it.isNotBlank() } ?: continue
+            val parts = raw.split('|', limit = 2)
+            val savedAt = parts.getOrNull(0)?.toLongOrNull() ?: continue
+            if (now - savedAt > CLIENT_ORDER_TTL_MS) continue
+            val clients = parts.getOrNull(1).orEmpty().split(',')
+                .mapNotNull { name -> PlayerClient.entries.firstOrNull { it.name == name } }
+            if (clients.isNotEmpty()) restored[key] = clients
+        }
+        if (restored.isNotEmpty()) queues.restore(restored)
+    }
 
     val session: PlaybackSession = PlaybackSession(
         http = transport,
         solver = SolverAdapter(),
         tokens = TokenAdapter(),
         scripts = ScriptProvider(),
-        // Ordinary VOD can start from direct DASH without paying for a web media token and
-        // remote HLS playlists. Keep the account-bearing clients in the same fallback queue:
-        // content that needs them still resolves with the original account context.
-        queues = com.liskovsoft.youtubeapi.videoinfo.V2.PlayerClientQueues(PlayerClient.VISIONOS),
+        // Keep account-bearing clients in the same fallback queue: content that needs them still resolves with the original account context.
+        queues = clientQueues,
         onAttempt = { attempt ->
             active.get()?.let { task ->
                 task.attempts += attempt
                 task.context.diagnostics.event("player-response", mapClient(attempt.client).name,
-                    "${attempt.status ?: "UNKNOWN"}:${attempt.error?.code ?: "PLAYABLE"}",
+                    "${PlaybackDiagnosticCodes.status(attempt.status)}:${PlaybackDiagnosticCodes.code(attempt.error?.code)}",
                     attempt.elapsedMs, attempt.error?.status ?: 0)
+                task.context.diagnostics.event("player-failure", mapClient(attempt.client).name,
+                    "${attempt.error?.kind?.name ?: "NONE"}:${PlaybackDiagnosticCodes.code(attempt.error?.code)}:${PlaybackDiagnosticCodes.cause(attempt.error?.cause)}",
+                    0, attempt.error?.status ?: 0)
             }
         },
     )
@@ -71,8 +107,7 @@ class MscPlayback(
                 deferred: Set<StreamClient>): Resolved {
         val task = Task(context, videoId)
         withTask(task) {
-            // The demand gates acceptance, never caps selection: local track
-            // selection pins quality from the whole returned pool.
+            // The demand gates acceptance, never caps selection: local track selection pins quality from the whole returned pool.
             val preference = PlaybackPreference(
                 maxHeight = Int.MAX_VALUE,
                 audioId = demand?.audioTrack?.takeIf { it.isNotBlank() },
@@ -81,17 +116,26 @@ class MscPlayback(
                 allowSabr = false,
             )
             val request = requestContext(context)
+            val detailsProducer = sharedWatchReads?.beginPlayerDetails(videoId, request)
+            try {
             fun failure(error: RequestError) = PlaybackResolutionException(error, PlaybackResolutionDiagnostics(
                 if (request.signedIn) "AUTHENTICATED" else "ANONYMOUS",
                 task.context.session.configurationSource, task.context.session.networkGeneration, task.attempts.takeLast(12)))
-            fun load() = session.load(videoId, request, preference, fresh = fresh,
-                includeMuxedFloor = context.catalog || fresh, deferred = deferred.map(::toPlayerClient).toSet(),
-                cacheNamespace = playbackCacheNamespace(context))
+            fun load(): ReadResult<PlaybackLoad> {
+                val started = System.nanoTime()
+                try {
+                    return session.load(videoId, request, preference, fresh = fresh,
+                        includeMuxedFloor = context.catalog || fresh, deferred = deferred.map(::toPlayerClient).toSet(),
+                        cacheNamespace = playbackCacheNamespace(context))
+                } finally {
+                    context.diagnostics.event("playback-load", "MSC", "COMPLETE",
+                        (System.nanoTime() - started) / 1_000_000, 0)
+                }
+            }
             var loaded = load()
             context.check()
             if (!fresh && loaded.error?.kind == RequestFailure.CANCELLED && task.attempts.isEmpty()) {
-                // MSC can share work across different extraction demands. A cancelled
-                // speculative owner must not cancel this still-current foreground task.
+                // A cancelled speculative owner must not cancel this still-current foreground task.
                 context.diagnostics.event("stream-shared-owner", "MSC", "CANCELLED_RESTART", 0, 0)
                 loaded = load()
                 context.check()
@@ -101,6 +145,7 @@ class MscPlayback(
             val value = loaded.value!!
             val answer = value.answer ?: throw failure(
                 loaded.error ?: RequestError(RequestFailure.UNSUPPORTED, "no_playable_source"))
+            sharedWatchReads?.completePlayerDetails(detailsProducer, answer.details)
             if (answer.muxedFormats.none { !it.url.isNullOrBlank() } &&
                 answer.adaptiveFormats.none { !it.url.isNullOrBlank() } &&
                 answer.hlsUrl.isNullOrBlank() && answer.dashUrl.isNullOrBlank()
@@ -111,10 +156,12 @@ class MscPlayback(
             }
             // Cached loads may skip the script adapter that normally prepares this identity.
             if (value.client !in setOf(PlayerClient.VISIONOS, PlayerClient.ANDROID_VR)) task.webContext()
+            val mapStarted = System.nanoTime()
             val stream = mapStream(value, task.context)
-            // A playable fallback (notably muxed HLS) can omit the audio catalog.
-            // Catalog reads may probe one other client; startup never waits for it.
-            if (context.catalog && !answer.live && stream.namedAudioTracks() < 2) {
+            context.diagnostics.event("stream-map", "MSC", "COMPLETE",
+                (System.nanoTime() - mapStarted) / 1_000_000, 0)
+            // A playable fallback (notably muxed HLS) can omit the audio catalog; catalog probes never block startup.
+            if (context.catalog && !answer.live && (preference.audioOnly || stream.namedAudioTracks() < 2)) {
                 val alternate = if (value.client == PlayerClient.VISIONOS) PlayerClient.WEB_SAFARI else PlayerClient.VISIONOS
                 val supplement = session.load(videoId, request, preference, fresh = false,
                     excluded = PlayerClient.entries.filter { it != alternate }.toSet(), includeMuxedFloor = false,
@@ -125,6 +172,9 @@ class MscPlayback(
                 }
             }
             return Resolved(mapMetadata(videoId, answer), stream)
+            } finally {
+                sharedWatchReads?.abandonPlayerDetails(detailsProducer)
+            }
         }
     }
 
@@ -136,7 +186,10 @@ class MscPlayback(
 
     fun chapters(videoId: String, context: ExtractionContext): List<Chapter> {
         withTask(Task(context, videoId)) {
-            val requestContext = requestContext(context)
+            context.check()
+            // Share the app's Watch read without the player's supplemental visitor identity.
+            val requestContext = context.session.requestContext ?: identity()
+            context.check()
             val watched = sharedWatchReads?.read(videoId, requestContext, transport, fresh = false, load = { id, ctx, http -> loadWatch(id, ctx, http = http) })
                 ?: loadWatch(videoId, requestContext, http = transport)
             if (!watched.ok) return emptyList()
@@ -158,18 +211,11 @@ class MscPlayback(
 
     fun requestContext(context: ExtractionContext): RequestContext {
         context.check()
-        val account = identity()
+        val account = context.session.requestContext ?: identity()
         context.check()
         val sessionSnapshot = context.session
-        if (!account.signedIn && account.visitor.isNullOrBlank() && sessionSnapshot.account == WebAccount.ANONYMOUS) {
-            onAnonymousVisitor(sessionSnapshot.visitorData, account.generation)
-        }
-        val cookies = sessionSnapshot.cookies(YoutubeSessionProvider.ORIGIN)
-        val web = cookies.takeIf { sessionSnapshot.account != WebAccount.ANONYMOUS && it.isNotEmpty() }
-            ?.let { WebSession(it, sessionSnapshot.accountIndex) }
         return account.copy(
-            visitor = account.visitor ?: sessionSnapshot.visitorData,
-            webSession = if (account.signedIn) null else web,
+            visitor = account.visitor ?: sessionSnapshot.visitorData.takeIf { sessionSnapshot.account == WebAccount.ANONYMOUS || account.signedIn },
         )
     }
 
@@ -178,9 +224,8 @@ class MscPlayback(
             val task = active.get() ?: throw IOException("playback_bridge_idle")
             val context = task.context
             val headers = request.headers.toMutableMap().apply {
-                // WEB tokens are minted under the captured browser identity. Do not send
-                // /player with a hardcoded desktop UA and then read media with another UA.
-                if (get("User-Agent") == com.liskovsoft.youtubeapi.videoinfo.V2.playerUserAgent(PlayerClient.WEB)) {
+                // WEB tokens are minted under the captured browser identity; do not pair a desktop-UA /player with a different media-read UA.
+                if (get("User-Agent") == playerUserAgent(PlayerClient.WEB)) {
                     put("User-Agent", StreamClient.WEB.userAgent(context.session))
                 }
             }.mapValues { listOf(it.value) }
@@ -205,34 +250,46 @@ class MscPlayback(
             val task = active.get() ?: return null
             val client = mapClient(request.client)
             if (!client.webTokens) return null
-            val context = task.webContext()
-            val purpose = when (request.purpose) {
-                TokenPurpose.PLAYER -> PoTokenMinter.Purpose.PLAYER
-                TokenPurpose.MEDIA -> PoTokenMinter.Purpose.GVS
-                TokenPurpose.SUBTITLE -> PoTokenMinter.Purpose.SUBS
+            val started = System.nanoTime()
+            var outcome = "UNAVAILABLE"
+            try {
+                val context = task.webContext()
+                val purpose = when (request.purpose) {
+                    TokenPurpose.PLAYER -> PoTokenMinter.Purpose.PLAYER
+                    TokenPurpose.MEDIA -> PoTokenMinter.Purpose.GVS
+                    TokenPurpose.SUBTITLE -> PoTokenMinter.Purpose.SUBS
+                }
+                // Media tokens use the player request's identity; player and subtitle tokens bind to the video.
+                val video = purpose != PoTokenMinter.Purpose.GVS || context.session.videoBoundGvs
+                val binding = when {
+                    video -> PoTokenMinter.Binding.VIDEO
+                    context.session.account == WebAccount.ANONYMOUS -> PoTokenMinter.Binding.VISITOR
+                    else -> PoTokenMinter.Binding.DATA_SYNC
+                }
+                val identifier = when (binding) {
+                    PoTokenMinter.Binding.VIDEO -> task.videoId
+                    PoTokenMinter.Binding.VISITOR -> request.context.visitor ?: context.session.visitorData
+                    PoTokenMinter.Binding.DATA_SYNC -> context.session.dataSyncId
+                } ?: return null
+                if (identifier.isBlank()) return null
+                val minted = try {
+                    tokens.mint(PoTokenMinter.TokenRequest(purpose, client, MediaProtocol.HTTPS,
+                        binding, identifier, context.session.scope()), context)
+                } catch (_: IOException) {
+                    outcome = "IO"
+                    AppLog.event(AppLog.Category.EXTRACTOR, "po_token_unavailable",
+                        mapOf("purpose" to purpose.name, "client" to client.name))
+                    return null
+                }
+                outcome = "MINTED"
+                return PlayerToken(minted.value, minted.expiresAtMillis)
+            } catch (failure: Throwable) {
+                outcome = "FAILED"
+                throw failure
+            } finally {
+                task.context.diagnostics.event("token-attempt", client.name, "${request.purpose}:$outcome",
+                    (System.nanoTime() - started) / 1_000_000, 0)
             }
-            // Media tokens use the player request's identity; player and subtitle tokens bind to the video.
-            val video = purpose != PoTokenMinter.Purpose.GVS || context.session.videoBoundGvs
-            val binding = when {
-                video -> PoTokenMinter.Binding.VIDEO
-                context.session.account == WebAccount.ANONYMOUS -> PoTokenMinter.Binding.VISITOR
-                else -> PoTokenMinter.Binding.DATA_SYNC
-            }
-            val identifier = when (binding) {
-                PoTokenMinter.Binding.VIDEO -> task.videoId
-                PoTokenMinter.Binding.VISITOR -> request.context.visitor ?: context.session.visitorData
-                PoTokenMinter.Binding.DATA_SYNC -> context.session.dataSyncId
-            } ?: return null
-            if (identifier.isBlank()) return null
-            val minted = try {
-                tokens.mint(PoTokenMinter.TokenRequest(purpose, client, MediaProtocol.HTTPS,
-                    binding, identifier, context.session.scope()), context)
-            } catch (_: IOException) {
-                AppLog.event(AppLog.Category.EXTRACTOR, "po_token_unavailable",
-                    mapOf("purpose" to purpose.name, "client" to client.name))
-                return null
-            }
-            return PlayerToken(minted.value, minted.expiresAtMillis)
         }
     }
 
@@ -257,6 +314,7 @@ class MscPlayback(
     }
 
     companion object {
+        private const val CLIENT_ORDER_TTL_MS = 30 * 60_000L
         fun mapClient(client: PlayerClient): StreamClient = when (client) {
             PlayerClient.VISIONOS -> StreamClient.VISIONOS
             PlayerClient.WEB -> StreamClient.WEB
@@ -309,10 +367,9 @@ class PlaybackResolutionException(val error: RequestError, val diagnostics: Play
         if (error.kind != RequestFailure.UNSUPPORTED || attempts.any {
                 it.status == "OK" || it.error?.kind == RequestFailure.AUTH || it.error?.status in listOf(401, 403)
             }) return false
-        val paid = attempts.filter { it.restriction == com.liskovsoft.youtubeapi.videoinfo.V2.PlayerAccessRestriction.PAYMENT_REQUIRED }
-        val login = attempts.filter { it.restriction == com.liskovsoft.youtubeapi.videoinfo.V2.PlayerAccessRestriction.LOGIN_REQUIRED }
-        // An authenticated denial can establish payment even when an anonymous
-        // client requested age/sign-in verification. A real auth failure cannot.
+        val paid = attempts.filter { it.restriction == PlayerAccessRestriction.PAYMENT_REQUIRED }
+        val login = attempts.filter { it.restriction == PlayerAccessRestriction.LOGIN_REQUIRED }
+        // An authenticated denial can establish payment even when an anonymous client asked for age/sign-in verification; a real auth failure cannot.
         return login.none { it.authenticated } &&
             (paid.any { it.authenticated } || (paid.isNotEmpty() && login.isEmpty()))
     }

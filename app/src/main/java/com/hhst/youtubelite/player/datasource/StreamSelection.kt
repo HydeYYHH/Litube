@@ -33,8 +33,29 @@ object StreamSelection {
         }
     }
 
-    fun selectAudio(formats: List<Format>, preferredKey: String? = null): Format? =
-        audioCandidates(formats, preferredKey).maxByOrNull { it.bitrate }
+    /** Nearest lower audio bitrate to [preferredBitrate] (bps), else smallest step up; null selects highest. */
+    fun selectAudioBitrate(candidates: List<Format>, preferredBitrate: Int?): Format? {
+        if (candidates.isEmpty()) return null
+        val target = preferredBitrate?.takeIf { it > 0 } ?: return candidates.maxByOrNull { it.bitrate }
+        val atOrBelow = candidates.filter { it.bitrate in 1..target }.maxByOrNull { it.bitrate }
+        if (atOrBelow != null) return atOrBelow
+        return candidates.filter { it.bitrate > 0 }.minByOrNull { it.bitrate } ?: candidates.maxByOrNull { it.bitrate }
+    }
+
+    @JvmOverloads
+    fun selectAudio(formats: List<Format>, preferredKey: String? = null, preferredBitrate: Int? = null): Format? =
+        selectAudioBitrate(audioCandidates(formats, preferredKey), preferredBitrate)
+
+    /** Distinct playable audio bitrates (bps) for the chosen track, sorted descending and deduped per kbps. */
+    fun audioQualities(formats: List<Format>, preferredKey: String? = null, allowAndroidVr: Boolean = false): List<Int> {
+        val pool = directAudioFormats(formats, preferredKey, allowAndroidVr)
+        return pool.map { it.bitrate }.filter { it > 0 }
+            .sortedDescending()
+            .distinctBy { (it + 500) / 1000 }
+    }
+
+    internal fun directAudioFormats(formats: List<Format>, preferredKey: String?, allowAndroidVr: Boolean = false) =
+        preferPlayable(audioCandidates(formats.filter { it.audioOnly }, preferredKey), allowAndroidVr)
 
     fun filterBest(formats: List<Format>): List<Format> {
         if (formats.isEmpty()) return emptyList()
@@ -55,29 +76,63 @@ object StreamSelection {
             val potB = hasPoToken(b)
             if (potA != potB) return potA
         }
+        val hwA = CodecCapabilities.isHardwareDecodable(a)
+        val hwB = CodecCapabilities.isHardwareDecodable(b)
+        if (hwA != hwB) return hwA
+        // Prefer standard SDR over 10-bit HDR in dedup (HDR uses 1.7x-3.6x bitrate).
+        val hdrA = isHdr(a)
+        val hdrB = isHdr(b)
+        if (hdrA != hdrB) return !hdrA
         val pa = codecPriority(a.codec)
         val pb = codecPriority(b.codec)
         if (pa != pb) return pa > pb
         if (a.fps != b.fps) return a.fps > b.fps
-        return a.bitrate > b.bitrate
+        return if (a.bitrate > 0 && b.bitrate > 0) a.bitrate < b.bitrate else a.bitrate > b.bitrate
     }
 
+    /** Identifies 10/12-bit HDR streams by quality label, known YouTube HDR itags, or RFC 6381 codec profile. */
+    fun isHdr(format: Format): Boolean {
+        if (format.qualityLabel?.contains("HDR", ignoreCase = true) == true) return true
+        if (format.itag in HDR_ITAGS) return true
+        val codec = format.codec?.lowercase() ?: return false
+        if (codec.startsWith("vp09.02.") || codec.startsWith("vp09.03.")) return true
+        if (codec.startsWith("av01.")) {
+            val bitDepth = codec.split('.').getOrNull(3)
+            if (bitDepth == "10" || bitDepth == "12") return true
+        }
+        if (codec.startsWith("hev1.2.") || codec.startsWith("hvc1.2.")) return true
+        return false
+    }
+
+    private val HDR_ITAGS = setOf(
+        330, 331, 332, 333, 334, 335, 336, 337, // VP9 60fps HDR (144p..2160p)
+        694, 695, 696, 697, 698, 699, 700, 701, 702, // AV1 60fps HDR (144p..4320p)
+    )
+
     /**
-     * Playback-stable pool: decodable first, poToken first, then anything except
-     * ANDROID_VR (pot-less ANDROID_VR 403s mid-stream — last resort only). Empty
-     * when nothing is hardware-decodable so the caller fails fast into re-extract /
-     * client exclusion instead of handing ExoPlayer an undecodable rep.
+     * Decodable first, poToken first, then anything except ANDROID_VR (pot-less ANDROID_VR
+     * 403s mid-stream). Empty when nothing is decodable so the caller fails fast into re-extract.
      */
     fun preferPlayable(formats: List<Format>, allowAndroidVr: Boolean = false): List<Format> {
-        val decodable = formats.filter(CodecCapabilities::isDecodable)
-        if (decodable.any { it.requestPlan != null }) return decodable.filter { it.requestPlan != null }
-        val withPot = decodable.filter(::hasPoToken)
+        return preferTransport(formats.filter(CodecCapabilities::isDecodable), allowAndroidVr)
+    }
+
+    /** Preserve the transport-qualified catalog; decoder support only steers automatic selection. */
+    fun preferTransport(formats: List<Format>, allowAndroidVr: Boolean = false): List<Format> {
+        if (formats.any { it.requestPlan != null }) return formats.filter { it.requestPlan != null }
+        val withPot = formats.filter(::hasPoToken)
         if (withPot.isNotEmpty()) return withPot
-        val stable = decodable.filter { !isAndroidVr(it) }
+        val stable = formats.filter { !isAndroidVr(it) }
         if (stable.isNotEmpty()) return stable
-        if (allowAndroidVr && decodable.isNotEmpty()) return decodable
+        if (allowAndroidVr && formats.isNotEmpty()) return formats
         return emptyList()
     }
+
+    internal fun videoCatalog(formats: List<Format>): List<Format> = filterBest(
+        formats.groupBy { it.height to it.fps }.values.flatMap { alternatives ->
+            alternatives.filter(CodecCapabilities::isDecodable).ifEmpty { alternatives }
+        },
+    )
 
     fun hasPoToken(format: Format): Boolean {
         val url = format.url
@@ -89,10 +144,8 @@ object StreamSelection {
     fun isMuxed(format: Format): Boolean = !format.videoOnly && !format.audioOnly
 
     /**
-     * True when the format's minting client serves adaptive URLs without the ~64 s
-     * read window pot-less IOS/ANDROID/WEB URLs are throttled by. As of 2026-08
-     * VISIONOS is the only such client; ANDROID carries only the window-exempt
-     * muxed itag 18.
+     * True when the minting client serves adaptive URLs without the ~64 s read window that
+     * pot-less IOS/ANDROID/WEB URLs are throttled by. As of 2026-08 only VISIONOS qualifies.
      */
     fun isWindowExempt(format: Format): Boolean =
         streamingClient(format.url) == "VISIONOS" || hasPoToken(format)
@@ -112,13 +165,13 @@ object StreamSelection {
     fun codecPriority(codec: String?): Int {
         val lower = codec?.lowercase() ?: return 0
         return when {
-            lower.startsWith("avc") || lower.startsWith("h264") -> 4
+            lower.contains("av01") || lower.contains("av1") -> 4
             // VP9 arrives as "vp9" or RFC 6381 ("vp09.00.10.08" — no "vp9" substring).
             lower.startsWith("vp9") || lower.startsWith("vp09") || lower.contains("vp8") -> 3
             // HEVC arrives as h265/hevc or RFC 6381 ("hev1.1.6.L93").
             lower.contains("h265") || lower.contains("hevc") ||
                 lower.startsWith("hvc1") || lower.startsWith("hev1") -> 2
-            lower.contains("av01") || lower.contains("av1") -> 1
+            lower.startsWith("avc") || lower.startsWith("h264") -> 1
             else -> 0
         }
     }

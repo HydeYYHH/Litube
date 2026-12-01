@@ -151,24 +151,6 @@ interface DownloadsDao {
     @Query("SELECT * FROM dl_schedule WHERE taskId IN (:taskIds)")
     suspend fun schedulesForTasks(taskIds: List<String>): List<ScheduleEntity>
 
-    @Query("SELECT * FROM dl_batch")
-    suspend fun allBatches(): List<BatchEntity>
-
-    @Query("SELECT * FROM dl_item")
-    suspend fun allItems(): List<ItemEntity>
-
-    @Query("SELECT * FROM dl_asset")
-    suspend fun allAssets(): List<AssetEntity>
-
-    @Query("SELECT * FROM dl_component")
-    suspend fun allComponents(): List<ComponentEntity>
-
-    @Query("SELECT * FROM dl_chunk")
-    suspend fun allChunks(): List<ChunkEntity>
-
-    @Query("SELECT * FROM dl_publish")
-    suspend fun allPublish(): List<PublishEntity>
-
     @Query("SELECT * FROM dl_schedule")
     suspend fun allSchedules(): List<ScheduleEntity>
 

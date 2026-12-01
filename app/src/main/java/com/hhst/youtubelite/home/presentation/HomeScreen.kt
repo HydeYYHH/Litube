@@ -1,15 +1,16 @@
 package com.hhst.youtubelite.home.presentation
 
-import com.hhst.youtubelite.ui.design.reasonResources
-import com.hhst.youtubelite.ui.design.labelResource
+import android.annotation.SuppressLint
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -18,53 +19,102 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.animation.core.*
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.Dp
-import com.hhst.youtubelite.ui.design.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.home.domain.*
-import com.hhst.youtubelite.data.media.ContentSource
+import com.hhst.youtubelite.content.KeywordContent
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.feedback.presentation.FeedbackReason
 import com.hhst.youtubelite.feedback.presentation.FeedbackSheet
+import com.hhst.youtubelite.home.domain.*
+import com.hhst.youtubelite.data.media.ContentSource
+import com.hhst.youtubelite.post.presentation.PostCardInteractions
 import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
 import com.hhst.youtubelite.saves.domain.SavePlaylist
 import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
 import com.hhst.youtubelite.saves.presentation.SaveSheetLive
 import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
+import com.hhst.youtubelite.ui.components.MainNavigationBar
+import com.hhst.youtubelite.ui.components.mainTabSwipe
+import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.components.SearchRows
+import com.hhst.youtubelite.ui.design.*
+import com.hhst.youtubelite.ui.design.Artwork as DesignArtwork
 import com.hhst.youtubelite.ui.design.appDescription
-import androidx.compose.ui.res.stringResource
-import kotlinx.coroutines.flow.collectLatest
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.reasonResources
 import kotlinx.coroutines.delay
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.collectLatest
 
-/** Stateless rendering boundary; local state is limited to saved scroll/focus state. */
-// The warm collector belongs to LaunchedEffect and is cancelled on key changes
-// or disposal; the lint follows HomeActivity's deferred setup through onResume.
-@android.annotation.SuppressLint("RepeatOnLifecycleWrongUsage")
+/** Stateless rendering boundary; local state is limited to saved scroll/focus state. The warm collector belongs to LaunchedEffect and is cancelled on key changes or disposal; the lint follows HomeActivity's deferred setup through onResume. */
+@SuppressLint("RepeatOnLifecycleWrongUsage")
 @Composable
 fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Modifier = Modifier,
-    searchRows: com.hhst.youtubelite.ui.components.SearchRows? = null,
+    searchRows: SearchRows? = null,
     onWarmCandidate: ((String) -> Unit)? = null,
-    postInteractions: com.hhst.youtubelite.post.presentation.PostCardInteractions? = null) {
+    postInteractions: PostCardInteractions? = null) {
+    val policy by KeywordFilters.state.collectAsState()
+    val visible = remember(state, policy) {
+        if (!policy.rules.active) state else {
+            val feed = state.content as? HomeContent.Feed
+            val items = feed?.page?.items.orEmpty().mapNotNull(KeywordContent::feed)
+            val ids = items.flatMap { item ->
+                if (item is FeedItem.Shorts) item.videos.map { it.id } + item.id else listOf(item.id)
+            }.toSet()
+            val overlay = when (val current = state.overlay) {
+                is HomeOverlay.Menu -> current.takeIf { it.itemId in ids } ?: HomeOverlay.None
+                is HomeOverlay.Save -> current.takeIf { it.videoId in ids } ?: HomeOverlay.None
+                is HomeOverlay.Feedback -> current.takeIf { it.itemId in ids } ?: HomeOverlay.None
+                else -> current
+            }
+            state.copy(content = feed?.copy(page = feed.page.copy(items = items)) ?: state.content, overlay = overlay)
+        }
+    }
+    LaunchedEffect(state.overlay, visible.overlay) {
+        if (visible.overlay != state.overlay) onAction(HomeAction.CloseOverlay)
+    }
+    key(policy.revision) {
+        HomeScreenContent(visible, onAction, modifier, searchRows, onWarmCandidate, postInteractions) { id ->
+            val selected = when (val overlay = visible.overlay) {
+                is HomeOverlay.Menu -> overlay.itemId == id
+                is HomeOverlay.Save -> overlay.videoId == id
+                is HomeOverlay.Feedback -> overlay.itemId == id
+                else -> false
+            }
+            if (selected) onAction(HomeAction.CloseOverlay)
+        }
+    }
+}
+
+@SuppressLint("RepeatOnLifecycleWrongUsage")
+@Composable
+private fun HomeScreenContent(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Modifier,
+    searchRows: SearchRows?, onWarmCandidate: ((String) -> Unit)?, postInteractions: PostCardInteractions?,
+    onFiltered: (String) -> Unit) {
     AppTheme {
         val hideShorts = state.hideShorts || LocalHideShorts.current
-        BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("home-screen")) {
+        BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("home-screen")
+            .mainTabSwipe(MainTab.Home, state.signedInPreview, state.overlay == HomeOverlay.None, hideShorts) {
+                onAction(HomeAction.Navigate(HomeNavigationRequest.Destination(HomeDestination.valueOf(it.name))))
+            }) {
             val width = maxWidth.value
             val currentWidth by rememberUpdatedState(width)
             val chipExtraHeight = with(LocalDensity.current) { (20.sp.toDp() - 20.dp).coerceAtLeast(0.dp) }
@@ -82,7 +132,7 @@ fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Mod
                 displayedFilter = state.selectedChip
                 displayedSession = state.sessionGeneration
             }
-            val chromeOffset by animateFloatAsState(if (chromeHidden) 1f else 0f,
+            val chromeOffsetState = animateFloatAsState(if (chromeHidden) 1f else 0f,
                 AppMotion.scrollResponse(LocalMotionScale.current), label = "header")
             val density = LocalDensity.current.density
             val feed = state.content as? HomeContent.Feed
@@ -121,7 +171,6 @@ fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Mod
             val pullMotion = rememberPullRefreshState(userRefreshing,
                 enabled = state.overlay == HomeOverlay.None && state.content != HomeContent.Loading,
                 canPull = { feed == null || !grid.canScrollBackward }) { onAction(HomeAction.Refresh) }
-            val pull = pullMotion.offset
             val chromeConnection = remember(pullMotion) { object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (source == NestedScrollSource.UserInput && available.y > 0f) chromeHidden = false
@@ -157,11 +206,11 @@ fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Mod
                 Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(chromeConnection)
                     .pullRefreshGesture(pullMotion)) {
                     when (val content = state.content) {
-                        is HomeContent.Empty -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pull }) {
+                        is HomeContent.Empty -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
                             EmptyHome(content, showTools = !searchOpen && !catalogMode, wide = width >= 528,
                                 onAction = onAction, showMessage = !catalogMode)
                         }
-                        HomeContent.Failed -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pull }) {
+                        HomeContent.Failed -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
                             if (state.verification != null) VerificationCard(
                                 state.verification,
                                 onVerify = { onAction(HomeAction.Navigate(HomeNavigationRequest.OpenVerification(state.verification!!.challengeUrl))) },
@@ -179,8 +228,8 @@ fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Mod
                         }
                         is HomeContent.Feed -> Box(Modifier.fillMaxSize()) {
                             // Pull moves the feed rows only; the chrome stack keeps its place.
-                            Column(Modifier.fillMaxSize().graphicsLayer { translationY = pull }) {
-                            if (content.refreshFailed) Box(Modifier.graphicsLayer { translationY = (96f + chipExtraHeight.value - chromeTravel * chromeOffset) * density }) {
+                            Column(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
+                                if (content.refreshFailed) Box(Modifier.graphicsLayer { translationY = (96f + chipExtraHeight.value - chromeTravel * chromeOffsetState.value) * density }) {
                                 RetryRow(stringResource(R.string.ui_couldn_t_refresh_try_again)) { onAction(HomeAction.Refresh) }
                             }
                             LazyVerticalGrid(
@@ -189,7 +238,7 @@ fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Mod
                                 contentPadding = PaddingValues(start = HomeLayout.outerPadding(width).dp, end = HomeLayout.outerPadding(width).dp, top = feedTopInset, bottom = 24.dp),
                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.GridGap),
                             ) {
-                                homeCards(visibleItems, currentWidth, state.live, onAction, postInteractions)
+                                homeCards(visibleItems, currentWidth, state.live, onAction, postInteractions, onFiltered)
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     when (content.append) {
                                         AppendState.Loading -> Box(Modifier.fillMaxWidth().padding(top = 80.dp, bottom = 12.dp), contentAlignment = Alignment.Center) { LoadingSpinner() }
@@ -203,15 +252,24 @@ fun HomeScreen(state: HomeUiState, onAction: (HomeAction) -> Unit, modifier: Mod
                                 }
                             }
                             }
-                            Box(Modifier.graphicsLayer { translationY = (48f - chromeTravel * chromeOffset) * density }.background(DesignTokens.Background)) { ChipStrip(state.selectedChip, state.chips, content.page.catalog != null, onAction) }
-                            Box(Modifier.graphicsLayer { translationY = -48f * chromeOffset * density }.background(DesignTokens.Background)) { HomeTopBar(onAction) }
+                            Box(Modifier.graphicsLayer { translationY = (48f - chromeTravel * chromeOffsetState.value) * density }.background(DesignTokens.Background)) { ChipStrip(state.selectedChip, state.chips, content.page.catalog != null, onAction) }
+                            Box(Modifier.graphicsLayer { translationY = -48f * chromeOffsetState.value * density }.background(DesignTokens.Background)) { HomeTopBar(onAction) }
                         }
                     }
-                    val refreshAnchor = if (state.content is HomeContent.Feed)
-                        (96f + chipExtraHeight.value - chromeTravel * chromeOffset).dp else 0.dp
-                    PullRefreshIndicator(pullMotion, "home-refresh-indicator", refreshAnchor)
+                    val isFeed = state.content is HomeContent.Feed
+                    PullRefreshIndicator(pullMotion, "home-refresh-indicator", anchorDpProvider = {
+                        if (isFeed) 96f + chipExtraHeight.value - chromeTravel * chromeOffsetState.value else 0f
+                    })
                 }
-                HomeBottomBar(state.signedInPreview, onAction, state.avatar)
+                MainNavigationBar(
+                    tag = "home",
+                    signedIn = state.signedInPreview,
+                    avatarAsset = state.avatar,
+                    selected = MainTab.Home,
+                    tabTagPrefix = "nav-",
+                ) {
+                    onAction(HomeAction.Navigate(HomeNavigationRequest.Destination(HomeDestination.valueOf(it.name))))
+                }
             }
             when (val overlay = state.overlay) {
                 HomeOverlay.None -> Unit
@@ -273,12 +331,12 @@ private val homeSavePlaylists: List<SavePlaylist>
     get() = ContentSource.fixtureCatalog?.savePlaylists().orEmpty()
 
 private fun LazyGridScope.homeCards(items: List<FeedItem>, width: Float, live: Boolean, onAction: (HomeAction) -> Unit,
-    postInteractions: com.hhst.youtubelite.post.presentation.PostCardInteractions?) {
+    postInteractions: PostCardInteractions?, onFiltered: (String) -> Unit) {
     items(items, key = { it.id }, span = {
         if (it is FeedItem.Shorts || it is FeedItem.Post) GridItemSpan(maxLineSpan) else GridItemSpan(1)
     }, contentType = { it.javaClass.simpleName }) { item ->
         Box((if (LocalMotionScale.current > 0f) Modifier.animateItem() else Modifier).padding(bottom = if (item is FeedItem.Post) 16.dp else 24.dp)) {
-            FeedCard(item, compact = width < 528f, windowWidth = width, live, onAction, postInteractions)
+            FeedCard(item, compact = width < 528f, windowWidth = width, live, onAction, postInteractions, onFiltered)
         }
     }
 }
@@ -293,42 +351,6 @@ private fun HomeTopBar(onAction: (HomeAction) -> Unit) {
         }
         Spacer(Modifier.weight(1f))
         AppIconButton(AppIcon.Search, stringResource(R.string.a11y_search_youtube)) { onAction(HomeAction.OpenSearch) }
-    }
-}
-
-@Composable
-private fun HomeBottomBar(signedIn: Boolean, onAction: (HomeAction) -> Unit, avatar: String? = null) {
-    val haptic = rememberHapticAction(com.hhst.youtubelite.core.HapticsController.Event.TAB)
-    Column(Modifier.fillMaxWidth().testTag("home-navigation")) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(DesignTokens.NavigationDivider))
-        Row(Modifier.fillMaxWidth().height(DesignTokens.BottomBarHeight)) {
-            val destinations = if (signedIn) HomeDestination.entries else listOf(HomeDestination.Home, HomeDestination.Shorts, HomeDestination.You)
-            destinations.filterNot { LocalHideShorts.current && it == HomeDestination.Shorts }.forEach { destination ->
-                Column(Modifier.weight(1f).fillMaxHeight()
-                    .selectable(destination == HomeDestination.Home, role = Role.Tab) {
-                        haptic()
-                        onAction(HomeAction.Navigate(HomeNavigationRequest.Destination(destination)))
-                    }.testTag("nav-${destination.name}"),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    if (signedIn && destination == HomeDestination.You) {
-                        if (avatar.isNullOrBlank()) {
-                            Image(
-                                painterResource(R.drawable.sample_bunny),
-                                contentDescription = null, modifier = Modifier.size(24.dp).clip(CircleShape),
-                                contentScale = ContentScale.Crop,
-                            )
-                        } else {
-                            com.hhst.youtubelite.ui.design.Artwork(avatar,
-                                modifier = Modifier.size(24.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-                        }
-                    } else AppIcon(when (destination) {
-                        HomeDestination.Home -> AppIcon.Home; HomeDestination.Shorts -> AppIcon.Shorts
-                        HomeDestination.Subscriptions -> AppIcon.Subscriptions; HomeDestination.You -> AppIcon.You
-                    })
-                    AppText(stringResource(destination.labelResource), size = 11, line = 14, maxLines = 1)
-                }
-            }
-        }
     }
 }
 
@@ -349,14 +371,23 @@ private fun ChipStrip(selected: String, chips: List<String>, catalog: Boolean, o
             Box(Modifier.widthIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(if (chip == selected) DesignTokens.Ink else DesignTokens.Surface)
                 .selectable(chip == selected, role = Role.Tab) { onAction(HomeAction.SelectChip(chip)) }.padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center) {
-                val label = if (!catalog) chip else when (HomeCatalog.forFilter(chip)) {
-                    HomeCatalog.Popular -> stringResource(R.string.download_filter_all)
-                    HomeCatalog.MusicCharts -> stringResource(R.string.home_music_charts)
-                    HomeCatalog.Gaming -> stringResource(R.string.home_popular_gaming)
-                    HomeCatalog.Sports -> stringResource(R.string.home_popular_sports)
-                    HomeCatalog.News -> stringResource(R.string.home_top_news)
-                    null -> chip
+                val labelResource = if (catalog) when (HomeCatalog.forFilter(chip)) {
+                    HomeCatalog.Popular -> R.string.download_filter_all
+                    HomeCatalog.MusicCharts -> R.string.home_music_charts
+                    HomeCatalog.Gaming -> R.string.home_popular_gaming
+                    HomeCatalog.Sports -> R.string.home_popular_sports
+                    HomeCatalog.News -> R.string.home_top_news
+                    null -> null
+                } else when (chip) {
+                    "All" -> R.string.download_filter_all
+                    "Music" -> R.string.home_music_videos
+                    "Gaming" -> R.string.ui_gaming
+                    "Live" -> R.string.ui_live
+                    "News" -> R.string.ui_news
+                    "Sports" -> R.string.ui_sports
+                    else -> null
                 }
+                val label = labelResource?.let { stringResource(it) } ?: chip
                 AppText(label, size = 14, line = 20, weight = FontWeight.Medium, color = if (chip == selected) DesignTokens.Background else DesignTokens.Ink)
             }
         }
@@ -425,20 +456,42 @@ private fun RetryRow(label: String, retry: () -> Unit) {
 
 @Composable
 private fun HomeSkeleton(width: Float, topInset: Dp) {
-    LazyVerticalGrid(GridCells.Fixed(HomeLayout.columns(width)), Modifier.fillMaxSize().testTag("home-skeleton").clearAndSetSemantics {},
-        contentPadding = PaddingValues(start = HomeLayout.outerPadding(width).dp, end = HomeLayout.outerPadding(width).dp,
-            top = topInset, bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.GridGap), verticalArrangement = Arrangement.spacedBy(40.dp)) {
+    val brush = rememberShimmerBrush()
+    LazyVerticalGrid(
+        GridCells.Fixed(HomeLayout.columns(width)),
+        Modifier.fillMaxSize().testTag("home-skeleton").clearAndSetSemantics {},
+        contentPadding = PaddingValues(
+            start = HomeLayout.outerPadding(width).dp,
+            end = HomeLayout.outerPadding(width).dp,
+            top = topInset,
+            bottom = 24.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.GridGap),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
         items(12) { index ->
             Column(Modifier.testTag("skeleton-card-$index")) {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(if (width < 528f) 0.dp else 12.dp)).background(DesignTokens.Ghost).testTag("skeleton-thumb-$index"))
-                Row(Modifier.padding(start = if (width < 528) 12.dp else 0.dp, top = 8.dp, end = if (width < 528) 12.dp else 0.dp)) {
-                    Box(Modifier.size(36.dp).clip(CircleShape).background(DesignTokens.Ghost).testTag("skeleton-avatar-$index"))
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Box(Modifier.widthIn(max = 300.dp).fillMaxWidth().height(16.dp).background(DesignTokens.Ghost, RoundedCornerShape(8.dp)))
-                        Spacer(Modifier.height(8.dp))
-                        Box(Modifier.width(120.dp).height(16.dp).background(DesignTokens.Ghost, RoundedCornerShape(8.dp)))
+                SkeletonBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9)
+                        .testTag("skeleton-thumb-$index"),
+                    radiusDp = if (width < 528f) 0 else SkeletonRadius.CARD,
+                    brush = brush,
+                )
+                Row(
+                    Modifier.padding(
+                        start = if (width < 528) 12.dp else 0.dp,
+                        top = 10.dp,
+                        end = if (width < 528) 12.dp else 0.dp,
+                    ),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    SkeletonCircle(40.dp, brush, Modifier.testTag("skeleton-avatar-$index"))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SkeletonTextLine(0.92f, 15.dp, SkeletonRadius.TITLE, brush)
+                        SkeletonTextLine(0.54f, 12.dp, SkeletonRadius.SUBTITLE, brush)
                     }
                 }
             }
@@ -448,15 +501,17 @@ private fun HomeSkeleton(width: Float, topInset: Dp) {
 
 @Composable
 internal fun LoadingSpinner() {
-    val rotation by rememberInfiniteTransition(label = "loading").animateFloat(
+    val rotationState = rememberInfiniteTransition(label = "loading").animateFloat(
         initialValue = 0f, targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing)), label = "rotation",
     )
-    androidx.compose.foundation.Canvas(Modifier.size(32.dp).appDescription(R.string.a11y_loading)) {
+    val track = DesignTokens.Ghost
+    val sweep = DesignTokens.Secondary
+    Canvas(Modifier.size(32.dp).appDescription(R.string.a11y_loading)) {
         val stroke = 2.dp.toPx()
-        val style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
-        drawCircle(Color(0xFFEEEEEE), radius = size.minDimension / 2 - stroke / 2, style = style)
-        drawArc(Color(0xFF666666), rotation + 225f, 90f, false,
+        val style = Stroke(stroke)
+        drawCircle(track, radius = size.minDimension / 2 - stroke / 2, style = style)
+        drawArc(sweep, rotationState.value + 225f, 90f, false,
             topLeft = Offset(stroke / 2, stroke / 2), size = Size(size.width - stroke, size.height - stroke), style = style)
     }
 }

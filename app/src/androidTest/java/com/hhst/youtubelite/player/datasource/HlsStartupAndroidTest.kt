@@ -1,12 +1,14 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
 import android.net.Uri
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import org.junit.Assert.*
@@ -33,7 +35,8 @@ class HlsStartupAndroidTest {
         val parameters = TrackSelectionParameters.Builder().setMaxVideoSize(1280, 720).build()
         val pick = PlaybackStartup.selectFormat(formats, 20_000_000, parameters, ::support)!!
         assertEquals(MimeTypes.VIDEO_VP9, pick.sampleMimeType)
-        assertEquals(480, pick.height)
+        // The shared selector is uncapped at startup; the available bandwidth affords the highest permitted hardware track.
+        assertEquals(720, pick.height)
         val variants = formats.map { HlsMultivariantPlaylist.Variant(Uri.parse("https://example.com/${it.id}.m3u8"),
             it, null, null, null, null, null, null) }
         val master = HlsMultivariantPlaylist("https://example.com/master.m3u8", emptyList(), variants,

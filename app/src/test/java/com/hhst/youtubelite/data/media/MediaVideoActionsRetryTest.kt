@@ -1,8 +1,17 @@
 package com.hhst.youtubelite.data.media
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.hhst.youtubelite.watch.domain.VideoRating
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import java.net.SocketException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -15,25 +24,20 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
-import java.net.SocketException
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 class MediaVideoActionsRetryTest {
-    private val initial = RequestContext(accountId = "primary", accessToken = "access", generation = 7)
+    private val initial = RequestContext(accountId = "primary", webSession = WebSession("SAPISID=" + "access"), generation = 7)
     private val ambiguous = """{"responseContext":{},"frameworkUpdates":{}}"""
     private fun response(request: Request, body: String, status: Int = 200) = Response.Builder()
         .request(request).protocol(Protocol.HTTP_1_1).code(status).message("test").body(body.toResponseBody()).build()
     private fun client(context: () -> RequestContext = { initial }, reply: (Request) -> Response) =
         MediaClient(OkHttpClient.Builder().addInterceptor { chain -> reply(chain.request()) }.build(), context)
     private fun observation(subscribe: Boolean, reached: Boolean) = if (subscribe)
-        """{"subscribeButtonRenderer":{"channelId":"UCabcdefghijk","subscribed":$reached}}"""
-    else """{"likeStatusEntity":{"likeStatus":"${if (reached) "LIKE" else "INDIFFERENT"}"}}"""
+        """{"metadata":{"channelMetadataRenderer":{"externalId":"UCabcdefghijk","title":"Channel"}},"subscribeButtonRenderer":{"channelId":"UCabcdefghijk","subscribed":$reached}}"""
+    else """{"videoDetails":{"videoId":"abcdefghijk","title":"Video"},"likeStatusEntity":{"likeStatus":"${if (reached) "LIKE" else "INDIFFERENT"}"}}"""
 
     @Test fun oneBusinessRetryCanSetEitherDesiredStateWithoutHttpReplay() = runBlocking {
         for (subscribe in listOf(false, true)) {
@@ -47,7 +51,7 @@ class MediaVideoActionsRetryTest {
                     response(request, observation(subscribe, false))
                 } else {
                     assertTrue(request.body!!.isOneShot())
-                    val buffer = okio.Buffer()
+                    val buffer = Buffer()
                     request.body!!.writeTo(buffer)
                     bodies += buffer.readUtf8()
                     response(request, if (writes.incrementAndGet() == 1) ambiguous else """{"success":true}""")
@@ -72,6 +76,31 @@ class MediaVideoActionsRetryTest {
         actions.rate("abcdefghijk", VideoRating.Like, VideoRating.None)
         assertEquals(1, writes.get())
         assertEquals(2, reads.get())
+    }
+
+    @Test fun anInvalidSuccessfulReplyCanBeVerifiedWithoutReplayingTheWrite() = runBlocking {
+        for ((replyStatus, observed) in listOf(200 to true, 204 to false)) {
+            val writes = AtomicInteger()
+            val reads = AtomicInteger()
+            val actions = MediaVideoActions(client { request ->
+                if (request.url.encodedPath.endsWith("/next")) {
+                    reads.incrementAndGet()
+                    response(request, observation(subscribe = false, reached = observed))
+                } else {
+                    writes.incrementAndGet()
+                    response(request, if (replyStatus == 204) "" else "{", status = replyStatus)
+                }
+            })
+            val failure = runCatching { actions.rate("abcdefghijk", VideoRating.Like, VideoRating.None) }.exceptionOrNull()
+            if (observed) assertNull(failure)
+            else {
+                assertTrue(failure is UnconfirmedActionException)
+                assertEquals(replyStatus, (failure as UnconfirmedActionException).httpStatus)
+                assertEquals("invalid_json", failure.detail["write_failure"])
+            }
+            assertEquals(1, writes.get())
+            assertEquals(if (observed) 1 else 2, reads.get())
+        }
     }
 
     @Test fun exhaustedOldStateStaysUnconfirmedWithBoundedAttempts() = runBlocking {
@@ -113,7 +142,7 @@ class MediaVideoActionsRetryTest {
         val writes = AtomicInteger()
         val actions = MediaVideoActions(client(context::get) { request ->
             if (request.url.encodedPath.endsWith("/next")) {
-                context.set(initial.copy(accountId = "other", accessToken = "other-access", generation = 8))
+                context.set(initial.copy(accountId = "other", webSession = WebSession("SAPISID=" + "other-access"), generation = 8))
                 response(request, observation(false, false))
             } else { writes.incrementAndGet(); response(request, ambiguous) }
         })
@@ -223,7 +252,7 @@ class MediaVideoActionsRetryTest {
         val entered = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
         val client = client(context::get) { request ->
-            if (request.header("Authorization") == "Bearer access") {
+            if (request.header("Cookie") == "SAPISID=access") {
                 entered.complete(Unit)
                 while (release.count > 0) try { release.await(2, TimeUnit.SECONDS) } catch (_: InterruptedException) { }
             }
@@ -232,7 +261,7 @@ class MediaVideoActionsRetryTest {
         val actions = MediaVideoActions(client)
         val old = async(Dispatchers.Default) { runCatching { actions.rate("abcdefghijk", VideoRating.Like, VideoRating.None) } }
         withTimeout(5_000) { entered.await() }
-        context.set(initial.copy(accountId = "other", accessToken = "other-access", generation = 8))
+        context.set(initial.copy(accountId = "other", webSession = WebSession("SAPISID=" + "other-access"), generation = 8))
         try {
             withTimeout(1_000) { actions.rate("abcdefghijk", VideoRating.Dislike, VideoRating.None) }
         } finally { release.countDown() }
@@ -250,7 +279,7 @@ class MediaVideoActionsRetryTest {
                 response(request, if (duringReadback && !reading) ambiguous else "x".repeat(8 * 1024 * 1024 + 1))
             })
             val failure = runCatching { actions.rate("abcdefghijk", VideoRating.Like, VideoRating.None) }.exceptionOrNull() as MediaException
-            assertEquals(com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.PARSE, failure.failure.kind)
+            assertEquals(RequestFailure.PARSE, failure.failure.kind)
             assertEquals("response_too_large", failure.failure.code)
             assertEquals(1, writes.get())
             assertEquals(if (duringReadback) 2 else 1, calls.get())

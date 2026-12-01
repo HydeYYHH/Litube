@@ -5,9 +5,10 @@ import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import kotlinx.coroutines.runBlocking
-import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
@@ -19,18 +20,18 @@ class MediaHomeRepositoryTest {
 
 
     private var session = RequestContext(visitor = "visitor", generation = 7)
-    private val calls = mutableListOf<okhttp3.Request>()
+    private val calls = mutableListOf<Request>()
     private fun repository(response: String = processed): MediaHomeRepository {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             calls += request
-            Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body((if (request.url.encodedPath.endsWith("/feedback")) response else home)
                     .toResponseBody("application/json".toMediaType())).build()
         }.build()
-        return MediaHomeRepository(MediaClient(http) { session })
+        return MediaHomeRepository(MediaClient(http) { session }, session = CatalogTestSession { session })
     }
-    private fun signIn() { session = session.copy(accessToken = "access", accountId = "account") }
+    private fun signIn() { session = catalogAccountContext(generation = 7) }
 
     @Test fun anonymousFeedsNeverExposeFeedbackAndRejectForgedActions() = runBlocking {
         val repo = repository()
@@ -47,7 +48,7 @@ class MediaHomeRepositoryTest {
         val video = repo.loadHome("All").items.filterIsInstance<FeedItem.Video>().first()
         assertEquals("dismiss-token", video.notInterestedToken)
         repo.feedback(video, FeedMenuAction.NotInterested)
-        assertEquals("Bearer access", calls.single { it.url.encodedPath.endsWith("/feedback") }.header("Authorization"))
+        assertTrue(calls.single { it.url.encodedPath.endsWith("/feedback") }.header("Authorization")!!.startsWith("SAPISIDHASH "))
         assertEquals(listOf("dismiss-target", "keep-target"), repo.loadHome("All").items.map { it.id })
     }
     @Test fun unconfirmedFeedbackFailsInsteadOfPretendingToHide() = runBlocking {

@@ -7,6 +7,7 @@ import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.data.media.MediaSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.*
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -76,7 +77,7 @@ class ContentCatalogAndroidTest {
             assertEquals("Stored session changed during public reads", before, MediaSession.snapshot())
         } finally {
             File(instrumentation.targetContext.filesDir, "content-catalog-details.json").writeText(
-                JSONObject().put("timeUtc", java.time.Instant.now().toString()).put("observations", rows).toString(2)
+                JSONObject().put("timeUtc", Instant.now().toString()).put("observations", rows).toString(2)
             )
         }
     }
@@ -178,7 +179,7 @@ class ContentCatalogAndroidTest {
                     }
 
                     fun directTvBrowse(id: String, context: RequestContext, transport: HttpClient): ReadResult<BrowsePage> {
-                        val template = homeQuery(HomeSection.TRENDING, context)
+                        val template = homeQuery(HomeSection.MUSIC, context)
                         val body = JSONObject(template.body).apply { put("browseId", id); remove("params") }
                         val reply = transport.execute(HttpRequest("POST", template.url, template.headers, body.toString()))
                         return if (reply.status in 200..299) ReadResult(browsePage(reply.body))
@@ -188,7 +189,7 @@ class ContentCatalogAndroidTest {
                     for (id in listOf("FEtrending", "FEexplore", "FEcharts")) {
                         observe("direct_$id", { directTvBrowse(id, anonymous, it) }, ::browse)
                     }
-                    observe("trending_HK", { loadHome(HomeSection.TRENDING, anonymous.copy(region = "HK"), http = it) }, ::browse)
+                    observe("home_HK", { loadHome(HomeSection.HOME, anonymous.copy(region = "HK"), http = it) }, ::browse)
                     observe("search", { loadSearch("blender open movie", anonymous, http = it) }) { page ->
                         items(page.items).put("hasContinuation", page.nextKey != null)
                     }
@@ -221,7 +222,7 @@ class ContentCatalogAndroidTest {
             assertEquals("Stored session changed during public reads", before, MediaSession.snapshot())
             assertTrue(rows.length() >= HomeSection.entries.size + LibrarySection.entries.size)
         } finally {
-            val output = JSONObject().put("timeUtc", java.time.Instant.now().toString())
+            val output = JSONObject().put("timeUtc", Instant.now().toString())
                 .put("language", "en").put("region", "US").put("signedIn", false)
                 .put("hadStoredVisitor", !before.visitor.isNullOrBlank()).put("observations", rows)
             File(instrumentation.targetContext.filesDir, "content-catalog.json").writeText(output.toString(2))

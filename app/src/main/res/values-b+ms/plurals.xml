@@ -3,4 +3,10 @@
     <plurals name="channel_more_links">
         <item quantity="other">dan %1$d lagi pautan</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="other">%1$s tontonan</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="other">%1$s video</item>
+    </plurals>
 </resources>

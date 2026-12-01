@@ -13,11 +13,7 @@ import com.hhst.youtubelite.downloader.core.ScheduleRecord
 import com.hhst.youtubelite.downloader.data.DownloadRepository
 import com.hhst.youtubelite.diagnostics.*
 
-/**
- * Maps coordinator schedule/cancel onto WorkManager (API 26–33 transfer +
- * all finalize) or one UIDT Job per batch (API 34+ transfer on user confirm
- * / explicit resume only). Duplicate enqueue is [EnqueueOutcome.ALREADY_PRESENT].
- */
+/** Maps coordinator schedule/cancel onto WorkManager (API 26–33 transfer + all finalize) or one UIDT Job per batch (API 34+ transfer on user confirm / explicit resume only). Duplicate enqueue is [EnqueueOutcome.ALREADY_PRESENT]. */
 class BackgroundDownloadScheduler(
     private val repository: DownloadRepository,
     private val coordinator: () -> DownloadCoordinator,
@@ -128,8 +124,7 @@ class BackgroundDownloadScheduler(
             (ScheduleReasons.isUserInitiated(reason) || reason.isEmpty()) &&
             !repair
         if (!userOk) {
-            // UIDT re-registration requires user interaction; constraint recovery
-            // must not strand queued tasks — resume them through WorkManager.
+            // UIDT re-registration requires user interaction; constraint recovery must not strand queued tasks — resume them through WorkManager.
             enqueueTransfer(batchId)
             bind(ctx.taskIds, DownloadWorkNames.transfer(batchId), backend = "wm", kind = DownloadWorkKind.TRANSFER)
             return
@@ -158,8 +153,7 @@ class BackgroundDownloadScheduler(
         val name = DownloadWorkNames.transfer(batchId)
         val existing = work.state(name)
         if (existing?.active == true) {
-            // Batch-scoped unique work: per-task scheduling must never REPLACE
-            // its own running worker mid-flight.
+            // Batch-scoped unique work: per-task scheduling must never REPLACE its own running worker mid-flight.
             plans += Plan(batchId, DownloadWorkKind.TRANSFER, "wm", "already-present")
             return
         }
@@ -231,9 +225,9 @@ class BackgroundDownloadScheduler(
     private suspend fun liveTaskIds(batchId: String): List<String> =
         coordinator().ownedTaskIds(batchId).filter { id ->
             val snap = repository.transact { snapshot(id) } ?: return@filter false
-            val t = snap.task
-            !t.removed && !t.userPaused && !t.userCancelled &&
-                !(t.phase == DownloadPhase.COMPLETE && t.completion == CompletionKind.FULL)
+            val task = snap.task
+            !task.removed && !task.userPaused && !task.userCancelled &&
+                !(task.phase == DownloadPhase.COMPLETE && task.completion == CompletionKind.FULL)
         }
 
     private suspend fun lookup(taskId: String): TaskContext? {

@@ -19,6 +19,7 @@ class HomeDiscoveryViewModelTest {
 
     private fun video(id: String) = FeedItem.Video(id, id, "Author", "", "", "", "channel")
     private fun repository(read: suspend (String?) -> HomePage) = object : HomeRepository {
+        override val filters = HomeCatalog.filters
         override suspend fun loadHome(filter: String, continuation: String?) = read(continuation)
     }
     private fun page(id: String, next: String? = null, failed: Boolean = false) = HomePage(
@@ -59,9 +60,15 @@ class HomeDiscoveryViewModelTest {
 
     @Test fun refreshRestoresRecommendationFiltersWhenRecommendationsBecomeAvailable() = runTest {
         var public = true
-        val vm = HomeViewModel(repository { if (public) page("public") else HomePage(listOf(video("recommended"))) },
+        val repository = object : HomeRepository {
+            override val filters get() = if (public) HomeCatalog.filters else HomeLayout.chips
+            override suspend fun loadHome(filter: String, continuation: String?) =
+                if (public) page("public") else HomePage(listOf(video("recommended")))
+        }
+        val vm = HomeViewModel(repository,
             SavedStateHandle(), loadOnStart = true)
         advanceUntilIdle()
+        assertEquals(HomeCatalog.filters, vm.uiState.value.chips)
         public = false
         vm.onAction(HomeAction.Refresh)
         advanceUntilIdle()
@@ -109,7 +116,7 @@ class HomeDiscoveryViewModelTest {
         assertEquals(HomeCatalog.filters, vm.uiState.value.chips)
     }
 
-    @Test fun switchingIdentityDiscardsAnUnsupportedPublicFilter() = runTest {
+    @Test fun switchingIdentityKeepsTheMigratedFilterWhenItRemainsSupported() = runTest {
         val filters = mutableListOf<String>()
         val repository = object : HomeRepository {
             override suspend fun loadHome(filter: String, continuation: String?): HomePage {
@@ -121,9 +128,9 @@ class HomeDiscoveryViewModelTest {
         vm.updateSession(false, 1)
         vm.updateSession(true, 2)
         advanceUntilIdle()
-        assertEquals(listOf("All"), filters)
+        assertEquals(listOf("Music"), filters)
         assertEquals(HomeLayout.chips, vm.uiState.value.chips)
-        assertEquals("All", vm.uiState.value.selectedChip)
+        assertEquals("Music", vm.uiState.value.selectedChip)
     }
 
 }

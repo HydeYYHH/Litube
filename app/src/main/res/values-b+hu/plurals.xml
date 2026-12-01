@@ -4,4 +4,12 @@
         <item quantity="one">és még %1$d link</item>
         <item quantity="other">és %1$d további hivatkozás</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s megtekintés</item>
+        <item quantity="other">%1$s megtekintés</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s videó</item>
+        <item quantity="other">%1$s videó</item>
+    </plurals>
 </resources>

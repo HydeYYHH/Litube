@@ -1,17 +1,18 @@
 package com.hhst.youtubelite.core
 
 import android.webkit.WebView
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicLong
 
 class AndroidWebViewTimerClock(
     private val main: WebViewMainGate = AndroidWebViewMainGate(),
 ) : WebViewTimerClock {
     @Volatile
-    private var view = java.lang.ref.WeakReference<WebView>(null)
+    private var view = WeakReference<WebView>(null)
     private val revision = AtomicLong()
 
     override fun attach(host: Any) {
-        view = java.lang.ref.WeakReference(host as? WebView)
+        view = WeakReference(host as? WebView)
     }
 
     override fun pauseTimers() = update(paused = true)

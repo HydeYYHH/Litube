@@ -30,7 +30,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 
-/** Every supported route can recover from an error through the same real pull gesture. */
 @RunWith(Parameterized::class)
 class RefreshCoverageAndroidTest(private val screen: String) {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()

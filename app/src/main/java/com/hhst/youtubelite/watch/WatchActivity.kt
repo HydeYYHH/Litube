@@ -1,51 +1,68 @@
 package com.hhst.youtubelite.watch
 
-import com.hhst.youtubelite.comments.presentation.bindCommentNotices
-import com.hhst.youtubelite.navigation.openContentLink
+import android.app.ActivityOptions
 import android.content.Context
-import com.hhst.youtubelite.data.media.MediaSession
-import com.hhst.youtubelite.data.media.toReportingVideo
 import android.content.Intent
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import kotlin.math.roundToInt
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
-import com.hhst.youtubelite.ui.showMessage
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.os.SystemClock
+import android.view.SurfaceView
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -54,74 +71,127 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.hhst.youtubelite.App
 import com.hhst.youtubelite.BuildConfig
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.account.SignInActivity
+import com.hhst.youtubelite.channel.ChannelActivity
 import com.hhst.youtubelite.comments.data.CommentsScenario
 import com.hhst.youtubelite.data.media.ContentSource
-import com.hhst.youtubelite.comments.presentation.CommentsPanel
-import com.hhst.youtubelite.comments.presentation.CommentsViewModel
-import com.hhst.youtubelite.player.PlayerViewModel
-import com.hhst.youtubelite.player.surface.PlayerUi
-import com.hhst.youtubelite.watch.data.WatchScenario
-import com.hhst.youtubelite.watch.domain.WatchAction
-import com.hhst.youtubelite.watch.domain.WatchContent
-import com.hhst.youtubelite.watch.domain.WatchNavigationRequest
-import com.hhst.youtubelite.channel.ChannelActivity
-import com.hhst.youtubelite.search.SearchResultsActivity
-import com.hhst.youtubelite.ui.design.SearchPanel
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.hhst.youtubelite.comments.domain.CommentAction
 import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
-import com.hhst.youtubelite.comments.openCommentLink
 import com.hhst.youtubelite.comments.domain.CommentsContent
 import com.hhst.youtubelite.comments.domain.CommentsOverlay
+import com.hhst.youtubelite.comments.openCommentLink
+import com.hhst.youtubelite.comments.presentation.CommentsPanel
+import com.hhst.youtubelite.comments.presentation.CommentsViewModel
+import com.hhst.youtubelite.comments.presentation.bindCommentNotices
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.core.Constants
+import com.hhst.youtubelite.core.TrafficVerificationActivity
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.data.media.PlaybackWatchReporting
+import com.hhst.youtubelite.data.media.toReportingVideo
+import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.downloader.ui.DownloadEntries
 import com.hhst.youtubelite.downloader.ui.DownloadSingleSpec
+import com.hhst.youtubelite.extension.ExtensionManager
+import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.music.MusicPlayerActivity
+import com.hhst.youtubelite.navigation.ContentLink
+import com.hhst.youtubelite.extractor.AndroidActionAttestationProvider
+import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.navigation.VideoHandoffTicket
+import com.hhst.youtubelite.navigation.openContentLink
+import com.hhst.youtubelite.navigation.awaitWindowFrame
+import com.hhst.youtubelite.player.MediaKind
+import com.hhst.youtubelite.player.PlaybackActivity
+import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.player.QueueItem
+import com.hhst.youtubelite.player.surface.FullscreenSwipeHandle
+import com.hhst.youtubelite.player.surface.MiniPlayerLayout
+import com.hhst.youtubelite.player.surface.MiniPlayerStore
+import com.hhst.youtubelite.player.surface.MiniPlayerWindow
+import com.hhst.youtubelite.player.surface.PlayerUi
+import com.hhst.youtubelite.search.SearchResultsActivity
 import com.hhst.youtubelite.share.ShareGateway
 import com.hhst.youtubelite.share.VideoShare
+import com.hhst.youtubelite.ui.ContentActivity
+import com.hhst.youtubelite.ui.components.WatchSheetHost
+import com.hhst.youtubelite.ui.NavigationTransitions
+import com.hhst.youtubelite.ui.components.rememberSearchRows
+import com.hhst.youtubelite.ui.design.rememberHideRelatedVideos
+import com.hhst.youtubelite.ui.design.rememberContentPreference
+import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.SearchPanel
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
+import com.hhst.youtubelite.ui.design.LocalMotionScale
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.observeAccountChanges
+import com.hhst.youtubelite.ui.renderNotice
+import com.hhst.youtubelite.ui.showMessage
+import com.hhst.youtubelite.ui.theme.AppAppearance
+import com.hhst.youtubelite.watch.chat.LiveChatPanel
+import com.hhst.youtubelite.watch.chat.LiveChatViewModel
+import com.hhst.youtubelite.watch.chat.MediaLiveChatGateway
+import com.hhst.youtubelite.watch.chat.liveChatTarget
+import com.hhst.youtubelite.watch.data.WatchScenario
+import com.hhst.youtubelite.watch.domain.WatchAction
+import com.hhst.youtubelite.watch.domain.WatchComment
+import com.hhst.youtubelite.watch.domain.WatchCommentsStatus
+import com.hhst.youtubelite.watch.domain.WatchContent
 import com.hhst.youtubelite.watch.domain.WatchLayout
+import com.hhst.youtubelite.watch.domain.WatchNavigationRequest
 import com.hhst.youtubelite.watch.domain.WatchOverlay
+import com.hhst.youtubelite.watch.domain.WatchProvisionalStore
 import com.hhst.youtubelite.watch.presentation.WatchPlayer
-import com.hhst.youtubelite.watch.presentation.withWatchPresentation
 import com.hhst.youtubelite.watch.presentation.WatchScreen
-import com.hhst.youtubelite.watch.presentation.watchPageAlpha
-import com.hhst.youtubelite.watch.presentation.watchPageProgress
-import com.hhst.youtubelite.watch.presentation.watchPageContent
 import com.hhst.youtubelite.watch.presentation.WatchVideoMenu
 import com.hhst.youtubelite.watch.presentation.WatchViewModel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.ensureActive
+import com.hhst.youtubelite.watch.presentation.watchFullscreenPull
+import com.hhst.youtubelite.watch.presentation.watchPageReveal
+import com.hhst.youtubelite.watch.presentation.watchPageContent
+import com.hhst.youtubelite.watch.presentation.watchPageProgress
+import com.hhst.youtubelite.watch.presentation.withWatchPresentation
+import kotlin.math.abs
+import com.liskovsoft.youtubeapi.videoinfo.V2.ActionAttestationProvider
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
-import org.koin.android.ext.android.inject
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
-import com.hhst.youtubelite.ui.renderNotice
-import com.hhst.youtubelite.ui.observeAccountChanges
+import org.koin.java.KoinJavaComponent
+import kotlinx.coroutines.delay
 
-class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.youtubelite.ui.components.WatchSheetHost {
+class WatchActivity : PlaybackActivity(), WatchSheetHost {
     override var sheetPlayerBottomPx by mutableIntStateOf(0)
         private set
     override val sheetWindowHeightPx: Int get() = window.decorView.height
     private var transitionVersion by mutableIntStateOf(0)
     private var watchWindowFocused by mutableStateOf(false)
     private var miniHandoffPending by mutableStateOf(false)
+    private var miniHandoffVersion = 0L
     private var localMiniCollapse by mutableStateOf(false)
     private var afterMiniCollapse: ((Rect) -> Unit)? = null
-    private var miniHandoffState by mutableStateOf<com.hhst.youtubelite.player.PlayerUiState?>(null)
+    private var miniHandoffState by mutableStateOf<PlayerUiState?>(null)
+    private var miniHandoffCapture: VideoHandoffTicket<WatchTransition.VideoFrame>? = null
     private var playerWindowBounds: Rect? = null
-    private var entryBackdrop: android.graphics.Bitmap? = null
+    private var playerSurface: SurfaceView? = null
+    private var entryBackdrop: Bitmap? = null
     private var waitForEntryDraw = true
     private var appliedWindowColor: Int? = null
     lateinit var watchViewModel: WatchViewModel
         private set
     lateinit var commentsViewModel: CommentsViewModel
         private set
-    lateinit var chatViewModel: com.hhst.youtubelite.watch.chat.LiveChatViewModel
+    lateinit var chatViewModel: LiveChatViewModel
         private set
     val shareGateway: ShareGateway by lazy { ShareGateway(this) }
     var lastNavigationRequest: WatchNavigationRequest? = null
@@ -130,15 +200,15 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
         private set
 
     private val verificationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         // Cancelled verification keeps the card; a completed one grants one retry.
         if (result.resultCode == RESULT_OK) watchViewModel.verificationCompleted(
-            result.data?.getStringExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE))
+            result.data?.getStringExtra(TrafficVerificationActivity.EXTRA_CHALLENGE))
     }
 
     private val chatAuthorizationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { /* Returning keeps the draft. Only an explicit Send can post it. */ }
 
     /** Test seams: recorded payloads plus launch suppression for instrumentation runs. */
@@ -150,30 +220,35 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
     private var fixtures = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val createAt = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
-        val dark = com.hhst.youtubelite.ui.theme.AppAppearance.dark ?:
-            (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES)
+        AppLog.detail(AppLog.Category.PLAYER, "startup.watch_base",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - createAt))
+        val dark = AppAppearance.dark ?:
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES)
         applyWatchWindowBackground(if (dark) Color.BLACK else Color.WHITE)
         val barStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
             else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(barStyle, barStyle)
-        entryBackdrop = com.hhst.youtubelite.navigation.WatchTransition.backdrop(intent)
-        waitForEntryDraw = savedInstanceState == null
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
+        val hasOrigin = WatchTransition.origin(intent) != null
+        entryBackdrop = WatchTransition.backdrop(intent)
+        waitForEntryDraw = savedInstanceState == null && hasOrigin
+        NavigationTransitions.clearCloseOverride(this)
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        fixtures = ContentRepositories.fixtures(intent)
         val videoId = intent.getStringExtra(EXTRA_VIDEO_ID) ?: playerViewModel.uiState.value.videoId.orEmpty()
         val scenario = if (BuildConfig.DEBUG) WatchScenario.parse(intent.getStringExtra(EXTRA_SCENARIO)) else WatchScenario.Content
-        // Debug seam: attach a chat continuation to the fixture page so instrumentation can
-        // drive the live-chat routing without a real stream.
+        // Debug seam: fixture chat continuation drives live-chat routing without a real stream.
         val fixtureChatKey = if (BuildConfig.DEBUG && fixtures) intent.getStringExtra(EXTRA_CHAT_KEY) else null
         // A tapped card's summary paints the header until the page read lands.
-        val provisional = com.hhst.youtubelite.watch.domain.WatchProvisionalStore.consume(videoId)
+        val provisional = WatchProvisionalStore.consume(videoId)
         watchViewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == WatchViewModel::class.java)
-                return WatchViewModel(if (fixtures) ContentSource.fixtureCatalog!!.watch(scenario, fixtureChatKey) else sources.watch, extras.createSavedStateHandle(), videoId, scenario, if (fixtures) null else sources.votes, if (fixtures) null else sources.videoActions, if (fixtures) null else sources.saves, provisional, loadOnStart = fixtures, avatars = if (fixtures) null else sources.avatars) as T
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.watch(scenario, fixtureChatKey) ?: sources.watch
+                return WatchViewModel(repository, extras.createSavedStateHandle(), videoId, scenario, if (fixtures) null else sources.votes, if (fixtures) null else sources.videoActions, if (fixtures) null else sources.saves, provisional, loadOnStart = fixtures, avatars = if (fixtures) null else sources.avatars, deferOptionalReads = !fixtures) as T
             }
         })[WatchViewModel::class.java]
         lifecycleScope.launch {
@@ -188,7 +263,8 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == CommentsViewModel::class.java)
-                return CommentsViewModel(if (fixtures) ContentSource.fixtureCatalog!!.comments(commentsScenario) else sources.comments(), extras.createSavedStateHandle(), videoId, loadOnStart = fixtures) as T
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.comments(commentsScenario) ?: sources.comments()
+                return CommentsViewModel(repository, extras.createSavedStateHandle(), videoId, loadOnStart = fixtures) as T
             }
         })[CommentsViewModel::class.java]
         bindCommentNotices(commentsViewModel)
@@ -199,13 +275,12 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
         chatViewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
-                require(modelClass == com.hhst.youtubelite.watch.chat.LiveChatViewModel::class.java)
-                return com.hhst.youtubelite.watch.chat.LiveChatViewModel(
-                    if (fixtures) null else com.hhst.youtubelite.watch.chat.MediaLiveChatGateway(sources.client,
-                        com.hhst.youtubelite.watch.chat.ChatWebSessionStore(com.hhst.youtubelite.data.media.PreferencesAuthStore(this@WatchActivity))),
-                    signedIn = fixtures || com.hhst.youtubelite.data.media.MediaSession.signedIn()) as T
+                require(modelClass == LiveChatViewModel::class.java)
+                return LiveChatViewModel(
+                    if (fixtures) null else MediaLiveChatGateway(sources.client, MediaSession::coreSession),
+                    signedIn = fixtures || MediaSession.signedIn()) as T
             }
-        })[com.hhst.youtubelite.watch.chat.LiveChatViewModel::class.java]
+        })[LiveChatViewModel::class.java]
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 chatViewModel.actionNotices.collect { notice -> renderNotice(notice) }
@@ -215,18 +290,27 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 chatViewModel.authorizationRequests.collect { request ->
                     if (chatViewModel.authorizationIsCurrent(request)) chatAuthorizationLauncher.launch(
-                        Intent(this@WatchActivity, com.hhst.youtubelite.account.ChatWebSignInActivity::class.java))
+                        Intent(this@WatchActivity, SignInActivity::class.java))
                 }
             }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
-                    kotlinx.coroutines.flow.combine(watchViewModel.uiState, playerViewModel.uiState,
-                        com.hhst.youtubelite.data.media.MediaSession.changes, inPip) { watch, player, _, pip ->
-                        val session = com.hhst.youtubelite.data.media.MediaSession.snapshot()
+                    inPip.collect { pip -> playerViewModel.setPipActive(pip) }
+                } finally {
+                    playerViewModel.setPipActive(false)
+                }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    combine(watchViewModel.uiState, playerViewModel.uiState,
+                        MediaSession.changes, inPip) { watch, player, _, pip ->
+                        val session = MediaSession.snapshot()
                         chatViewModel.updateSession(fixtures || session.signedIn, session.generation)
-                        com.hhst.youtubelite.watch.chat.liveChatTarget(
+                        liveChatTarget(
                             (watch.content as? WatchContent.Ready)?.page?.video, player.isLive,
                             watch.commentsOpen, watch.searchOpen, player.fullscreen, pip,
                         )
@@ -252,9 +336,7 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                     when (request) {
                         is CommentNavigationRequest.OpenAuthor -> launchNavigation(ChannelActivity.intent(this@WatchActivity, request.channelId))
                         is CommentNavigationRequest.OpenLink -> openCommentLink(request.link, playerViewModel)
-                        // Comment writes and menus are handled in the CommentsViewModel (with server
-                        // confirmation in production); the host only hands author opens off to the
-                        // channel page. No `else`: a new request type must fail to compile here.
+                        // Writes are handled in CommentsViewModel; no `else` so new request types fail to compile.
                         is CommentNavigationRequest.SubmitComment, is CommentNavigationRequest.SubmitReply,
                         is CommentNavigationRequest.EditComment, is CommentNavigationRequest.DeleteComment,
                         is CommentNavigationRequest.LikeComment, is CommentNavigationRequest.DislikeComment,
@@ -276,8 +358,8 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                         is WatchNavigationRequest.SeekTo -> playerViewModel.onSeek(request.seconds * 1000)
                         is WatchNavigationRequest.OpenLink -> openDescriptionLink(request.url)
                         is WatchNavigationRequest.OpenVerification -> verificationLauncher.launch(
-                            Intent(this@WatchActivity, com.hhst.youtubelite.core.TrafficVerificationActivity::class.java)
-                                .putExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
+                            Intent(this@WatchActivity, TrafficVerificationActivity::class.java)
+                                .putExtra(TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
                         WatchNavigationRequest.VoiceSearch -> if (!fixtures) openVoiceSearch()
                         is WatchNavigationRequest.Share -> shareGateway.share(request.videoId)
                         is WatchNavigationRequest.Download -> {
@@ -309,10 +391,7 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                             showMessage(getString(R.string.queue_item_added))
                         }
                         is WatchNavigationRequest.OpenWith -> shareGateway.openWith(request.videoId)
-                        // Typed exits for fixture instrumentation and writes the WatchViewModel runs
-                        // itself with server confirmation in production (votes, subscribe, saves);
-                        // PageMenu/Comments mirror VM overlay state. No `else`: a new request type
-                        // must fail to compile here.
+                        // VM runs production writes itself; no `else` so new request types fail to compile.
                         is WatchNavigationRequest.Comments -> commentsViewModel.startLoading()
                         WatchNavigationRequest.PageMenu,
                         is WatchNavigationRequest.Like, is WatchNavigationRequest.Dislike,
@@ -324,29 +403,60 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
             }
         }
         if (!fixtures) {
-            (application as com.hhst.youtubelite.App).startMediaRuntime()
-            playerViewModel.openVideo(watchViewModel.uiState.value.videoId,
+            AppLog.detail(AppLog.Category.PLAYER, "startup.watch_setup",
+                mapOf("duration_ms" to SystemClock.elapsedRealtime() - createAt))
+            val runtimeAt = SystemClock.elapsedRealtime()
+            (application as App).startMediaRuntime()
+            AppLog.detail(AppLog.Category.PLAYER, "startup.media_runtime",
+                mapOf("duration_ms" to SystemClock.elapsedRealtime() - runtimeAt))
+            if (!watchViewModel.uiState.value.filtered) playerViewModel.openVideo(watchViewModel.uiState.value.videoId,
                 if (savedInstanceState == null) intent.startSecondsExtra() else null)
+            // Recommendations are foreground content. Their request starts alongside playback.
+            watchViewModel.startLoading()
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    // Let initial media IO settle before optional page/comments/vote reads.
-                    // A terminal error releases data immediately; automatic recovery stays loading.
-                    // Stalls retain the bounded wait, and explicit page actions can start sooner.
-                    kotlinx.coroutines.withTimeoutOrNull(3_000) {
-                        playerViewModel.uiState.first {
-                            it.videoId == videoId && (it.firstFrameRendered || it.error != null && !it.loading)
+                    watchViewModel.uiState.map { it.videoId to it.filtered }.distinctUntilChanged()
+                        .collect { (id, filtered) ->
+                            if (filtered && playerViewModel.uiState.value.videoId == id) playerViewModel.stopPlayback()
+                            if (filtered) {
+                                commentsViewModel.cancelTransient()
+                                chatViewModel.close()
+                            }
+                        }
+                }
+            }
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    watchViewModel.uiState.map { it.videoId }.distinctUntilChanged().collectLatest { currentVideoId ->
+                        // Only optional aggregate counts, avatar repair and runtime warm-up yield
+                        // to first media IO; page loading above never waits for this gate.
+                        withTimeoutOrNull(3_000) {
+                            playerViewModel.uiState.first {
+                                it.videoId == currentVideoId && (it.firstFrameRendered || it.error != null && !it.loading)
+                            }
+                        }
+                        watchViewModel.allowOptionalReads(currentVideoId)
+                        val prefs = KoinJavaComponent.getKoin().get<ExtensionManager>()
+                        if (!prefs.isEnabled(PreferenceKeys.DATA_SAVER)) {
+                            commentsViewModel.startLoading()
+                            if (MediaSession.signedIn()) {
+                                launch { runCatching { sources.library().playlists() } }
+                            }
+                        }
+                        if (MediaSession.signedIn()) {
+                            delay(2_000)
+                            val provider = KoinJavaComponent.getKoin().getOrNull<ActionAttestationProvider>()
+                            (provider as? AndroidActionAttestationProvider)
+                                ?.prewarm(Constants.userAgent(), MediaSession.snapshot().generation)
                         }
                     }
-                    watchViewModel.startLoading()
-                    commentsViewModel.startLoading()
-                    kotlinx.coroutines.awaitCancellation()
                 }
             }
             // Progress reporting is session-owned (PlaybackWatchReporting): this activity only
             // publishes the loaded page's metadata, so reporting keeps running after the
             // activity stops while playback continues in PiP or the mini player.
-            val reporting = org.koin.java.KoinJavaComponent.getKoin()
-                .get<com.hhst.youtubelite.data.media.PlaybackWatchReporting>()
+            val reporting = KoinJavaComponent.getKoin()
+                .get<PlaybackWatchReporting>()
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
                     // Only real pages publish: a Loading transition (reload, video switch)
@@ -356,33 +466,37 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                         .collect { video -> if (video != null) reporting.publish(video.toReportingVideo()) }
                 }
             }
+            var lastObservedPlayerId: String? = if (watchViewModel.uiState.value.filtered) {
+                playerViewModel.uiState.value.videoId
+            } else null
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
                     playerViewModel.uiState.collect { playback ->
                         val id = playback.videoId
-                        if (id != null && id != watchViewModel.uiState.value.videoId) {
+                        if (id != null && id != lastObservedPlayerId && id != watchViewModel.uiState.value.videoId) {
                             watchViewModel.selectVideo(id)
                             commentsViewModel.selectVideo(id)
                         }
+                        lastObservedPlayerId = id
                     }
                 }
             }
         }
         if (!fixtures) lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                kotlinx.coroutines.flow.combine(
+                combine(
                     commentsViewModel.uiState,
                     watchViewModel.uiState.map { it.videoId to (it.content is WatchContent.Ready) }.distinctUntilChanged(),
                 ) { comments, _ -> comments }.collect { commentsState ->
                     val content = commentsState.content
                     val first = (content as? CommentsContent.Ready)?.threads?.firstOrNull()
                     watchViewModel.updateCommentsPreview(commentsState.videoId, when (content) {
-                        CommentsContent.Loading -> com.hhst.youtubelite.watch.domain.WatchCommentsStatus.Loading
-                        CommentsContent.Empty -> com.hhst.youtubelite.watch.domain.WatchCommentsStatus.Empty
-                        CommentsContent.Disabled -> com.hhst.youtubelite.watch.domain.WatchCommentsStatus.Disabled
-                        CommentsContent.Failed -> com.hhst.youtubelite.watch.domain.WatchCommentsStatus.Failed
-                        is CommentsContent.Ready -> com.hhst.youtubelite.watch.domain.WatchCommentsStatus.Ready
-                    }, commentsState.total, com.hhst.youtubelite.watch.domain.WatchComment(
+                        CommentsContent.Loading -> WatchCommentsStatus.Loading
+                        CommentsContent.Empty -> WatchCommentsStatus.Empty
+                        CommentsContent.Disabled -> WatchCommentsStatus.Disabled
+                        CommentsContent.Failed -> WatchCommentsStatus.Failed
+                        is CommentsContent.Ready -> WatchCommentsStatus.Ready
+                    }, commentsState.total, WatchComment(
                         first?.author?.displayName.orEmpty(), first?.body.orEmpty(), first?.author?.artwork.orEmpty()))
                 }
             }
@@ -392,14 +506,23 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
             val playerViewModel: PlayerViewModel = koinInject()
             val livePlayerState by playerViewModel.uiState.collectAsStateWithLifecycle()
             val playerState = livePlayerState.withWatchPresentation(miniHandoffState)
+            LaunchedEffect(livePlayerState.videoId, livePlayerState.visible, miniHandoffPending) {
+                if (miniHandoffPending && (miniHandoffState?.videoId != livePlayerState.videoId ||
+                        !livePlayerState.visible)) cancelMiniHandoff()
+            }
             val state by watchViewModel.uiState.collectAsStateWithLifecycle()
-            com.hhst.youtubelite.ui.design.WriteProgressOverlay(watchViewModel.writes)
+            LaunchedEffect(playerState.music, playerState.videoId, playerState.visible) {
+                if (playerState.visible && playerState.isMusicPlayer && !playerState.mini && !pip) {
+                    startActivity(MusicPlayerActivity.intent(this@WatchActivity))
+                    finish()
+                }
+            }
             val fullscreen = playerState.fullscreen || pip
-            val windowBackground = if (fullscreen) androidx.compose.ui.graphics.Color.Black
-                else com.hhst.youtubelite.ui.design.DesignTokens.Background
+            val windowBackground = if (fullscreen) ComposeColor.Black
+                else DesignTokens.Background
             // Android can expose the window while a fullscreen/PiP resize is
             // between content draws. Keep that backing color in the same mode.
-            SideEffect {
+            LaunchedEffect(fullscreen, windowBackground) {
                 applyWatchWindowBackground(windowBackground.toArgb())
                 applySystemBarStyle()
             }
@@ -450,77 +573,119 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                     }
                 }
             }
-            BackHandler(onBack = back)
             var revealingSource by remember { mutableStateOf(false) }
             var miniDragProgress by remember { mutableFloatStateOf(0f) }
-            val contentFullscreenSwipe = remember { com.hhst.youtubelite.player.surface.FullscreenSwipeHandle() }
-            val contentPull = com.hhst.youtubelite.watch.presentation.watchFullscreenPull(
-                contentFullscreenSwipe, enabled = !fullscreen && !pip && !playerState.mini && !playerState.locked &&
+            val contentFullscreenSwipe = remember { FullscreenSwipeHandle() }
+            var committingBack by remember { mutableStateOf(false) }
+            LaunchedEffect(miniHandoffPending) {
+                if (!miniHandoffPending) committingBack = false
+            }
+            val localBack = state.overlay != WatchOverlay.None || state.searchOpen ||
+                state.commentsOpen || playerState.locked || pip
+            val miniEnabled = rememberContentPreference(PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER, true)
+            val previewBack = !localBack && !miniHandoffPending && !committingBack && playerState.visible &&
+                !playerState.mini && (fullscreen || miniEnabled)
+            val motionScale = LocalMotionScale.current
+            val currentBack by rememberUpdatedState(back)
+            BackHandler(enabled = localBack || miniHandoffPending || committingBack) {
+                if (!committingBack) back()
+            }
+            PredictiveBackHandler(enabled = previewBack) { events ->
+                // Android can deliver another Back before enabled updates on the next frame.
+                if (committingBack || miniHandoffPending) {
+                    events.collect {}
+                    return@PredictiveBackHandler
+                }
+                var previewing = false
+                try {
+                    events.collect { event ->
+                        if (motionScale > 0f) previewing = contentFullscreenSwipe.previewBack(event.progress) || previewing
+                    }
+                    if (previewing) {
+                        contentFullscreenSwipe.end(true)
+                        val current = playerViewModel.uiState.value
+                        val committed = if (fullscreen) !current.fullscreen else current.mini || miniHandoffPending
+                        committingBack = committed && !fullscreen
+                        // A resize or preference change can invalidate the preview
+                        // while the system still owns its final event.
+                        if (!committed) currentBack()
+                    } else currentBack()
+                } catch (cancelled: CancellationException) {
+                    if (previewing) contentFullscreenSwipe.end(false)
+                    throw cancelled
+                }
+            }
+            val contentPull = watchFullscreenPull(
+                contentFullscreenSwipe, enabled = rememberContentPreference(PreferenceKeys.GESTURE_FULLSCREEN_WINDOWED, true) &&
+                    !fullscreen && !pip && !playerState.mini && !playerState.locked &&
                     !state.searchOpen && !state.commentsOpen && state.overlay == WatchOverlay.None,
                 playerBottomPx = { sheetPlayerBottomPx },
             )
             var fullscreenProgress by remember { mutableFloatStateOf(if (fullscreen) 1f else 0f) }
+            val fullscreenCoversPage by remember { derivedStateOf { fullscreenProgress >= 1f } }
             val entryBounds = remember(transitionVersion) {
-                com.hhst.youtubelite.navigation.WatchTransition.origin(intent)
+                WatchTransition.origin(intent)
                     .takeIf { savedInstanceState == null || transitionVersion > 0 }
             }
             val entryProgress = remember(transitionVersion) { mutableFloatStateOf(if (entryBounds == null) 1f else 0f) }
             val playerDrawn = remember(transitionVersion) { mutableStateOf(!waitForEntryDraw) }
             val miniRestoreFrame = remember(transitionVersion) {
-                com.hhst.youtubelite.navigation.WatchTransition.miniRestoreFrame(intent)
+                WatchTransition.miniRestoreFrame(intent)
             }
-            val miniPicturePaint = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) }
+            val miniPicturePaint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
             val miniBridgeHost = LocalView.current
             val entering by remember(entryProgress, playerDrawn) {
-                androidx.compose.runtime.derivedStateOf { !playerDrawn.value || entryProgress.floatValue < 1f }
+                derivedStateOf { !playerDrawn.value || entryProgress.floatValue < 1f }
             }
             val pageProgress = {
                 watchPageProgress(if (playerDrawn.value) entryProgress.floatValue else 0f,
                     if (revealingSource) miniDragProgress else 0f)
             }
             val sourceImage = remember(transitionVersion) { entryBackdrop?.asImageBitmap() }
-            Box(Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)) {
-                if ((revealingSource || entering) && sourceImage != null) androidx.compose.foundation.Image(
+            Box(Modifier.fillMaxSize().background(DesignTokens.Background)) {
+                if ((revealingSource || entering) && sourceImage != null) Image(
                     sourceImage, contentDescription = null, modifier = Modifier.fillMaxSize().testTag("watch-mini-backdrop"),
-                    contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
-                // The first root draw can precede the player's slot/layout. The
-                // backdrop omits the mini, so bridge that gap at its source geometry.
-                // Keep this local to the entrance; a later reverse reveal must not
-                // bring back an old mini at its original position.
+                    contentScale = ContentScale.FillBounds)
+                // First root draw can precede the player slot: bridge the backdrop gap at source
+                // geometry, local to the entrance so a reverse reveal can't restore an old mini.
                 if (!playerDrawn.value && miniRestoreFrame != null &&
                     miniRestoreFrame.frame.videoId == playerState.videoId && !miniRestoreFrame.frame.image.isRecycled) Canvas(
                     Modifier.fillMaxSize().testTag("watch-mini-entry-bridge"),
                 ) {
-                    val bounds = miniRestoreFrame.bounds.run { android.graphics.RectF(left, top, right, bottom) }
-                    val video = miniRestoreFrame.videoBounds.run { android.graphics.RectF(left, top, right, bottom) }
-                    val radius = com.hhst.youtubelite.player.surface.MiniPlayerLayout.CORNER_DP * density
-                    val clip = android.graphics.Path().apply {
-                        addRoundRect(bounds, radius, radius, android.graphics.Path.Direction.CW)
+                    val bounds = miniRestoreFrame.bounds.run { RectF(left, top, right, bottom) }
+                    val video = miniRestoreFrame.videoBounds.run { RectF(left, top, right, bottom) }
+                    val radius = MiniPlayerLayout.CORNER_DP * density
+                    val clip = Path().apply {
+                        addRoundRect(bounds, radius, radius, Path.Direction.CW)
                     }
                     val canvas = drawContext.canvas.nativeCanvas
                     val saved = canvas.save()
                     val position = IntArray(2).also(miniBridgeHost::getLocationInWindow)
                     canvas.translate(-position[0].toFloat(), -position[1].toFloat())
                     canvas.clipPath(clip)
-                    canvas.drawColor(android.graphics.Color.BLACK)
+                    canvas.drawColor(Color.BLACK)
                     canvas.drawBitmap(miniRestoreFrame.frame.image, null, video, miniPicturePaint)
                     canvas.restoreToCount(saved)
                 }
-                // Only the picture morphs. The backdrop and labels follow its clock,
-                // without growing a second, page-sized rectangle from the card.
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = pageProgress() }
-                    .background(com.hhst.youtubelite.ui.design.DesignTokens.Background))
-                // The page reports its player slot geometry; the real player
-                // lives in one stable overlay host that interpolates between
-                // that slot and fullscreen, so a mode switch keeps the
-                // composition, the SurfaceView and the prepared media.
+                // Only the picture morphs. During pull-down/back collapse, fade the page
+                // backdrop smoothly alongside the shrinking player so both happen together.
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = if (revealingSource && !entering) {
+                        val rem = (1f - miniDragProgress).coerceIn(0f, 1f)
+                        rem * rem * (1f - miniDragProgress * 0.2f).coerceAtLeast(0f)
+                    } else {
+                        pageProgress()
+                    }
+                }.background(DesignTokens.Background))
+                // One stable overlay host interpolates between the page's slot and fullscreen so a
+                // mode switch keeps the composition, SurfaceView and prepared media.
                 val playerSlotBounds = remember { mutableStateOf<Rect?>(null) }
                 val panelsCover = state.searchOpen || state.commentsOpen ||
                     state.overlay is WatchOverlay.ItemMenu || state.overlay is WatchOverlay.Save ||
                     state.overlay is WatchOverlay.Feedback
                 BoxWithConstraints(Modifier.fillMaxSize()
-                    .watchPageContent { pageProgress() * (1f - fullscreenProgress) }
-                    .then(if (revealingSource) Modifier.clearAndSetSemantics {} else Modifier)
+                    .watchPageContent(fullscreenProgress = { fullscreenProgress }) { pageProgress() }
+                    .then(if (revealingSource || fullscreenCoversPage) Modifier.clearAndSetSemantics {} else Modifier)
                     .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
                     val hideWatchControls = state.searchOpen || state.overlay is WatchOverlay.ItemMenu ||
                         state.overlay is WatchOverlay.Save || state.overlay is WatchOverlay.Feedback ||
@@ -540,22 +705,28 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                         sidebarCovered = state.commentsOpen && !fullscreen && !state.searchOpen,
                         drawBackground = false,
                         keepPlayerSlotInFullscreen = true,
+                        showRelated = !rememberHideRelatedVideos(),
                     )
                 }
-                val miniStore: com.hhst.youtubelite.player.surface.MiniPlayerStore = koinInject()
-                val hostDensity = androidx.compose.ui.platform.LocalDensity.current
-                // The browse host docks inside safeDrawing above its 56 dp
-                // navigation area. Match both safe edges before handing over,
-                // including a saved mini placement near the top of the window.
+                val miniStore: MiniPlayerStore = koinInject()
+                val hostDensity = LocalDensity.current
+                // Settle against the destination's measured chrome before handing
+                // over; its toolbar and hidden navigation can differ from Watch.
+                val miniHost = LocalView.current.rootView
+                val browseDock = WatchTransition.browseMiniBounds()?.takeIf {
+                    abs(it.width - miniHost.width) <= 2f && it.bottom <= miniHost.height
+                }
                 val miniTopInset = with(hostDensity) {
-                    WindowInsets.safeDrawing.getTop(this).toDp().value.roundToInt()
+                    (browseDock?.top ?: WindowInsets.safeDrawing.getTop(this).toFloat())
+                        .toDp().value.roundToInt()
                 }
                 val miniBottomInset = with(hostDensity) {
-                    56 + WindowInsets.safeDrawing.getBottom(this).toDp().value.toInt()
+                    browseDock?.let { (miniHost.height - it.bottom).toDp().value.roundToInt() }
+                        ?: (56 + WindowInsets.safeDrawing.getBottom(this).toDp().value.toInt())
                 }
                 val slot = playerSlotBounds.value
-                com.hhst.youtubelite.player.surface.MiniPlayerWindow(
-                    screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp,
+                MiniPlayerWindow(
+                    screenWidthDp = LocalConfiguration.current.screenWidthDp,
                     bottomInsetDp = miniBottomInset,
                     topInsetDp = miniTopInset,
                     store = miniStore,
@@ -576,7 +747,13 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                     },
                     onContentFullscreenPull = playerViewModel::setFullscreenManual,
                     onFullscreenSwipeRestore = playerViewModel::onFullscreenSwipeRestore,
-                    onMiniSwipe = playerViewModel::onMiniSwipeRequested,
+                    onMiniSwipe = {
+                        val current = playerViewModel.uiState.value
+                        if (miniEnabled && current.visible && !current.mini && !current.fullscreen &&
+                            playerViewModel.currentMediaKind == MediaKind.WATCH) finish()
+                    },
+                    onMiniTransitionStart = ::beginMiniCapture,
+                    onMiniTransitionCancel = { if (!miniHandoffPending) cancelMiniHandoff() },
                     onBoundsChanged = {
                         playerWindowBounds = it
                         sheetPlayerBottomPx = if (fullscreen || playerState.mini || pip) 0 else it.bottom.toInt()
@@ -586,33 +763,26 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                     onMiniSettled = { bounds ->
                         afterMiniCollapse?.also { afterMiniCollapse = null }?.invoke(bounds)
                     },
-                    onMiniSwipeFinished = {
-                        playerViewModel.prepareWindowHandoff {
-                            if (!isFinishing && playerViewModel.uiState.value.mini) {
-                                finish()
-                                @Suppress("DEPRECATION")
-                                overridePendingTransition(0, 0)
-                            }
-                        }
-                    },
                     initialBounds = entryBounds,
                     entryKey = transitionVersion,
                     entryAnimationReady = watchWindowFocused,
                     onEntryProgress = { entryProgress.floatValue = it },
                     onFullscreenProgress = { fullscreenProgress = it },
-                    // Entrances without a thumbnail have no travel clock.
-                    // Reveal once their real player bounds have drawn instead
-                    // of exposing a page with a temporary zero-height slot.
+                    // Entrances without a thumbnail reveal only after real player bounds draw.
                     onReadyForDisplay = { playerDrawn.value = true },
                     onDismiss = playerViewModel::onMiniClose,
                     modifier = Modifier.then(if (panelsCover) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     WatchPlayer(Modifier.fillMaxSize(), { onBackPressedDispatcher.onBackPressed() }, pip, presentationState = miniHandoffState,
-                        chromeAlpha = { watchPageAlpha(pageProgress()) })
+                        chromeReveal = { watchPageReveal(pageProgress()) }, observeRotation = true,
+                        onSurfaceChanged = {
+                            if (playerSurface !== it && miniHandoffCapture != null) cancelMiniHandoff()
+                            playerSurface = it
+                        })
                 }
                 if (state.searchOpen) Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                     val query = state.draftQuery.trim()
-                    val rows = com.hhst.youtubelite.ui.components.rememberSearchRows(if (fixtures) null else sources.suggestions, query)
+                    val rows = rememberSearchRows(if (fixtures) null else sources.suggestions, query)
                     SearchPanel(
                         query = state.draftQuery,
                         suggestions = rows?.suggestions ?: if (query.isBlank()) emptyList() else listOf(query, "$query documentary", "$query music", "$query live"),
@@ -625,7 +795,7 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                     )
                 }
                 if (state.commentsOpen && !fullscreen && !state.searchOpen) {
-                    val chatTarget = com.hhst.youtubelite.watch.chat.liveChatTarget(
+                    val chatTarget = liveChatTarget(
                         (state.content as? WatchContent.Ready)?.page?.video, playerState.isLive,
                         commentsOpen = true, searchOpen = false, fullscreen = false, pip = false,
                     )
@@ -634,7 +804,7 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
                             .imePadding()
                             .testTag("live-chat-panel-host")) {
-                            com.hhst.youtubelite.watch.chat.LiveChatPanel(
+                            LiveChatPanel(
                                 state = chatState,
                                 onAction = chatViewModel::onAction,
                                 onClose = closeComments,
@@ -663,20 +833,22 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
                     WatchVideoMenu(state, watchViewModel::onAction)
                 }
             }
+            WriteProgressOverlay(watchViewModel.writes)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val prepared = com.hhst.youtubelite.navigation.WatchTransition.hasPreparedBackdrop(intent)
-        if (prepared) entryBackdrop = com.hhst.youtubelite.navigation.WatchTransition.backdrop(intent)
-        // Selecting a recommendation reuses this already visible host. Keep
-        // its browse destination without replaying the browse entrance.
-        waitForEntryDraw = prepared
+        NavigationTransitions.clearCloseOverride(this)
+        val hasOrigin = WatchTransition.origin(intent) != null
+        val prepared = WatchTransition.hasPreparedBackdrop(intent)
+        if (prepared) entryBackdrop = WatchTransition.backdrop(intent)
+        // A recommendation reuses this host: keep its browse destination without replaying the entrance.
+        waitForEntryDraw = hasOrigin && prepared
         transitionVersion++
         val id = intent.getStringExtra(EXTRA_VIDEO_ID) ?: playerViewModel.uiState.value.videoId ?: return
-        val provisional = com.hhst.youtubelite.watch.domain.WatchProvisionalStore.consume(id)
+        val provisional = WatchProvisionalStore.consume(id)
         watchViewModel.selectVideo(id, provisional)
         commentsViewModel.selectVideo(id)
         if (!fixtures) playerViewModel.openVideo(id, intent.startSecondsExtra())
@@ -684,17 +856,20 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
 
     override fun onResume() {
         super.onResume()
-        miniHandoffPending = false
-        localMiniCollapse = false
-        afterMiniCollapse = null
-        miniHandoffState = null
+        NavigationTransitions.clearCloseOverride(this)
+        cancelMiniHandoff()
         val playback = playerViewModel.uiState.value
         if (!fixtures || playback.visible && playback.mini && playback.videoId == watchViewModel.uiState.value.videoId)
             playerViewModel.openVideo(watchViewModel.uiState.value.videoId)
         playerViewModel.refreshPipAvailability()
-        val prefs = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.extension.ExtensionManager>()
-        watchViewModel.refreshVoteCounts(prefs.isEnabled(com.hhst.youtubelite.extension.PreferenceKeys.ENABLE_SHOW_LIKES),
-            prefs.isEnabled(com.hhst.youtubelite.extension.PreferenceKeys.ENABLE_DISPLAY_DISLIKES))
+        val prefs = KoinJavaComponent.getKoin().get<ExtensionManager>()
+        watchViewModel.refreshVoteCounts(prefs.isEnabled(PreferenceKeys.ENABLE_SHOW_LIKES),
+            prefs.isEnabled(PreferenceKeys.ENABLE_DISPLAY_DISLIKES))
+    }
+
+    override fun onDestroy() {
+        cancelMiniHandoff()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -705,7 +880,7 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
     private fun applyWatchWindowBackground(color: Int) {
         if (appliedWindowColor == color) return
         appliedWindowColor = color
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(color))
+        window.setBackgroundDrawable(ColorDrawable(color))
     }
 
     @Suppress("DEPRECATION")
@@ -717,7 +892,7 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
         }
         // Native resume/appearance callbacks and presentation changes share
         // this entry, so a temporarily visible fullscreen/PiP bar stays black.
-        androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
@@ -727,10 +902,11 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
 
     override fun finish() {
         handoffToMini(collapseBeforeNavigation = true) { prepared ->
-            super.finish()
-            if (prepared) {
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
+            NavigationTransitions.finishPlayer(
+                this,
+                instantOrMini = prepared,
+            ) {
+                super.finish()
             }
         }
     }
@@ -738,11 +914,11 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
     override fun startActivity(intent: Intent, options: Bundle?) {
         val target = intent.component?.takeIf { it.packageName == packageName }?.className
         val browse = target != null && runCatching {
-            com.hhst.youtubelite.ui.ContentActivity::class.java.isAssignableFrom(
+            ContentActivity::class.java.isAssignableFrom(
                 Class.forName(target, false, classLoader))
         }.getOrDefault(false)
         if (browse) handoffToMini { prepared ->
-            super.startActivity(intent, if (prepared) android.app.ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle() else options)
+            super.startActivity(intent, if (prepared) ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle() else options)
         } else super.startActivity(intent, options)
     }
 
@@ -750,88 +926,115 @@ class WatchActivity : com.hhst.youtubelite.player.PlaybackActivity(), com.hhst.y
     private fun handoffToMini(collapseBeforeNavigation: Boolean = false, navigate: (Boolean) -> Unit) {
         if (miniHandoffPending) return
         val state = playerViewModel.uiState.value
-        val preferences = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.extension.ExtensionManager>()
+        val preferences = KoinJavaComponent.getKoin().get<ExtensionManager>()
         val bounds = playerWindowBounds
-        if (!state.visible || state.mini || playerViewModel.currentMediaKind != com.hhst.youtubelite.player.MediaKind.WATCH ||
+        if (!state.visible || state.mini || playerViewModel.currentMediaKind != MediaKind.WATCH ||
             inPip.value || bounds == null ||
-            !preferences.isEnabled(com.hhst.youtubelite.extension.PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER)) {
+            !preferences.isEnabled(PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER)) {
             navigate(false)
             return
         }
+        if (collapseBeforeNavigation && miniHandoffCapture == null) beginMiniCapture()
         miniHandoffPending = true
-        if (collapseBeforeNavigation) {
-            localMiniCollapse = true
-            afterMiniCollapse = { settledBounds ->
-                val settled = playerViewModel.uiState.value
-                if (settled.videoId != state.videoId || !settled.visible || !settled.mini) {
-                    miniHandoffPending = false
-                    localMiniCollapse = false
-                } else {
-                    // Keep decoding into the original surface for the entire
-                    // visible collapse. The cross-window snapshot is only
-                    // needed once the picture has reached its mini placement.
-                    miniHandoffState = settled
-                    playerViewModel.prepareWindowHandoff {
-                        val current = playerViewModel.uiState.value
-                        if (!isDestroyed && !isFinishing && localMiniCollapse &&
-                            current.videoId == state.videoId && current.visible && current.mini) {
-                            com.hhst.youtubelite.navigation.WatchTransition.miniBounds = settledBounds
-                            navigate(true)
-                        } else if (!isDestroyed && !isFinishing) {
-                            miniHandoffPending = false
-                            localMiniCollapse = false
-                            miniHandoffState = null
-                        }
+        val handoffVersion = ++miniHandoffVersion
+
+        fun publishMini(settledBounds: Rect?) {
+            if (handoffVersion != miniHandoffVersion) return
+            val source = playerSurface
+            val claim = source?.let(playerViewModel::surfaceClaim)
+            val ticket = miniHandoffCapture.takeIf { collapseBeforeNavigation }
+            val cancelled = {
+                if (handoffVersion == miniHandoffVersion) cancelMiniHandoff()
+            }
+            val ready: () -> Unit = ready@{
+                if (isDestroyed || isFinishing || handoffVersion != miniHandoffVersion) return@ready
+                val current = playerViewModel.uiState.value
+                if (current.videoId != state.videoId || !current.visible || current.mini ||
+                    playerSurface !== source || ticket == null && source?.let(playerViewModel::surfaceClaim) != claim) {
+                    cancelMiniHandoff()
+                    return@ready
+                }
+                if (!preferences.isEnabled(PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER)) {
+                    cancelMiniHandoff()
+                    navigate(false)
+                    return@ready
+                }
+                if (settledBounds != null) WatchTransition.settleMiniAt(settledBounds)
+                else WatchTransition.beginMiniEntry(playerWindowBounds ?: bounds)
+                // Publication lets STARTED browse hosts attach. Keep this in the
+                // same main-thread callback as navigation, after capturing the live source.
+                playerViewModel.enterMiniPlayer()
+                lifecycleScope.launch {
+                    // Submit the retained picture before finishing exposes the replacement window.
+                    withTimeoutOrNull(350L) {
+                        awaitWindowFrame(window.decorView)
                     }
+                    if (!isDestroyed && !isFinishing && handoffVersion == miniHandoffVersion)
+                        navigate(true)
                 }
             }
-            playerViewModel.enterMiniPlayer()
-            return
+            if (ticket != null) ticket.complete(ready, cancelled)
+            else playerViewModel.prepareWindowHandoff(source, onCancelled = cancelled, onReady = ready)
         }
-        miniHandoffState = state
-        playerViewModel.prepareWindowHandoff {
-            if (isDestroyed || isFinishing) return@prepareWindowHandoff
-            val current = playerViewModel.uiState.value
-            if (current.videoId != state.videoId) {
-                miniHandoffPending = false
-                miniHandoffState = null
-                return@prepareWindowHandoff
-            }
-            val prepared = current.visible && !current.mini
-            if (prepared) {
-                // Back can arrive while entry is still expanding. PixelCopy
-                // completes asynchronously, so hand off the current rectangle.
-                com.hhst.youtubelite.navigation.WatchTransition.beginMiniEntry(playerWindowBounds ?: bounds)
-                playerViewModel.enterMiniPlayer()
-            }
-            navigate(prepared)
+        if (collapseBeforeNavigation) {
+            // This window can collapse without publishing mini to the process.
+            // Its live Surface keeps the decoder until the final picture is captured.
+            localMiniCollapse = true
+            miniHandoffState = state.copy(mini = true, fullscreen = false)
+            afterMiniCollapse = ::publishMini
+        } else {
+            miniHandoffState = state
+            publishMini(null)
         }
     }
 
+    private fun beginMiniCapture() {
+        if (miniHandoffPending) return
+        val state = playerViewModel.uiState.value
+        if (!state.visible || state.mini || state.fullscreen || inPip.value ||
+            playerViewModel.currentMediaKind != MediaKind.WATCH ||
+            !KoinJavaComponent.getKoin().get<ExtensionManager>()
+                .isEnabled(PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER)) return
+        val previous = miniHandoffCapture
+        miniHandoffCapture = null
+        previous?.cancel()
+        miniHandoffCapture = playerViewModel.beginWindowHandoff(playerSurface)
+    }
+
+    private fun cancelMiniHandoff() {
+        miniHandoffVersion++
+        miniHandoffPending = false
+        localMiniCollapse = false
+        miniHandoffState = null
+        afterMiniCollapse = null
+        val capture = miniHandoffCapture
+        miniHandoffCapture = null
+        capture?.cancel()
+    }
+
     /**
-     * Routes a description link: same-video links seek the existing player instead of
-     * rebuilding the page, YouTube links go through the app's content-link boundary,
-     * anything else opens an external browser. [com.hhst.youtubelite.navigation.ContentLink.parse]
-     * already rejected lookalike hosts, credentials, and non-https schemes.
+     * Routes a description link: same-video seeks the player, YouTube goes through the
+     * content-link boundary (parse already rejected lookalike hosts/credentials/non-https),
+     * anything else opens an external browser.
      */
     private fun openDescriptionLink(url: String) {
-        val link = com.hhst.youtubelite.navigation.ContentLink.parse(url)
+        val link = ContentLink.parse(url)
         val currentId = playerViewModel.uiState.value.videoId
-        if (link is com.hhst.youtubelite.navigation.ContentLink.Video && link.id == currentId) {
+        if (link is ContentLink.Video && link.id == currentId) {
             if (playerViewModel.uiState.value.isLive != true) playerViewModel.onSeek((link.seconds ?: 0L) * 1000)
             return
         }
         if (link != null && openContentLink(url)) return
-        if (link == null && android.net.Uri.parse(url).scheme?.lowercase() in setOf("http", "https")) {
+        if (link == null && Uri.parse(url).scheme?.lowercase() in setOf("http", "https")) {
             runCatching {
-                val probe = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
+                val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
                     .addCategory(Intent.CATEGORY_BROWSABLE)
                 val browser = packageManager.queryIntentActivities(probe, 0).firstOrNull {
                     it.activityInfo.packageName != packageName
                 }?.activityInfo?.packageName ?: error("No browser available")
-                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
                     .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser))
-            }.onFailure { renderNotice(com.hhst.youtubelite.core.AppNotice.Message("Couldn't open this link.")) }
+            }.onFailure { renderNotice(AppNotice.Message("Couldn't open this link.")) }
         }
     }
 

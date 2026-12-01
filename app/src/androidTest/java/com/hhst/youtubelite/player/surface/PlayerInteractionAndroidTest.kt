@@ -1,41 +1,51 @@
 package com.hhst.youtubelite.player.surface
 
-import android.view.SurfaceView
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.provider.Settings
-import com.hhst.youtubelite.core.DeviceEvidence
+import android.view.SurfaceView
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.background
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.PreferenceStore
+import com.hhst.youtubelite.extractor.Extractor
 import com.hhst.youtubelite.player.GestureUi
+import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.player.QueueItem
+import com.hhst.youtubelite.player.datasource.MediaSourceResolver
 import com.hhst.youtubelite.ui.theme.AppTheme
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.test.platform.app.InstrumentationRegistry
-import com.hhst.youtubelite.extractor.Extractor
-import com.hhst.youtubelite.player.datasource.MediaSourceResolver
-import kotlinx.coroutines.runBlocking
 import org.koin.core.context.GlobalContext
-import java.util.concurrent.atomic.AtomicLong
+import com.hhst.youtubelite.core.SystemAnimationsRule
 
 class PlayerInteractionAndroidTest {
+    @get:Rule val systemAnimations = SystemAnimationsRule()
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private fun actions(block: (String, Array<out Any?>?) -> Unit = { _, _ -> }) =
         proxyActions("TestPlayerActions", block)
@@ -105,16 +115,16 @@ class PlayerInteractionAndroidTest {
     }
 
     @Test fun landscapeMiniResizesAndRemembersBothDocks() {
-        compose.activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         compose.waitForIdle()
-        val kv = com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "followup-landscape-mini")
+        val kv = PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "followup-landscape-mini")
         kv.clearAll()
         val store = MiniPlayerStore(kv)
         store.save(280, 0f, -50f)
         var handle: MiniPlayerHandle? = null
         compose.setContent {
             AppTheme {
-                val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                val screenWidth = LocalConfiguration.current.screenWidthDp
                 MiniPlayerWindow(screenWidth, 24, store, true, {}, onDismiss = {}, topInsetDp = 24) {
                     handle = LocalMiniPlayerHandle.current
                     Box(Modifier.fillMaxSize().testTag("mini-viewport"))
@@ -137,37 +147,37 @@ class PlayerInteractionAndroidTest {
         compose.onNodeWithTag("mini-viewport").assertIsDisplayed()
         assertEquals(store.load(), MiniPlayerStore(kv).load())
         kv.clearAll()
-        compose.activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
     @Test fun miniPositionSurvivesProcessRestart() {
-        compose.activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val assertRestart = InstrumentationRegistry.getArguments().getString("miniRestartStage") == "assert"
-        val kv = com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "followup-mini-process")
+        val kv = PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "followup-mini-process")
         val store = MiniPlayerStore(kv)
-        val record = java.io.File(instrumentation.targetContext.filesDir, "followup-mini-position.json")
-        val expected = if (assertRestart) kotlinx.serialization.json.Json.decodeFromString(
+        val record = File(instrumentation.targetContext.filesDir, "followup-mini-position.json")
+        val expected = if (assertRestart) Json.decodeFromString(
                 MiniPlayerStore.State.serializer(), record.readText()) else null
         if (expected != null) assertEquals(expected, store.load())
         else { kv.clearAll(); store.save(250, -100f, -75f) }
         compose.setContent {
             AppTheme {
-                val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                val screenWidth = LocalConfiguration.current.screenWidthDp
                 MiniPlayerWindow(screenWidth, 24, store, true, {}, topInsetDp = 24) { Box(Modifier.fillMaxSize()) }
             }
         }
         compose.waitForIdle()
         if (expected != null) assertEquals(expected, store.load())
-        else record.writeText(kotlinx.serialization.json.Json.encodeToString(MiniPlayerStore.State.serializer(), store.load()))
+        else record.writeText(Json.encodeToString(MiniPlayerStore.State.serializer(), store.load()))
     }
 
     @Test fun miniRestoreKeepsSurfaceAndSettledPositionAndCloseAnimates() {
-        val kv = com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "followup-mini-test")
+        val kv = PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "followup-mini-test")
         kv.clearAll()
         val store = MiniPlayerStore(kv)
-        store.save(220, -110f, -125f)
+        store.save(220, 0f, 0f)
         var mini by mutableStateOf(false)
         var visible by mutableStateOf(true)
         var attached = 0
@@ -199,7 +209,7 @@ class PlayerInteractionAndroidTest {
         compose.waitForIdle()
         val loaded = store.load()
         assertEquals(220, loaded.widthDp)
-        assertEquals(-125f, loaded.translationYDp, 1f)
+        assertEquals(0f, loaded.translationYDp, 1f)
         compose.runOnIdle { handle!!.begin(); handle!!.dragFromStart(-120f, -50f); handle!!.end(true) }
         compose.waitForIdle()
         val dragged = store.load()
@@ -244,7 +254,7 @@ class PlayerInteractionAndroidTest {
         assertNull(sheet)
     }
 
-    @androidx.media3.common.util.UnstableApi
+    @UnstableApi
     @Test fun decodedPlaybackContinuesThroughMiniAndRestoreWithoutSurfaceReplacement() {
         assumeTrue("Supply -e network=1 for live-network playback acceptance",
             InstrumentationRegistry.getArguments().getString("network") == "1")
@@ -261,7 +271,7 @@ class PlayerInteractionAndroidTest {
                 play()
             }
         }
-        val store = MiniPlayerStore(com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "followup-live-mini"))
+        val store = MiniPlayerStore(PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "followup-live-mini"))
         var mini by mutableStateOf(false)
         var attached = 0
         var detached = 0

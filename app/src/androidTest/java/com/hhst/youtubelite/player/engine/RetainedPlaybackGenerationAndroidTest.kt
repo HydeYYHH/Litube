@@ -2,6 +2,9 @@ package com.hhst.youtubelite.player.engine
 
 import android.view.View
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -19,14 +22,14 @@ class RetainedPlaybackGenerationAndroidTest {
     }
 
     @Test fun cancellingAPendingReplacementDoesNotRestoreThePreviousVideo() {
-        val reads = java.util.concurrent.atomic.AtomicInteger()
-        val reading = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
-        val returned = java.util.concurrent.CountDownLatch(1)
+        val reads = AtomicInteger()
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(1)
         OfflineWatchFixture(onStreamRead = {
             if (reads.incrementAndGet() == 2) {
                 reading.countDown()
-                try { check(release.await(10, java.util.concurrent.TimeUnit.SECONDS)) }
+                try { check(release.await(10, TimeUnit.SECONDS)) }
                 finally { returned.countDown() }
             }
         }).use { fixture ->
@@ -36,14 +39,14 @@ class RetainedPlaybackGenerationAndroidTest {
                 val prepares = fixture.engine.mediaPrepareCount
                 val nextId = "nextTest001"
                 fixture.instrumentation.runOnMainSync { fixture.model.openVideo(nextId, 0) }
-                assertTrue(reading.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(reading.await(5, TimeUnit.SECONDS))
                 fixture.instrumentation.runOnMainSync {
                     fixture.engine.cancelPending()
                     assertFalse(fixture.engine.snapshot.value.prepared)
                     assertFalse(fixture.engine.snapshot.value.firstFrameRendered)
                 }
                 release.countDown()
-                assertTrue(returned.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue(returned.await(5, TimeUnit.SECONDS))
                 compose.waitForIdle()
                 // Completing the cancelled read cannot publish either the old attached media or the cancelled replacement as prepared.
                 assertEquals(nextId, fixture.engine.snapshot.value.videoId)

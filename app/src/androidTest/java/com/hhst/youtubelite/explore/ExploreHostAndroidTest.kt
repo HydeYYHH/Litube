@@ -5,7 +5,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.explore.data.ExploreScenario
+import com.hhst.youtubelite.explore.domain.ExploreCategory
 import com.hhst.youtubelite.explore.domain.ExploreNavigationRequest
 import org.junit.After
 import org.junit.Assert.*
@@ -26,12 +28,12 @@ class ExploreHostAndroidTest {
 
     @After fun close() {
         scenario?.close()
-        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
     @Test fun categoryIntentAndSelectionSurviveRecreation() {
         val host = ActivityScenario.launch<ExploreActivity>(ExploreActivity.intent(
-            ApplicationProvider.getApplicationContext(), com.hhst.youtubelite.explore.domain.ExploreCategory.Sports))
+            ApplicationProvider.getApplicationContext(), ExploreCategory.Sports))
         scenario = host
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("explore-item-sports-bunny").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("explore-chip-Gaming").performClick()

@@ -1,9 +1,8 @@
 package com.hhst.youtubelite.core
 
 /**
- * WebView create / [android.webkit.WebView.evaluateJavascript] / loadUrl /
- * pauseTimers must run on one thread (the main looper in production).
- * Download and extract coroutines sit on IO, post, and await.
+ * WebView create/evaluateJavascript/loadUrl/pauseTimers must share one thread (main looper in
+ * production); IO callers post and await.
  */
 interface WebViewMainGate {
     val isOnMain: Boolean

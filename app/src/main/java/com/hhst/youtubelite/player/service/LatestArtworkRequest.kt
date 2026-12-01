@@ -31,8 +31,7 @@ internal class LatestArtworkRequest<K : Any, V : Any>(
             gate.withLock {
                 var loaded: V? = null
                 try {
-                    // Assign before the dispatch back: cancellation during that handoff must
-                    // also dispose a newly created bitmap that never reached the owner.
+                    // Assign before the dispatch back so cancel during handoff disposes the orphan bitmap.
                     withContext(loadDispatcher) { loaded = load(next) }
                     coroutineContext.ensureActive()
                     loaded?.let { publish(next, it) }

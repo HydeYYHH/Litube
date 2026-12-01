@@ -4,4 +4,12 @@
         <item quantity="one">at %1$d pang link</item>
         <item quantity="other">at %1$d pang link</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s panonood</item>
+        <item quantity="other">%1$s panonood</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s video</item>
+        <item quantity="other">%1$s video</item>
+    </plurals>
 </resources>

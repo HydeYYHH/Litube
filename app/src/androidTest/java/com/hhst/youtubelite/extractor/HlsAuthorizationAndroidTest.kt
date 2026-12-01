@@ -1,10 +1,12 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.extractor
 
 import android.net.Uri
 import android.os.Bundle
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.UriUtil
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
@@ -13,23 +15,24 @@ import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
-import com.hhst.youtubelite.player.datasource.PlayerDataSource
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import org.junit.Assume.assumeTrue
-import org.junit.Rule
-import org.junit.Test
-import org.koin.core.context.GlobalContext
+import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.koin.core.context.GlobalContext
 
 class HlsAuthorizationAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ExtractionTestActivity::class.java)
@@ -95,7 +98,7 @@ class HlsAuthorizationAndroidTest {
                 val playback = MscPlayback(object : SignatureSolver by solver {
                     override fun solve(playerUrl: String, signatures: Set<String>, throttles: Set<String>, context: ExtractionContext) =
                         solver.solve(playerUrl, signatures, throttles, context).also { solvedThrottles.putAll(it.throttles) }
-                }, GlobalContext.get().get(), MediaSession::freshContext, MediaSession::rememberVisitor)
+                }, GlobalContext.get().get(), MediaSession::freshContext)
                 val stream = playback.resolve(id, context, null, false,
                     StreamClient.entries.filter { it != StreamClient.WEB_SAFARI }.toSet()).stream
                 val original = stream.hlsUrl ?: continue
@@ -128,14 +131,14 @@ class HlsAuthorizationAndroidTest {
                         }
                         records += row
                         instrumentation.sendStatus(2, Bundle().apply {
-                            putString("hlsAuthorization", com.hhst.youtubelite.core.TestJson.any(row))
+                            putString("hlsAuthorization", TestJson.any(row))
                         })
                     }
                 }
             }
         } finally {
             File(instrumentation.targetContext.filesDir, "hls-authorization.json")
-                .writeText(com.hhst.youtubelite.core.TestJson.any(records))
+                .writeText(TestJson.any(records))
         }
     }
 }

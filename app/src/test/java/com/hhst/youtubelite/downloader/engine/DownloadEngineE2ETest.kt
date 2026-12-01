@@ -1,12 +1,9 @@
 package com.hhst.youtubelite.downloader.engine
 
-import com.hhst.youtubelite.extractor.MediaProtocol
-import com.hhst.youtubelite.extractor.MediaRange
-import com.hhst.youtubelite.extractor.MediaRequestPlan
-import com.hhst.youtubelite.extractor.StreamClient
-import com.hhst.youtubelite.extractor.WebAccount
-import com.hhst.youtubelite.extractor.YoutubeWebSession
 import com.hhst.youtubelite.downloader.core.AssetKind
+import com.hhst.youtubelite.downloader.core.BatchSelection
+import com.hhst.youtubelite.downloader.core.BatchSnapshot
+import com.hhst.youtubelite.downloader.core.BatchSource
 import com.hhst.youtubelite.downloader.core.CompletionKind
 import com.hhst.youtubelite.downloader.core.DownloadConfig
 import com.hhst.youtubelite.downloader.core.DownloadCoordinator
@@ -19,21 +16,32 @@ import com.hhst.youtubelite.downloader.core.request
 import com.hhst.youtubelite.downloader.data.InMemoryDownloadRepository
 import com.hhst.youtubelite.downloader.io.DownloadDirectories
 import com.hhst.youtubelite.downloader.io.DownloadFinalizerImpl
-import com.hhst.youtubelite.downloader.net.DownloadHttpClients
-import com.hhst.youtubelite.downloader.net.DownloadTransportImpl
 import com.hhst.youtubelite.downloader.io.DownloadPublisherImpl
 import com.hhst.youtubelite.downloader.io.LocalPublishBackend
+import com.hhst.youtubelite.downloader.net.DownloadHttpClients
+import com.hhst.youtubelite.downloader.net.DownloadTransportImpl
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalog
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalogSource
 import com.hhst.youtubelite.downloader.resolve.DownloadResolverImpl
 import com.hhst.youtubelite.downloader.resolve.audioFormat
 import com.hhst.youtubelite.downloader.resolve.muxedFormat
 import com.hhst.youtubelite.downloader.resolve.subtitle
-import kotlinx.serialization.json.JsonObject
+import com.hhst.youtubelite.extractor.MediaProtocol
+import com.hhst.youtubelite.extractor.MediaRange
+import com.hhst.youtubelite.extractor.MediaRequestPlan
+import com.hhst.youtubelite.extractor.StreamClient
+import com.hhst.youtubelite.extractor.WebAccount
+import com.hhst.youtubelite.extractor.YoutubeWebSession
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -42,15 +50,12 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.File
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 class DownloadEngineE2ETest {
     private lateinit var server: MockWebServer
@@ -77,7 +82,7 @@ class DownloadEngineE2ETest {
     @Test
     fun singleVideo_downloadResumeFinish_publishedUriOpenable() = runBlocking {
         val media = load("downloader/media/avc_aac.mp4")
-        val firstDone = java.util.concurrent.CountDownLatch(1)
+        val firstDone = CountDownLatch(1)
         val allowRest = AtomicBoolean(false)
         server.dispatcher = mediaDispatcher(media) { request ->
             val range = request.getHeader("Range")
@@ -175,6 +180,44 @@ class DownloadEngineE2ETest {
         assertEquals(AssetKind.AUDIO, done.assets.single().asset.kind)
         val uri = done.assets.single().asset.publishedUri!!
         assertTrue(env.backend.fileFor(uri)!!.name.endsWith(".m4a"))
+    }
+
+    @Test
+    fun playlistDownloadsOnlySelectedSubtitleAndCoverAssets() = runBlocking {
+        val captionText = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nCaption\n"
+        val cover = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/timedtext" -> MockResponse().setHeader("Content-Type", "text/vtt").setBody(captionText)
+                "/cover.jpg" -> MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(cover))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val env = env(DownloadCatalog(
+            videoId = "abcdefghijk",
+            thumbnailUrl = server.url("/cover.jpg").toString(),
+            subtitles = listOf(subtitle("en").copy(url = server.url("/timedtext").toString())),
+        ))
+        val config = DownloadConfig(attachmentsOnly = true, includeSubtitle = true, subtitleLanguage = "en", includeCover = true)
+        val requests = listOf("a", "b", "c").map { request(it, config = config) }
+        val result = env.coordinator.enqueueBatch(
+            BatchSnapshot(BatchSource.PLAYLIST, "Playlist", requests, config),
+            BatchSelection(setOf(0, 2)),
+            "playlist",
+        )
+        assertEquals(2, result.newCount)
+        for (item in result.created) {
+            env.engine.run(item.taskId)
+            val task = env.repo.transact { snapshot(item.taskId) }!!
+            assertEquals(CompletionKind.FULL, task.task.completion)
+            val files = task.assets.associate { asset ->
+                asset.asset.kind to checkNotNull(env.backend.fileFor(checkNotNull(asset.asset.publishedUri)))
+            }
+            assertEquals(setOf(AssetKind.SUBTITLE, AssetKind.COVER), files.keys)
+            assertEquals(captionText, files.getValue(AssetKind.SUBTITLE).readText())
+            assertArrayEquals(cover, files.getValue(AssetKind.COVER).readBytes())
+        }
+        assertEquals(4, server.requestCount)
     }
 
     @Test

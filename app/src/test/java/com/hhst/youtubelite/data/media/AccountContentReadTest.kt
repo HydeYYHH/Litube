@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.data.media
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -7,17 +9,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Assert
 
 class AccountContentReadTest {
     private val requests = mutableListOf<String>()
     private val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
-        val body = request.body?.let { okio.Buffer().also(it::writeTo).readUtf8() }.orEmpty()
-        assertEquals("Bearer test-token", request.header("Authorization"))
-        assertTrue(body.contains("\"clientName\":\"TVHTML5\""))
+        val body = request.body?.let { Buffer().also(it::writeTo).readUtf8() }.orEmpty()
+        assertTrue(request.header("Authorization")!!.startsWith("SAPISIDHASH "))
+        assertTrue(body.contains("\"clientName\":\"WEB\""))
         synchronized(requests) { requests += request.url.encodedPath }
         val response = when (request.url.encodedPath.substringAfterLast('/')) {
             "next" -> watchBody
@@ -27,7 +31,7 @@ class AccountContentReadTest {
         }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
             .body(response.toResponseBody("application/json".toMediaType())).build()
-    }.build()) { RequestContext(accountId = "test-account", accessToken = "test-token", generation = 7) }
+    }.build()) { RequestContext(accountId = "test-account", webSession = WebSession("SAPISID=" + "test-token"), generation = 7) }
 
     @Test fun watchMetadataDoesNotDependOnPlayerDetails() = runBlocking {
         val page = MediaWatchRepository(client).watch("aqz-KE-bpKQ")
@@ -37,7 +41,8 @@ class AccountContentReadTest {
         assertEquals("12K views", page.video.views)
         assertEquals(7L, page.video.sessionGeneration)
         assertEquals(listOf("next"), page.related.map { it.id })
-        assertEquals("PIVOT", page.nextKey)
+        Assert.assertNotNull(page.nextKey)
+        Assert.assertNotEquals("PIVOT", page.nextKey)
         assertEquals(2, requests.size)
     }
 
@@ -50,7 +55,7 @@ class AccountContentReadTest {
     }
 
     @Test fun emptySystemPlaylistsRemainAvailable() = runBlocking {
-        val repository = MediaPlaylistRepository(client)
+        val repository = MediaPlaylistRepository(client, session = CatalogTestSession { RequestContext(accountId = "test-account", webSession = WebSession("SAPISID=test-token"), generation = 7) })
         for ((id, title) in listOf("WL" to "Watch later", "LL" to "Liked videos")) {
             val page = requireNotNull(repository.playlist(id))
             assertEquals(title, page.summary.title)

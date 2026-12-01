@@ -2,6 +2,7 @@ package com.hhst.youtubelite.watch.chat
 
 import com.hhst.youtubelite.watch.domain.WatchComment
 import com.hhst.youtubelite.watch.domain.WatchVideo
+import com.liskovsoft.youtubeapi.videoinfo.V2.chatMessageParameters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -50,7 +51,7 @@ class LiveChatRoutingTest {
 
     @Test fun postingAddressesTheBroadcasterFromTheCurrentVideo() {
         val current = video("continuation").copy(id = "a".repeat(11), channelId = "UC" + "b".repeat(22))
-        assertEquals(com.liskovsoft.youtubeapi.videoinfo.V2.chatMessageParameters(current.id, current.channelId),
+        assertEquals(chatMessageParameters(current.id, current.channelId),
             route(current, live = true)!!.messageParams)
         assertNull(route(current.copy(channelId = "@handle"), live = true)!!.messageParams)
     }

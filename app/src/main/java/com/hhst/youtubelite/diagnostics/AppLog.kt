@@ -13,8 +13,9 @@ import com.hhst.youtubelite.BuildConfig
 import java.io.File
 import java.util.ArrayDeque
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -31,7 +32,7 @@ object AppLog {
     private val enqueueLock = Any()
     private val snapshotTasks = DiagnosticTasks()
     /** Event wake for the writer thread; a permit may arrive with no data and costs one idle spin. */
-    private val wake = java.util.concurrent.ArrayBlockingQueue<Unit>(1)
+    private val wake = ArrayBlockingQueue<Unit>(1)
     private val dropped = AtomicLong()
     private val writeFailures = AtomicLong()
     private val flushes = mutableListOf<CountDownLatch>()
@@ -63,7 +64,7 @@ object AppLog {
         val tickGate = AtomicLong()
         scheduler.scheduleAtFixedRate({
             runCatching {
-                // A frozen process unfreezing can owe several fixed-rate fires at once; coalesce them into one sample.
+                // A frozen process can owe several fixed-rate fires at once; coalesce into one sample.
                 val now = SystemClock.elapsedRealtime()
                 if (now - tickGate.getAndSet(now) < 500) return@scheduleAtFixedRate
                 recorder?.tick()
@@ -102,6 +103,7 @@ object AppLog {
         }
     }
     fun endContext(context: DiagnosticContext) { runCatching { recorder?.finish(context) } }
+    internal fun recentEvents(): List<DiagnosticEvent> = recorder?.recent().orEmpty()
     fun registerSnapshot(name: String, provider: DiagnosticSnapshotProvider) { providers[name] = provider }
     fun registerRemoteFlush(name: String, flush: (Long) -> Boolean) { remoteFlushes[name] = flush }
     fun unregisterRemoteFlush(name: String) { remoteFlushes.remove(name) }
@@ -137,7 +139,7 @@ object AppLog {
             }
             barriers.forEach(CountDownLatch::countDown)
             if (batches.isEmpty() && barriers.isEmpty()) {
-                // Sleep until the next signal instead of spinning; the minute cap is only a liveness net, ordinary traffic wakes immediately.
+                // Sleep until the next signal instead of spinning; the minute cap is only a liveness net.
                 try { wake.poll(60, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
             }
         }

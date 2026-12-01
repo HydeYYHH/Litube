@@ -11,8 +11,12 @@ import com.hhst.youtubelite.post.PostDetailActivity
 import com.hhst.youtubelite.library.*
 import com.hhst.youtubelite.home.HomeActivity
 import com.hhst.youtubelite.subscriptions.SubscriptionsActivity
+import com.hhst.youtubelite.music.MusicActivity
 
 fun ContentLink.intent(context: Context): Intent = when (this) {
+    is ContentLink.Music -> Intent(context, MusicActivity::class.java)
+        .putExtra("music_browse", browseId).putExtra("music_video", videoId)
+        .putExtra("music_playlist", playlistId).apply { seconds?.let { putExtra("music_seconds", it) } }
     is ContentLink.Video -> WatchActivity.intent(context, id).apply {
         // Only a present extra is an explicit start: writing 0 would turn an
         // unspecified open into "begin at 0".

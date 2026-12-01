@@ -86,8 +86,7 @@
                 <data android:host="music.youtube.com" />
                 <data android:host="youtu.be" />
             </intent-filter>
-            <!-- text/plain is intentionally broad: intent filters cannot match URL content;
-                 non-link shares are handled by the home screen. -->
+            <!-- text/plain is intentionally broad: intent filters cannot match URL content; non-link shares go to the home screen. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -97,16 +96,15 @@
 
         <activity android:name=".playlist.PlaylistActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".library.YouActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
+        <activity android:name=".notifications.NotificationsActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".library.HistoryActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".library.PlaylistsActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".settings.SettingsActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".settings.AdvancedActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".account.SignInActivity" android:exported="false" android:theme="@style/Theme.App.Home" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".account.ChatWebSignInActivity" android:exported="false" android:theme="@style/Theme.App.Home" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".core.TrafficVerificationActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
         <activity android:name=".subscriptions.SubscriptionsActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
 
-        <!-- Standalone shorts browse host; playback reuses the shared player ViewModel hooks. -->
         <activity android:name=".shorts.ShortsActivity" android:exported="false" android:theme="@style/Theme.App.Shorts" android:windowSoftInputMode="adjustResize" />
 
         <activity android:name=".explore.ExploreActivity" android:exported="false" android:theme="@style/Theme.App.Home" />
@@ -124,14 +122,12 @@
             android:exported="false"
             android:theme="@style/Theme.App.Watch" />
 
-        <!-- Local channel page; it opens a typed request for every later destination. -->
         <activity
             android:name=".channel.ChannelActivity"
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@style/Theme.App.Home" />
 
-        <!-- Shared post detail host used by both the Home post card and channel Posts. -->
         <activity
             android:name=".post.PostDetailActivity"
             android:windowSoftInputMode="adjustResize"
@@ -219,5 +215,7 @@
                 tools:node="remove" />
         </provider>
 
+        <activity android:name=".music.MusicActivity" android:exported="false" android:launchMode="singleTop" android:theme="@style/Theme.App.Home" />
+        <activity android:name=".music.MusicPlayerActivity" android:exported="false" android:launchMode="singleTop" android:supportsPictureInPicture="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:theme="@style/Theme.App.Watch" />
     </application>
 </manifest>

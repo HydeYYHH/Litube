@@ -1,8 +1,11 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.watch
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.DeviceEvidence
@@ -29,7 +32,7 @@ class WatchServiceAndroidTest {
                 host.onActivity { activity = it }
                 fun await(label: String, condition: () -> Boolean) {
                     try { compose.waitUntil(timeoutMillis = 90_000, condition = condition) }
-                    catch (_: androidx.compose.ui.test.ComposeTimeoutException) { }
+                    catch (_: ComposeTimeoutException) { }
                     if (!condition()) {
                         DeviceEvidence.captureScene("watch-service-failure")
                         val watch = activity!!.watchViewModel.uiState.value

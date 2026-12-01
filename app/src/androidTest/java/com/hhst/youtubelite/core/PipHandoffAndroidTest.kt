@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.core
 
+import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
@@ -11,13 +12,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * In-app navigation holds auto-PiP only for the handoff itself: the hold ends when the
- * destination owns the foreground, not when the source behind it resumes or dies. Overlay
- * holds keep their own lifetime and are covered by the downloader tests.
- */
+/** In-app navigation holds auto-PiP only for the handoff itself: the hold ends when the destination owns the foreground, not when the source behind it resumes or dies. */
 class PipHandoffAndroidTest {
-    private fun fixtureIntent(context: android.content.Context, target: Class<*>): Intent =
+    private fun fixtureIntent(context: Context, target: Class<*>): Intent =
         Intent(context, target).putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true)
 
     @Test fun navigationSuppressionEndsWhenTheDestinationResumes() {
@@ -37,8 +34,7 @@ class PipHandoffAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         ActivityScenario.launch<ChannelActivity>(fixtureIntent(context, ChannelActivity::class.java)).use { source ->
             source.onActivity { activity ->
-                // A launch that never leaves this activity still leaves its
-                // hold released on the owner's own resume or destroy.
+                // A launch that never leaves this activity still leaves its hold released on the owner's own resume or destroy.
                 activity.startActivity(fixtureIntent(activity, ChannelActivity::class.java))
                 assertTrue(PipAutoEnter.isSuppressed())
             }

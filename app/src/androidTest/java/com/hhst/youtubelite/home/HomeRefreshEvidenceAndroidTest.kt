@@ -25,14 +25,16 @@ import com.hhst.youtubelite.home.data.HomeScenario
 import com.hhst.youtubelite.home.domain.HomeContent
 import com.hhst.youtubelite.home.domain.HomeUiState
 import com.hhst.youtubelite.home.presentation.HomeScreen
+import com.hhst.youtubelite.ui.about.AboutOperation
+import com.hhst.youtubelite.ui.about.AboutScreen
 import com.hhst.youtubelite.ui.theme.AppAppearance
 import com.hhst.youtubelite.ui.theme.AppTheme
 import com.hhst.youtubelite.ui.theme.ThemeMode
 import java.io.File
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Before
-import org.junit.After
 
 /** Saves review evidence for the refresh states; no golden comparison happens here. */
 @SdkSuppress(minSdkVersion = 35, maxSdkVersion = 35)
@@ -86,7 +88,7 @@ class HomeRefreshEvidenceAndroidTest {
             CompositionLocalProvider(LocalDensity provides Density(1f, fontScale)) {
                 AppTheme {
                     Box(Modifier.requiredSize(width.dp, 844.dp).testTag("about-busy")) {
-                        com.hhst.youtubelite.ui.about.AboutScreen("Litube", "4.0.0", {}, true, "", {}, {}, {}, {}, {})
+                        AboutScreen("Litube", "4.0.0", {}, setOf(AboutOperation.CheckUpdate), emptyMap(), {}, {}, {}, {}, {})
                     }
                 }
             }

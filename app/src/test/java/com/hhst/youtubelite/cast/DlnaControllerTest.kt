@@ -1,12 +1,14 @@
 package com.hhst.youtubelite.cast
 
+import android.content.ContextWrapper
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.player.engine.CastSource
 import com.yinnho.upnpcast.DLNACast
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -22,6 +24,8 @@ class DlnaControllerTest {
     private class FakeEngine : DlnaEngine {
         var searchResult: List<DLNACast.Device> = emptyList()
         var castResult = true
+        var dashGate: CompletableDeferred<Boolean>? = null
+        val mimeTypes = mutableListOf<String>()
         var castError: Exception? = null
         var transport = DLNACast.PlaybackState.PLAYING
         var progress: Pair<Long, Long>? = 0L to 100_000L
@@ -37,9 +41,11 @@ class DlnaControllerTest {
         var pauseDelay = 0L
         var readyCalls = 0
 
+        override suspend fun supportsDash(device: DLNACast.Device) = dashGate?.await() ?: false
         override suspend fun search(timeoutMs: Long) = searchResult
         override suspend fun cast(device: DLNACast.Device, url: String, title: String, mimeType: String): Boolean {
             castCalls += Triple(device.id, url, title)
+            mimeTypes += mimeType
             castError?.let { throw it }
             delay(castDelay)
             return castGate?.await() ?: castResult
@@ -85,7 +91,7 @@ class DlnaControllerTest {
         playerFactory: (CoroutineScope, DlnaEngine, (Long) -> Unit) -> DlnaPlayerDelegate? =
             { _, _, _ -> player },
     ) = DlnaController(
-        appContext = android.content.ContextWrapper(null),
+        appContext = ContextWrapper(null),
         engine = engine,
         scope = scope,
         initLibrary = {},
@@ -435,5 +441,30 @@ class DlnaControllerTest {
         assertNull(dlna.remotePlayer())
         advanceTimeBy(DlnaController.POLL_FOR_TEST_MS * 2)
         assertEquals(0, callbacks)
+    }
+
+    @Test fun `a previous renderer capability never authorizes a replacement renderer`() = runTest {
+        val dlna = controller(backgroundScope)
+        engine.searchResult = listOf(DLNACast.Device("first", "First", "192.168.1.2", true),
+            DLNACast.Device("second", "Second", "192.168.1.3", true))
+        dlna.setDiscoveryEnabled(true);runCurrent()
+        val devices = dlna.state.value.devices
+        dlna.selectDevice(devices.first().id)
+        engine.dashGate = CompletableDeferred()
+        val old = async { dlna.supportsDash() }
+        runCurrent();dlna.selectDevice(devices.last().id)
+        engine.dashGate!!.complete(true)
+        assertTrue(runCatching { old.await() }.exceptionOrNull() is CancellationException)
+        assertTrue(engine.castCalls.isEmpty())
+    }
+
+    @Test fun `dash mime survives end of media replay`() = runTest {
+        lateinit var replay: (Long) -> Unit
+        val dlna = controller(backgroundScope) { _, _, callback -> replay = callback;player }
+        engine.searchResult = listOf(DLNACast.Device("first", "First", "192.168.1.2", true))
+        dlna.setDiscoveryEnabled(true);runCurrent();dlna.selectDevice(dlna.state.value.devices.single().id)
+        assertTrue(dlna.startCasting(castSource,0,"http://phone/manifest.mpd",true,"application/dash+xml"))
+        replay(0);runCurrent()
+        assertEquals(listOf("application/dash+xml","application/dash+xml"),engine.mimeTypes)
     }
 }

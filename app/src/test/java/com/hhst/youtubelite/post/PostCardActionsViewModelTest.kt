@@ -4,6 +4,7 @@ import com.hhst.youtubelite.post.data.FixturePostRepository
 import com.hhst.youtubelite.post.domain.*
 import com.hhst.youtubelite.post.presentation.PostCardActionsViewModel
 import com.hhst.youtubelite.watch.domain.VideoRating
+import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
@@ -98,7 +99,7 @@ class PostCardActionsViewModelTest {
         var fail = false
         val repository = object : PostRepository by FixturePostRepository(), PostActions {
             override suspend fun rate(identity: PostIdentity, rating: VideoRating, previous: VideoRating): PostDetail {
-                if (fail) throw java.io.IOException("offline")
+                if (fail) throw IOException("offline")
                 return gate.await()
             }
             override suspend fun vote(identity: PostIdentity, option: Int, selected: Boolean): PostDetail = error("Unexpected vote")

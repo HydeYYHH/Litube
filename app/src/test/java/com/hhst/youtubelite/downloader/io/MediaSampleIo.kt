@@ -1,20 +1,22 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.io
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
-import androidx.media3.common.Format
 import androidx.media3.common.DataReader
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.ParsableByteArray
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
-import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Mp4Muxer
@@ -24,6 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import kotlin.math.abs
 
 data class MediaSample(
     val timeUs: Long,
@@ -104,7 +107,7 @@ object MediaSampleIo {
             if (track.samples.isEmpty()) return "empty-track"
             val mime = track.mime.orEmpty()
             val times = track.samples.map { it.timeUs }
-            if (times.any { it < 0L }) return "negative-timestamp"
+            if (times.any { it == C.TIME_UNSET || it == Long.MIN_VALUE }) return "invalid-timestamp"
             // Audio PTS should be nearly monotonic (video may regress on B-frames); allow a small encoder-delay dip.
             if (MimeTypes.isAudio(mime)) {
                 var prev = Long.MIN_VALUE
@@ -123,7 +126,7 @@ object MediaSampleIo {
             if (audio.isEmpty()) return "no-audio"
             val vDur = video.maxOf { it.durationUs }
             val aDur = audio.maxOf { it.durationUs }
-            if (kotlin.math.abs(vDur - aDur) > 2_000_000L) return "av-desync"
+            if (abs(vDur - aDur) > 2_000_000L) return "av-desync"
         }
         if (tracks.maxOf { it.durationUs } <= 0L) return "zero-duration"
         return null

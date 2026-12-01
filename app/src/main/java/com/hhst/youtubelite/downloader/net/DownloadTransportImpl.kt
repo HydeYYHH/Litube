@@ -1,46 +1,46 @@
 package com.hhst.youtubelite.downloader.net
 
-import com.hhst.youtubelite.diagnostics.*
-
 import androidx.annotation.OptIn as Media3OptIn
+
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpUtil
+import com.hhst.youtubelite.diagnostics.*
 import com.hhst.youtubelite.downloader.core.DownloadChunk
-import kotlinx.coroutines.InternalCoroutinesApi
 import com.hhst.youtubelite.downloader.core.DownloadComponentSource
 import com.hhst.youtubelite.downloader.core.DownloadSettings
 import com.hhst.youtubelite.downloader.core.DownloadTransport
 import com.hhst.youtubelite.downloader.core.InputComponent
 import com.hhst.youtubelite.downloader.core.TransferResult
+import com.hhst.youtubelite.downloader.io.AssumeAvailableNetwork
 import com.hhst.youtubelite.downloader.io.DownloadNetworkPolicy
 import com.hhst.youtubelite.downloader.io.FileIntegrity
 import com.hhst.youtubelite.downloader.io.NetworkKind
 import com.hhst.youtubelite.downloader.io.NetworkMonitor
-import com.hhst.youtubelite.downloader.io.AssumeAvailableNetwork
 import com.hhst.youtubelite.extractor.MediaRequestPlan
 import com.hhst.youtubelite.extractor.PageResponse
 import com.hhst.youtubelite.extractor.YoutubeMediaRequests
-import okhttp3.Request
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
-import androidx.media3.datasource.HttpUtil
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.OkHttpClient
-import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.ConnectException
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
-import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 fun interface DownloadSleeper {
     suspend fun sleep(millis: Long)
@@ -161,8 +161,7 @@ class DownloadTransportImpl(
                             current = recovered.source
                             plan = DownloadRequestFactory.fromSource(current)
                             if (recovered.needsRedownload || identityChanged) {
-                                // Refreshed object is not proven same media: old chunks must never
-                                // be spliced into it.
+                                // Refreshed object is not proven same media: old chunks must never be spliced in.
                                 dest.delete()
                                 kept.clear()
                                 fullFallback = true
@@ -175,8 +174,8 @@ class DownloadTransportImpl(
                             if (retries > DownloadSettings.MAX_RETRIES) return result
                             sleeper.sleep(wait)
                         }
-                        // Retrying the same rejected URL cannot repair a permanent request error.
-                        // 403 has identity recovery above; 408/425 may succeed on a later read.
+                        // Retrying the same rejected URL cannot repair a permanent request error;
+                        // 403 has identity recovery above, 408/425 may succeed on a later read.
                         httpStatus != null && httpStatus in 400..499 && httpStatus != 408 && httpStatus != 425 -> return result
                         result.reason == "ENOSPC" -> return result
                         result.reason == "fallback-full" -> {
@@ -484,8 +483,8 @@ class DownloadTransportImpl(
                     if (rangeMode == DownloadRangeMode.NONE && knownTotal != null &&
                         knownTotal > 0L && received != knownTotal
                     ) {
-                        // Non-ranged response must carry the whole trusted object; short or
-                        // overlong bodies must not read as Completed. Deterministic → terminal.
+                        // Non-ranged response must carry the whole trusted object; short or overlong
+                        // bodies must not read as Completed. Deterministic → terminal.
                         return WriteOutcome.Failed("length-mismatch")
                     }
                     if (knownTotal != null && requestedStart == 0L && expectedCount == null && received == 0L) {

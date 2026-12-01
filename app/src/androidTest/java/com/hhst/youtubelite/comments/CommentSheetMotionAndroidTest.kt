@@ -17,8 +17,10 @@ import com.hhst.youtubelite.ui.design.AppTheme
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import com.hhst.youtubelite.core.SystemAnimationsRule
 
 class CommentSheetMotionAndroidTest {
+    @get:Rule val systemAnimations = SystemAnimationsRule()
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun smallFastDragsBounceAndThresholdFeedbackDoesNotRepeat() {

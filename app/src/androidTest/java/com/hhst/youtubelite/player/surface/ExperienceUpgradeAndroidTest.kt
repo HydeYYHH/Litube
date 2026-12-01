@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.player.surface
 
 import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
@@ -13,7 +14,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.FileProvider
+import androidx.test.core.app.ApplicationProvider
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.gallery.GalleryImages
 import com.hhst.youtubelite.player.PlayerUiState
@@ -30,7 +33,7 @@ class ExperienceUpgradeAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun miniOnlyClosesOnReleaseInsideTargetAndCancellationKeepsIt() {
-        val store = MiniPlayerStore(com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "upgrade-close-target").apply { clearAll() })
+        val store = MiniPlayerStore(PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "upgrade-close-target").apply { clearAll() })
         var handle: MiniPlayerHandle? = null
         var density = 1f
         var closed = 0
@@ -65,7 +68,7 @@ class ExperienceUpgradeAndroidTest {
     }
 
     @Test fun closingMiniShrinksAtItsExistingCenter() {
-        val store = MiniPlayerStore(com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "mini-close-center").apply { clearAll() })
+        val store = MiniPlayerStore(PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "mini-close-center").apply { clearAll() })
         store.save(200, -30f, -180f)
         var handle: MiniPlayerHandle? = null
         compose.setContent { AppTheme {
@@ -89,7 +92,7 @@ class ExperienceUpgradeAndroidTest {
 
     @Test fun miniTouchShortSwipeAndFastOutsideFlingDoNotClose() {
         var closed = 0
-        val store = MiniPlayerStore(com.hhst.youtubelite.core.PreferenceStore.of(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(), "upgrade-close-touch").apply { clearAll() })
+        val store = MiniPlayerStore(PreferenceStore.of(ApplicationProvider.getApplicationContext<Context>(), "upgrade-close-touch").apply { clearAll() })
         compose.setContent { AppTheme {
             MiniPlayerWindow(LocalConfiguration.current.screenWidthDp, 0, store, true, {}, onDismiss = { closed++ }) {
                 MiniPlayerChrome(PlayerUiState(mini = true, controlsVisible = false), {}, {}, {}, {}, {}, {}, Modifier.testTag("chrome"))

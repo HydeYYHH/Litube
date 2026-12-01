@@ -2,11 +2,12 @@ package com.hhst.youtubelite.player.surface
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.semantics.SemanticsActions
 import com.hhst.youtubelite.R
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -22,8 +23,8 @@ class PlayerTimeBarA11yAndroidTest {
         val seeks = mutableListOf<Long>()
         compose.setContent {
             PlayerTimeBar(
-                positionState = androidx.compose.runtime.remember { mutableLongStateOf(900L) },
-                bufferedPositionState = androidx.compose.runtime.remember { mutableLongStateOf(1500L) },
+                positionState = remember { mutableLongStateOf(900L) },
+                bufferedPositionState = remember { mutableLongStateOf(1500L) },
                 durationMs = 3000L,
                 segments = emptyList(),
                 onSeek = { seeks += it },
@@ -47,8 +48,8 @@ class PlayerTimeBarA11yAndroidTest {
     @Test fun aZeroDurationBarOffersNoAdjustment() {
         compose.setContent {
             PlayerTimeBar(
-                positionState = androidx.compose.runtime.remember { mutableLongStateOf(0L) },
-                bufferedPositionState = androidx.compose.runtime.remember { mutableLongStateOf(0L) },
+                positionState = remember { mutableLongStateOf(0L) },
+                bufferedPositionState = remember { mutableLongStateOf(0L) },
                 durationMs = 0L,
                 segments = emptyList(),
                 onSeek = {},

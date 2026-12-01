@@ -1,10 +1,12 @@
 package com.hhst.youtubelite.data.media
 
 import com.liskovsoft.youtubeapi.videoinfo.V2.*
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+import kotlinx.coroutines.Deferred
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -50,7 +52,37 @@ class MediaClientTest {
             val reply = MediaClient(OkHttpClient()).read { _, http ->
                 http.execute(HttpRequest("GET", server.url("/").toString()))
             }
-            assertEquals("VISITOR_INFO1_LIVE=visitor; Path=/\nYSC=session; Path=/", reply.header("Set-Cookie"))
+            assertEquals("VISITOR_INFO1_LIVE=visitor; Path=/, YSC=session; Path=/", reply.header("Set-Cookie"))
+        }
+    }
+
+    @Test fun visitorBootstrapRetainsAllowedCookiesAcrossMultipleSetCookieHeaders() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse()
+                .addHeader("set-cookie", "VISITOR_INFO1_LIVE=issued-visitor; Domain=.youtube.com; Path=/; Secure")
+                .addHeader("Set-Cookie", "PREF=f6=400&hl=en; Domain=www.youtube.com; Path=/; Expires=Tue, 19 Jan 2038 03:14:07 GMT")
+                .addHeader("Set-Cookie", "YSC=issued-session; Domain=.youtube.com; Path=/; Secure")
+                .addHeader("Set-Cookie", "SAPISID=account-cookie; Domain=.youtube.com; Path=/; Secure")
+                .addHeader("Set-Cookie", "GPS=foreign; Domain=example.test; Path=/")
+                .setBody("""<script>ytcfg.set({"LOGGED_IN":false,"VISITOR_DATA":"document-visitor"});</script>"""))
+            val transport = OkHttpClient.Builder().addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().url(server.url("/document")).build())
+            }.build()
+            val visitor = MediaClient(transport).read { context, http ->
+                loadVisitorSession(context, http).requireValue()
+            }
+            assertEquals("document-visitor", visitor.visitorData)
+            val cookieNames = visitor.cookies.split(';').map { it.trim().substringBefore('=') }.toSet()
+            assertEquals(setOf("VISITOR_INFO1_LIVE", "PREF", "YSC"), cookieNames)
+            assertFalse(visitor.requestContext().signedIn)
+            assertNull(visitor.requestContext().webSession)
+            assertFalse(visitor.toString().contains("issued-visitor"))
+            assertFalse(visitor.toString().contains("issued-session"))
+            assertEquals(1, server.requestCount)
+            val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertEquals("GET", request.method)
+            assertNull(request.getHeader("Cookie"))
+            assertNull(request.getHeader("Authorization"))
         }
     }
 
@@ -83,12 +115,106 @@ class MediaClientTest {
         }
     }
 
-    @Test fun cancelledQueuedAndWaitingReadsNeverExecuteAndReleaseAdmission() = runBlocking {
-        val entered = CountDownLatch(4)
+    @Test fun anAmbiguousWriteCanBeConfirmedWhileReadAdmissionIsSaturated() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("{}"))
+            server.enqueue(MockResponse().setBody("confirmed"))
+            server.start()
+            val entered = CountDownLatch(4)
+            val release = CountDownLatch(1)
+            val client = MediaClient(OkHttpClient()) {
+                RequestContext(accountId = "account", webSession = WebSession("SAPISID=fixture; SID=fixture"))
+            }
+            val readers = List(20) {
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    client.read { _, _ ->
+                        entered.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        Unit
+                    }
+                }
+            }
+            try {
+                // The remaining read admissions are occupied by requests already queued behind these four.
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                val result = withTimeoutOrNull(1_000) {
+                    client.desiredStateWrites.setState(
+                        key = "target",
+                        stateName = "value",
+                        expected = "confirmed",
+                        write = { _, http ->
+                            val reply = http.execute(HttpRequest("POST", server.url("/mutation").toString(), body = "{}"))
+                            DesiredStateAttempt(ActionReply("", "", ActionState.UNCONFIRMED, httpStatus = reply.status), reply.body)
+                        },
+                        observe = { _, http ->
+                            val body = http.execute(HttpRequest("GET", server.url("/readback").toString())).body
+                            ReadResult(DesiredStateRead(body, body))
+                        },
+                    )
+                }
+                assertEquals("confirmed", result)
+                assertEquals(2, server.requestCount)
+                assertTrue(readers.none { it.isCompleted })
+            } finally {
+                release.countDown()
+                readers.forEach { it.cancelAndJoin() }
+            }
+        }
+    }
+
+    @Test fun pairedReadsStartTheFirstReadOnItsInitialAdmission() = runBlocking {
+        val entered = CountDownLatch(3)
         val release = CountDownLatch(1)
-        val executed = java.util.concurrent.atomic.AtomicInteger()
+        val capture = CountDownLatch(1)
+        val releaseCapture = CountDownLatch(1)
+        val firstRead = CountDownLatch(1)
+        val readers = client()
+        val busy = List(3) {
+            async(start = CoroutineStart.UNDISPATCHED) {
+                readers.read { _, _ ->
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    Unit
+                }
+            }
+        }
+        val contexts = AtomicInteger()
+        val pair = MediaClient(OkHttpClient()) {
+            if (contexts.incrementAndGet() == 1) {
+                capture.countDown()
+                check(releaseCapture.await(5, TimeUnit.SECONDS))
+            }
+            RequestContext()
+        }
+        val pairedRead = async(start = CoroutineStart.UNDISPATCHED) {
+            pair.readTogether(first = { _, _ -> firstRead.countDown(); "first" }, second = { _, _ -> "second" })
+        }
+        var later: Deferred<Unit>? = null
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertTrue(capture.await(5, TimeUnit.SECONDS))
+            later = async(start = CoroutineStart.UNDISPATCHED) {
+                readers.read { _, _ -> check(release.await(5, TimeUnit.SECONDS)); Unit }
+            }
+            releaseCapture.countDown()
+            assertTrue(withContext(Dispatchers.IO) { firstRead.await(1, TimeUnit.SECONDS) })
+            release.countDown()
+            assertEquals("first" to "second", pairedRead.await())
+        } finally {
+            releaseCapture.countDown()
+            release.countDown()
+            pairedRead.cancelAndJoin()
+            later?.cancelAndJoin()
+            busy.forEach { it.cancelAndJoin() }
+        }
+    }
+
+    @Test fun cancelledQueuedAndWaitingReadsNeverExecuteAndReleaseAdmission() = runBlocking {
+        val entered = CountDownLatch(8)
+        val release = CountDownLatch(1)
+        val executed = AtomicInteger()
         val client = MediaClient(OkHttpClient())
-        val active = (0 until 4).map {
+        val active = (0 until 8).map {
             async(start = CoroutineStart.UNDISPATCHED) {
                 client.read { _, _ ->
                     entered.countDown()
@@ -129,8 +255,8 @@ class MediaClientTest {
                 }
             }
         }
-        var later: kotlinx.coroutines.Deferred<Unit>? = null
-        val contexts = java.util.concurrent.atomic.AtomicInteger()
+        var later: Deferred<Unit>? = null
+        val contexts = AtomicInteger()
         val client = MediaClient(OkHttpClient()) {
             if (contexts.incrementAndGet() == 1) {
                 captured.countDown()

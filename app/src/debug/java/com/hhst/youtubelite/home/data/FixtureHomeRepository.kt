@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.home.data
 
 import com.hhst.youtubelite.home.domain.*
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 /** All artwork and metadata are packaged locally. This class has no network dependency. */
@@ -8,7 +9,7 @@ class FixtureHomeRepository(private val scenario: HomeScenario = HomeScenario.Em
     override suspend fun loadHome(filter: String, continuation: String?): HomePage {
         delay(160)
         if (scenario == HomeScenario.Error || scenario == HomeScenario.PaginationError && continuation != null) {
-            throw java.io.IOException("Local error scenario")
+            throw IOException("Local error scenario")
         }
         if (scenario == HomeScenario.Empty) return HomePage(emptyList(), listOf(HomeContent.Empty().title))
         val page = samplePage()

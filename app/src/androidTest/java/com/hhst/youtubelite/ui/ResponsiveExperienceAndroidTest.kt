@@ -41,7 +41,6 @@ class ResponsiveExperienceAndroidTest {
                         onToggle = { _, _ -> },
                         onBack = {},
                         onOpenData = {},
-                        onOpenDownloads = {},
                         haptics = HapticsSettings(30) {},
                     )
                 }
@@ -68,7 +67,7 @@ class ResponsiveExperienceAndroidTest {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
                 AppTheme {
-                    AboutScreen("LiTube", "3.0.0-devx", {}, false, "", {}, {}, {}, {}, { exports++ })
+                    AboutScreen("LiTube", "3.0.0-devx", {}, emptySet(), emptyMap(), {}, {}, {}, {}, { exports++ })
                 }
             }
         }
@@ -93,7 +92,6 @@ class ResponsiveExperienceAndroidTest {
                             onToggle = { key, enabled -> manager.setEnabled(key, enabled) },
                             onBack = {},
                             onOpenData = {},
-                            onOpenDownloads = {},
                             haptics = HapticsSettings(manager.hapticStrength()) { manager.setHapticStrength(it) },
                         )
                     }

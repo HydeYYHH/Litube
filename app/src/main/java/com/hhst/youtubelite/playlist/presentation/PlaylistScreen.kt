@@ -1,15 +1,10 @@
 package com.hhst.youtubelite.playlist.presentation
-import com.hhst.youtubelite.ui.design.appDescription
-import com.hhst.youtubelite.ui.design.labelResource
-import com.hhst.youtubelite.ui.design.CollapsingAppBar
-import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,34 +14,38 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.home.presentation.LoadingSpinner
 import com.hhst.youtubelite.playlist.domain.*
 import com.hhst.youtubelite.ui.design.*
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
+import com.hhst.youtubelite.ui.design.CollapsingAppBar
+import com.hhst.youtubelite.ui.design.appDescription
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
+import com.hhst.youtubelite.ui.components.MainNavigationBar
 
 @Composable
 fun PlaylistScreen(state: PlaylistUiState, onAction: (PlaylistAction) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
@@ -57,15 +56,11 @@ fun PlaylistScreen(state: PlaylistUiState, onAction: (PlaylistAction) -> Unit, o
             val viewport = rememberUpdatedState(width)
             val listState = rememberLazyListState()
             val headerScrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
-            val loadedPage = (state.content as? PlaylistContent.Ready)?.page
-            var lastPage by remember(state.playlistId) { mutableStateOf(loadedPage) }
-            SideEffect { if (state.content != PlaylistContent.Loading) lastPage = loadedPage }
-            val page = loadedPage ?: lastPage.takeIf { state.content == PlaylistContent.Loading }
-            val emptyList = page?.entries?.isEmpty() == true
+            val page = (state.content as? PlaylistContent.Ready)?.page
+            val entriesEmpty = page?.entries?.isEmpty() == true
             val local = page?.summary?.local == true
-            // Device-stored lists have no server artwork for the toolbar; an empty one
-            // shows the neutral compact header instead of the accent hero.
-            val neutralToolbar = page == null || (local && emptyList)
+            // Device-stored lists have no server artwork; an empty one shows the neutral compact header instead of the accent hero.
+            val neutralToolbar = page == null || (local && entriesEmpty)
             Column(Modifier.fillMaxSize().then(if (state.overlay != PlaylistOverlay.None) Modifier.clearAndSetSemantics {} else Modifier)) {
                 CollapsingAppBar(appBar) {
 Row(Modifier.fillMaxWidth().height(48.dp).background(if (neutralToolbar) DesignTokens.Background else page?.summary?.accent?.let(::Color) ?: DesignTokens.Background)
@@ -81,14 +76,16 @@ Row(Modifier.fillMaxWidth().height(48.dp).background(if (neutralToolbar) DesignT
                 }
 
                 }
-                RefreshableContent(value = state, refreshing = state.content == PlaylistContent.Loading,
+                RefreshableContent(value = state, refreshing = state.refreshing,
                     onRefresh = { onAction(PlaylistAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    enabled = state.overlay == PlaylistOverlay.None, contentKey = state.playlistId, tag = "playlist-refresh",
+                    enabled = state.overlay == PlaylistOverlay.None && state.content != PlaylistContent.Loading,
+                    contentKey = state.playlistId, tag = "playlist-refresh", retainContentInState = true,
                     canPull = { !listState.canScrollBackward }) { state ->
                     when (val content = state.content) {
                         PlaylistContent.Loading -> PlaylistSkeleton(width)
                         PlaylistContent.Unavailable -> PlaylistMessage("playlist-unavailable", stringResource(R.string.ui_this_playlist_isn_t_available))
-                        PlaylistContent.Failed -> if (state.verification != null) VerificationCard(
+                        PlaylistContent.Failed -> if (state.filtered) PlaylistMessage("playlist-filtered", stringResource(R.string.keyword_filter_hidden))
+                        else if (state.verification != null) VerificationCard(
                             state.verification,
                             onVerify = { onAction(PlaylistAction.OpenVerification(state.verification!!.challengeUrl)) },
                             onDismiss = { onAction(PlaylistAction.DismissVerification) },
@@ -101,8 +98,8 @@ Row(Modifier.fillMaxWidth().height(48.dp).background(if (neutralToolbar) DesignT
                             val nearEnd by remember(content) { derivedStateOf {
                                 (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= content.page.entries.size - 2
                             } }
-                            androidx.compose.runtime.LaunchedEffect(nearEnd, content.page.nextKey, state.append) {
-                                if (nearEnd && content.page.nextKey != null && state.append == com.hhst.youtubelite.home.domain.AppendState.Idle) {
+                            LaunchedEffect(nearEnd, content.page.nextKey, state.append, state.refreshing) {
+                                if (nearEnd && content.page.nextKey != null && state.append == AppendState.Idle && !state.refreshing) {
                                     onAction(PlaylistAction.LoadNext)
                                 }
                             }
@@ -110,7 +107,7 @@ Row(Modifier.fillMaxWidth().height(48.dp).background(if (neutralToolbar) DesignT
                                 contentPadding = PaddingValues(bottom = 16.dp)) {
                                 item(key = "header") {
                                     val w = viewport.value
-                                    if (local && emptyList) PlaylistCompactHeader(content.page)
+                                    if (local && entriesEmpty) PlaylistCompactHeader(content.page)
                                     else PlaylistHero(content.page, w, PlaylistLayout.sideBySide(w), state.descriptionExpanded, onAction)
                                 }
                                 if (content.page.entries.isEmpty() && content.page.nextKey == null) item {
@@ -138,7 +135,9 @@ Row(Modifier.fillMaxWidth().height(48.dp).background(if (neutralToolbar) DesignT
                         }
                     }
                 }
-                PlaylistNavigation(state.signedIn, onAction)
+                MainNavigationBar("playlist", state.signedIn, null, selected = null) { destination ->
+                    onAction(PlaylistAction.Destination(PlaylistDestination.valueOf(destination.name)))
+                }
             }
             when (state.overlay) {
                 PlaylistOverlay.None -> Unit
@@ -152,9 +151,9 @@ Row(Modifier.fillMaxWidth().height(48.dp).background(if (neutralToolbar) DesignT
                     tag = "playlist-menu", paneTitle = stringResource(R.string.ui_playlist_actions))
                 is PlaylistOverlay.VideoMenu -> MenuBottomSheet(
                     PlaylistVideoAction.entries.map { MenuSheetItem(when(it) {
-                        PlaylistVideoAction.WatchLater -> null
+                        PlaylistVideoAction.WatchLater -> AppIcon.Clock
                         PlaylistVideoAction.Save -> AppIcon.Bookmark
-                    }, stringResource(it.labelResource), "playlist-video-action-${it.name}", if (it == PlaylistVideoAction.WatchLater) 16.dp else null) },
+                    }, stringResource(it.labelResource), "playlist-video-action-${it.name}") },
                     { onAction(PlaylistAction.CloseOverlay) }, { onAction(PlaylistAction.VideoMenuAction(PlaylistVideoAction.entries[it])) },
                     tag = "playlist-video-menu", paneTitle = stringResource(R.string.ui_video_actions))
             }
@@ -204,8 +203,8 @@ private fun PlaylistHero(
 @Composable
 private fun PlaylistCompactHeader(page: PlaylistPage) {
     Column(Modifier.fillMaxWidth().padding(16.dp).testTag("playlist-hero-local")) {
-        AppText(page.summary.title, size = 24, line = 32, weight = FontWeight.Bold)
-        page.summary.countLabel?.let {
+        AppText(page.summary.titleLabel(), size = 24, line = 32, weight = FontWeight.Bold)
+        page.summary.countLabel()?.let {
             AppText(it, Modifier.padding(top = 4.dp), size = 12, line = 18, color = DesignTokens.Secondary)
         }
     }
@@ -220,32 +219,35 @@ private fun PlaylistIdentity(
 ) {
     val large = PlaylistLayout.largeText(width)
     val medium = PlaylistLayout.mediumText(width)
-    val text = if (medium) 14 else 12
+    val textSize = if (medium) 14 else 12
     val line = if (medium) 20 else 18
-    AppText(page.summary.title, Modifier.testTag("playlist-heading"), size = if (large) 36 else 24,
+    AppText(page.summary.titleLabel(), Modifier.testTag("playlist-heading"), size = if (large) 36 else 24,
         line = if (large) 50 else 32, weight = FontWeight.Bold, color = Color.White, maxLines = 2)
-    // A device-stored list has no channel to jump to and no artwork-as-avatar:
-    // the owner renders as plain text, never a clickable identity row.
+    // A device-stored list has no channel to jump to and no artwork-as-avatar: the owner renders as plain text, never a clickable identity row.
     val owner: @Composable () -> Unit = {
         if (page.summary.local) {
             Row(Modifier.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppText(page.summary.owner, size = text, line = line, color = Color.White, maxLines = 1)
+                AppText(page.summary.ownerLabel(), size = textSize, line = line, color = Color.White, maxLines = 1)
             }
         } else {
-            Row(Modifier.heightIn(min = 32.dp).clickable { onAction(PlaylistAction.OpenOwner) }, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.padding(2.dp).size(24.dp).clip(CircleShape)) { PlaylistArtwork(page.summary.artwork, Modifier.fillMaxSize()) }
-                Spacer(Modifier.width(6.dp))
-                AppText(page.summary.owner, size = text, line = line, color = Color.White, maxLines = 1)
+            Row(Modifier.heightIn(min = 32.dp).clickable(enabled = page.summary.channelId.isNotBlank(), role = Role.Button) {
+                onAction(PlaylistAction.OpenOwner)
+            }.testTag("playlist-owner"), verticalAlignment = Alignment.CenterVertically) {
+                page.summary.ownerAvatar?.let { avatar ->
+                    Box(Modifier.padding(2.dp).size(24.dp).clip(CircleShape)) { Artwork(avatar, Modifier.fillMaxSize()) }
+                    Spacer(Modifier.width(6.dp))
+                }
+                AppText(page.summary.ownerLabel(), size = textSize, line = line, color = Color.White, maxLines = 1)
             }
         }
     }
-    val metadata = listOfNotNull(stringResource(R.string.ui_playlist), page.summary.countLabel, page.summary.views.takeIf(String::isNotBlank))
+    val metadata = listOfNotNull(stringResource(R.string.ui_playlist), page.summary.countLabel(), page.summary.views.takeIf(String::isNotBlank))
     if (large) FlowRow(Modifier.padding(top = 2.dp), verticalArrangement = Arrangement.Center) {
         owner()
         metadata.forEach { part ->
             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
-                AppText("•", Modifier.padding(horizontal = 4.dp), size = text, line = line, color = Color.White.copy(alpha = 0.7f))
-                AppText(part, size = text, line = line, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                AppText("•", Modifier.padding(horizontal = 4.dp), size = textSize, line = line, color = Color.White.copy(alpha = 0.7f))
+                AppText(part, size = textSize, line = line, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
             }
         }
     } else {
@@ -253,8 +255,8 @@ private fun PlaylistIdentity(
         FlowRow(Modifier.padding(top = 2.dp)) {
             metadata.forEachIndexed { index, part ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (index > 0) AppText("•", Modifier.padding(horizontal = 4.dp), size = text, line = line, color = Color.White.copy(alpha = 0.7f))
-                    AppText(part, size = text, line = line, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                    if (index > 0) AppText("•", Modifier.padding(horizontal = 4.dp), size = textSize, line = line, color = Color.White.copy(alpha = 0.7f))
+                    AppText(part, size = textSize, line = line, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
                 }
             }
         }
@@ -263,7 +265,7 @@ private fun PlaylistIdentity(
         .clickable(role = Role.Button) { onAction(PlaylistAction.ToggleDescription) }
         .appDescription(if (descriptionExpanded) R.string.ui_show_less_description else R.string.ui_show_full_description)
         .testTag("playlist-description"),
-        size = text, line = line, color = Color.White.copy(alpha = 0.7f),
+        size = textSize, line = line, color = Color.White.copy(alpha = 0.7f),
         maxLines = if (descriptionExpanded) Int.MAX_VALUE else 2)
 }
 
@@ -274,8 +276,7 @@ private fun PlaylistButtons(onAction: (PlaylistAction) -> Unit, stretch: Boolean
         Row(Modifier.fillMaxWidth().then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!empty) {
-                // Ink on Background pair follows the theme together: a fixed black on
-                // the themed background went black-on-black in dark mode.
+                // Ink on Background pair follows the theme together: a fixed black went black-on-black in dark mode.
                 Row(Modifier.then(if (stretch && !scroll) Modifier.weight(1f) else Modifier).heightIn(min = 40.dp)
                     .clip(CircleShape).background(DesignTokens.Background).clickable(role = Role.Button) { onAction(PlaylistAction.PlayAll) }
                     .padding(horizontal = 16.dp, vertical = 8.dp).testTag("playlist-play-all"),
@@ -330,7 +331,7 @@ private fun PlaylistAppendRow(state: PlaylistUiState, onAction: (PlaylistAction)
         state.enumeration is PlaylistEnumeration.Running -> Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag("playlist-enumeration"),
             verticalAlignment = Alignment.CenterVertically) {
-            com.hhst.youtubelite.home.presentation.LoadingSpinner()
+            LoadingSpinner()
             AppText(stringResource(R.string.ui_playlist_loading_count, state.enumeration.loaded), Modifier.weight(1f).padding(start = 12.dp),
                 size = 14, line = 20, color = DesignTokens.Secondary)
             AppText(stringResource(R.string.cancel), Modifier.clip(CircleShape).clickable(role = Role.Button) { onAction(PlaylistAction.CancelEnumeration) }
@@ -343,26 +344,23 @@ private fun PlaylistAppendRow(state: PlaylistUiState, onAction: (PlaylistAction)
             AppText(stringResource(R.string.retry), Modifier.clip(CircleShape).clickable(role = Role.Button) { onAction(PlaylistAction.RetryEnumeration) }
                 .padding(horizontal = 12.dp, vertical = 6.dp), size = 14, line = 20, weight = FontWeight.Medium)
         }
-        state.append == com.hhst.youtubelite.home.domain.AppendState.Loading -> Row(
+        state.append == AppendState.Loading -> Row(
             Modifier.fillMaxWidth().padding(top = 12.dp).testTag("playlist-append-loading"),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            com.hhst.youtubelite.home.presentation.LoadingSpinner()
+            LoadingSpinner()
         }
-        state.append == com.hhst.youtubelite.home.domain.AppendState.Failed -> Row(
+        state.append == AppendState.Failed -> Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag("playlist-append-failed"),
             verticalAlignment = Alignment.CenterVertically) {
             AppText(stringResource(R.string.ui_couldn_t_load_more_entries), Modifier.weight(1f), size = 14, line = 20, color = DesignTokens.Secondary)
             AppText(stringResource(R.string.retry), Modifier.clip(CircleShape).clickable(role = Role.Button) { onAction(PlaylistAction.LoadNext) }
                 .padding(horizontal = 12.dp, vertical = 6.dp), size = 14, line = 20, weight = FontWeight.Medium)
         }
+        state.nextKey != null -> Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
+            AppText(stringResource(R.string.load_more), Modifier.clickable(role = Role.Button) { onAction(PlaylistAction.LoadNext) }
+                .padding(12.dp), size = 14, line = 20, weight = FontWeight.Medium)
+        }
         else -> Spacer(Modifier.height(1.dp))
-    }
-}
-
-@Composable
-private fun PlaylistNavigation(signedIn: Boolean, onAction: (PlaylistAction) -> Unit) {
-    BrowseNavigationBar("playlist", signedIn) { destination ->
-        onAction(PlaylistAction.Destination(PlaylistDestination.valueOf(destination.name)))
     }
 }
 
@@ -380,19 +378,23 @@ private fun PlaylistMessage(tag: String, message: String, action: @Composable ()
 
 @Composable
 private fun PlaylistSkeleton(width: Float) {
+    val brush = rememberShimmerBrush()
     val wide = PlaylistLayout.sideBySide(width)
     val coverWidth = if (wide) PlaylistLayout.coverWidth(width) else width - 32f
     val coverHeight = if (wide) PlaylistLayout.coverHeight(width) else coverWidth * 9f / 16f
     val headerHeight = if (wide) maxOf(coverHeight + 32f, 206f) else coverHeight + if (PlaylistLayout.largeText(width)) 214f else 216f
     val cover: @Composable () -> Unit = {
-        Box(Modifier.size(coverWidth.dp, coverHeight.dp).background(DesignTokens.Ghost, RoundedCornerShape(8.dp)).testTag("playlist-loading-cover"))
+        SkeletonBox(Modifier.size(coverWidth.dp, coverHeight.dp).testTag("playlist-loading-cover"), radiusDp = 12, brush = brush)
     }
     val details: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.fillMaxWidth(0.8f).height(if (PlaylistLayout.largeText(width)) 36.dp else 24.dp).background(DesignTokens.Ghost))
-            Box(Modifier.fillMaxWidth(0.55f).height(12.dp).background(DesignTokens.Ghost))
-            Box(Modifier.fillMaxWidth(0.7f).height(12.dp).background(DesignTokens.Ghost))
-            Box(Modifier.width(108.dp).height(40.dp).background(DesignTokens.Ghost, CircleShape))
+            SkeletonTextLine(0.8f, if (PlaylistLayout.largeText(width)) 32.dp else 24.dp, SkeletonRadius.TITLE, brush)
+            SkeletonTextLine(0.55f, 13.dp, SkeletonRadius.SUBTITLE, brush)
+            SkeletonTextLine(0.7f, 13.dp, SkeletonRadius.SUBTITLE, brush)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                SkeletonBox(Modifier.weight(1f).height(40.dp), radiusDp = 20, brush = brush)
+                repeat(3) { SkeletonCircle(40.dp, brush) }
+            }
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("playlist-loading").clearAndSetSemantics {}) {
@@ -407,10 +409,19 @@ private fun PlaylistSkeleton(width: Float) {
                 details()
             }
         }
-        repeat(3) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Box(Modifier.size(160.dp, 90.dp).background(DesignTokens.Ghost, RoundedCornerShape(8.dp)))
-                Box(Modifier.padding(start = 12.dp).weight(1f).height(16.dp).background(DesignTokens.Ghost))
+        repeat(6) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                SkeletonBox(Modifier.size(160.dp, 90.dp), radiusDp = 8, brush = brush)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SkeletonTextLine(0.92f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+                    SkeletonTextLine(0.72f, 14.dp, SkeletonRadius.SUBTITLE, brush)
+                    SkeletonTextLine(0.50f, 12.dp, SkeletonRadius.SUBTITLE, brush)
+                }
+                Spacer(Modifier.width(40.dp))
             }
         }
     }

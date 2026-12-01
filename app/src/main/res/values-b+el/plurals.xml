@@ -4,4 +4,12 @@
         <item quantity="one">και %1$d ακόμη σύνδεσμος</item>
         <item quantity="other">και %1$d ακόμη σύνδεσμοι</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s προβολή</item>
+        <item quantity="other">%1$s προβολές</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s βίντεο</item>
+        <item quantity="other">%1$s βίντεο</item>
+    </plurals>
 </resources>

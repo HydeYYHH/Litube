@@ -3,17 +3,16 @@ package com.hhst.youtubelite.downloader.ui
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import com.hhst.youtubelite.App
 import com.hhst.youtubelite.core.PipAutoEnter
+import com.hhst.youtubelite.ui.NativeActivity
+import com.hhst.youtubelite.ui.theme.AppTheme
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
-import com.hhst.youtubelite.ui.theme.AppTheme
-import com.hhst.youtubelite.ui.theme.NeutralControls
 import org.koin.androidx.compose.koinViewModel
 
-class DownloadActivity : ComponentActivity() {
+class DownloadActivity : NativeActivity() {
 
     private var pipHandle: PipAutoEnter.Handle? = null
 
@@ -23,23 +22,22 @@ class DownloadActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        (application as com.hhst.youtubelite.App).startMediaRuntime()
-        enableEdgeToEdge()
+        (application as App).startMediaRuntime()
+        enableThemedEdgeToEdge()
         val batchId = intent.getStringExtra(DownloadUi.EXTRA_BATCH_ID)
         setContent {
-            AppTheme { NeutralControls {
+            AppTheme {
                 DownloadManagerScreen(
                     viewModel = koinViewModel(),
                     initialBatchId = batchId,
                     newBatchRequests = batchEvents,
                     onClose = { finish() },
                 )
-            } }
+            }
         }
     }
 
-    // Public so tests can deliver the runtime batch intent directly, without
-    // depending on windowing-dependent startActivity routing.
+    // Public so tests can deliver the runtime batch intent directly, without depending on windowing-dependent startActivity routing.
     public override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

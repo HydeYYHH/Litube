@@ -4,12 +4,9 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * Decouples [PlaybackService] (notification buttons, MediaSession media keys)
- * from the ViewModel that owns queue and cast semantics. The host app
- * registers a handler at startup; notification intents and session commands
- * call into it on the main thread. Play/pause also route here so a headset
- * key drives the cast receiver while casting instead of the paused local
- * player.
+ * Decouples PlaybackService (notification/media keys) from the ViewModel owning queue/cast; host
+ * registers a handler at startup. Play/pause routes here so headset keys drive cast while casting
+ * instead of the paused local player.
  */
 object PlaybackCommandRouter {
     @Volatile

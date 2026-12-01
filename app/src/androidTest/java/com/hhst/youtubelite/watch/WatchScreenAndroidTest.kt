@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.watch
 
+import android.content.Context
 import android.content.Intent
 import android.net.TrafficStats
 import android.os.Process
@@ -12,29 +13,34 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.App
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.home.HomeActivity
 import com.hhst.youtubelite.home.data.HomeScenario
 import com.hhst.youtubelite.home.domain.HomeNavigationRequest
+import com.hhst.youtubelite.player.PlayerViewModel
+import com.hhst.youtubelite.player.engine.OfflineWatchFixture
 import com.hhst.youtubelite.search.SearchResultsActivity
 import com.hhst.youtubelite.search.domain.SearchNavigationRequest
 import com.hhst.youtubelite.watch.data.WatchScenario
+import com.hhst.youtubelite.watch.domain.WatchAction
 import com.hhst.youtubelite.watch.domain.WatchFeedbackKind
 import com.hhst.youtubelite.watch.domain.WatchNavigationRequest
 import com.hhst.youtubelite.watch.domain.WatchProvisional
 import com.hhst.youtubelite.watch.domain.WatchProvisionalStore
-import com.hhst.youtubelite.watch.domain.WatchVideoMenuAction
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import android.content.Context
+import org.koin.core.context.GlobalContext
 
 /** Host-level watch page checks. The page never navigates on its own; actions only emit typed requests to the host. */
 class WatchScreenAndroidTest {
@@ -42,6 +48,14 @@ class WatchScreenAndroidTest {
     private var home: ActivityScenario<HomeActivity>? = null
     private var results: ActivityScenario<SearchResultsActivity>? = null
     private var watch: ActivityScenario<WatchActivity>? = null
+
+    @Before fun resetPlayer() {
+        PhoneWindow.enter()
+        // The player is process scoped: a previous playback test must not leave this fixture page in mini/fullscreen presentation or retain its media.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            GlobalContext.get().get<PlayerViewModel>().stopPlayback()
+        }
+    }
 
     private fun launchHome(scene: HomeScenario = HomeScenario.Feed) = ActivityScenario.launch<HomeActivity>(
         Intent(ApplicationProvider.getApplicationContext(), HomeActivity::class.java)
@@ -71,7 +85,11 @@ class WatchScreenAndroidTest {
         watch?.close()
         results?.close()
         home?.close()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            GlobalContext.get().get<PlayerViewModel>().stopPlayback()
+        }
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        PhoneWindow.exit()
     }
 
     /** Host transitions briefly leave the process without a compose hierarchy; treat that as "not yet". */
@@ -81,11 +99,10 @@ class WatchScreenAndroidTest {
 
     private fun awaitNode(tag: String) = compose.waitUntil(15_000) { nodeCount(tag) > 0 }
 
-    /** Content arrives after the fixture's 140ms delay. */
     private fun awaitReady() = awaitNode("watch-metadata")
 
     private fun backToLeaveWatch() {
-        com.hhst.youtubelite.core.DeviceEvidence.shell("input keyevent KEYCODE_BACK")
+        DeviceEvidence.shell("input keyevent KEYCODE_BACK")
         compose.waitForIdle()
     }
 
@@ -98,23 +115,29 @@ class WatchScreenAndroidTest {
         watch?.onActivity { assertEquals(expected, it.lastNavigationRequest) }
     }
 
-    @Test fun playerBackUnlocksBeforeLeavingFullscreen() {
-        val host = launchWatch()
+    @Test fun playerBackUnlocksBeforeLeavingFullscreen() = OfflineWatchFixture().use { fixture ->
+        fixture.launch(settleUi = { compose.waitForIdle() })
         awaitReady()
-        val player = org.koin.core.context.GlobalContext.get().get<com.hhst.youtubelite.player.PlayerViewModel>()
-        host.onActivity {
+        val player = fixture.model
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
             player.setFullscreen(true)
             player.setLocked(true)
         }
         compose.waitUntil(5000) { player.uiState.value.locked && player.uiState.value.fullscreen }
         compose.waitForIdle()
-        host.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        instrumentation.runOnMainSync { fixture.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitUntil(5000) { !player.uiState.value.locked }
         assertTrue(player.uiState.value.fullscreen)
+        compose.waitUntil(5000) {
+            runCatching { compose.onAllNodesWithContentDescription(
+                InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.lock_screen)
+            ).fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
+        }
         compose.waitForIdle()
-        host.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        instrumentation.runOnMainSync { fixture.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitUntil(5000) { !player.uiState.value.fullscreen }
-        host.onActivity { assertFalse(it.isFinishing) }
+        instrumentation.runOnMainSync { assertFalse(fixture.activity.isFinishing) }
         awaitNode("watch-player-slot")
     }
 
@@ -226,7 +249,6 @@ class WatchScreenAndroidTest {
             compose.onNodeWithText("Comments"),
             WatchNavigationRequest.Comments("bunny"),
         )
-        // Opening the panel is a host effect; dismiss it before touching the page again.
         compose.onNodeWithTag("comments-close").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("comments-panel").fetchSemanticsNodes().isEmpty()
@@ -241,8 +263,7 @@ class WatchScreenAndroidTest {
 
         compose.onNodeWithTag("watch-topbar").assertDoesNotExist()
 
-        // Recommendations reuse the Watch host, keeping its browse destination
-        // and player instead of stacking another Watch as its own backdrop.
+        // Recommendations reuse the Watch host, keeping its browse destination and player instead of stacking another Watch as its own backdrop.
         lateinit var originalWatch: WatchActivity
         watch?.onActivity { originalWatch = it }
         compose.onNodeWithTag("watch-thumb-harbour", useUnmergedTree = true)
@@ -314,9 +335,9 @@ class WatchScreenAndroidTest {
         host.onActivity {
             val intent = it.shareGateway.lastShareIntent
             assertNotNull(intent)
-            assertEquals(android.content.Intent.ACTION_SEND, intent!!.action)
+            assertEquals(Intent.ACTION_SEND, intent!!.action)
             assertEquals("text/plain", intent.type)
-            assertEquals("https://youtu.be/TLkA0RELQ1g", intent.getStringExtra(android.content.Intent.EXTRA_TEXT))
+            assertEquals("https://youtu.be/TLkA0RELQ1g", intent.getStringExtra(Intent.EXTRA_TEXT))
         }
         compose.onNodeWithTag("watch-video-menu").assertDoesNotExist()
         compose.onNodeWithTag("watch-title", useUnmergedTree = true)
@@ -333,7 +354,7 @@ class WatchScreenAndroidTest {
         compose.onNodeWithContentDescription("Close the channel page").performClick()
         awaitNode("watch-screen")
         compose.onNodeWithTag("watch-description", useUnmergedTree = true).assertExists()
-        watch?.onActivity { it.watchViewModel.onAction(com.hhst.youtubelite.watch.domain.WatchAction.OpenSearch) }
+        watch?.onActivity { it.watchViewModel.onAction(WatchAction.OpenSearch) }
         compose.onNodeWithTag("search-input").performTextInput("meadow")
         watch?.recreate()
         awaitNode("search-input")
@@ -359,10 +380,7 @@ class WatchScreenAndroidTest {
         }
     }
 
-    /**
-     * performClick re-resolves text in the merged tree and misses per-link virtual
-     * nodes; scroll the description into view and tap the link's own bounds.
-     */
+    /** performClick re-resolves text in the merged tree and misses per-link virtual nodes; scroll the description into view and tap the link's own bounds. */
     private fun clickDescriptionLink(label: String) {
         compose.onNodeWithTag("watch-scroll").performScrollToNode(hasTestTag("watch-description"))
         val page = compose.onNodeWithTag("watch-scroll").fetchSemanticsNode()
@@ -435,8 +453,7 @@ class WatchScreenAndroidTest {
     }
 
     @Test fun watchPageIsNativeAndStartsNoNetworkOrLegacyRuntime() {
-        // A previous suite class may have started the media runtime in this shared process;
-        // the contract: opening this page never starts it, and traffic stays zero when cold.
+        // A previous suite class may have started the media runtime in this shared process; opening this page never starts it, and traffic stays zero when cold.
         val runtimeStartedBefore = (ApplicationProvider.getApplicationContext<Context>() as App).mediaRuntimeStarted
         val sent = TrafficStats.getUidTxBytes(Process.myUid())
         val received = TrafficStats.getUidRxBytes(Process.myUid())

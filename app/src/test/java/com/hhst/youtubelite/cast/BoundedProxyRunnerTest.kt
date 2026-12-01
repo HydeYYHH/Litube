@@ -1,11 +1,12 @@
 package com.hhst.youtubelite.cast
 
 import fi.iki.elonen.NanoHTTPD
-import org.junit.Assert.*
-import org.junit.Test
 import java.net.Socket
+import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
 
 class BoundedProxyRunnerTest {
     @Test fun saturatedProxyClosesExcessConnectionsAndRecoversAfterTransfersFinish() {
@@ -26,7 +27,7 @@ class BoundedProxyRunnerTest {
             assertTrue(entered.await(2, TimeUnit.SECONDS))
             request(server.listeningPort).use { excess ->
                 try { assertEquals(-1, excess.getInputStream().read()) }
-                catch (_: java.net.SocketException) { /* closed with unread request bytes */ }
+                catch (_: SocketException) { /* closed with unread request bytes */ }
             }
             release.countDown()
             sockets.forEach { assertTrue(it.getInputStream().readBytes().toString(Charsets.UTF_8).endsWith("ok")) }
@@ -68,7 +69,7 @@ class BoundedProxyRunnerTest {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
         while (true) {
             val response = try { request(port).use { it.getInputStream().readBytes().toString(Charsets.UTF_8) } }
-                catch (_: java.net.SocketException) { "" }
+                catch (_: SocketException) { "" }
             if (response.endsWith("ok")) return
             check(System.nanoTime() < deadline) { "Proxy did not release its connection slots" }
             Thread.sleep(10)

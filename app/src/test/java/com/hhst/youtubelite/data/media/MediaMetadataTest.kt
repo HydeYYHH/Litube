@@ -16,7 +16,8 @@ class MediaMetadataTest {
         assertEquals("Movie", video.title)
         assertEquals("Blender", video.channel)
         assertEquals("UCchannel", video.channelId)
-        assertEquals("2,726,356,813 views", video.views)
+        assertEquals("", video.views)
+        assertEquals(2_726_356_813L, video.viewCount)
         assertEquals(WatchCommentsStatus.Loading, video.commentsStatus)
     }
 

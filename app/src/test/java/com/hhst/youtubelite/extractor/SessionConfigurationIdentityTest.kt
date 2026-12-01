@@ -1,6 +1,8 @@
 package com.hhst.youtubelite.extractor
 
 import java.io.IOException
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -56,6 +58,20 @@ class SessionConfigurationIdentityTest {
         assertTrue(fence.matches(frozen, current))
         assertFalse(fence.matches(frozen, ""))
         assertTrue(fence.matches("", "VISITOR_INFO1_LIVE=anonymous"))
+    }
+
+    @Test fun pageConfigurationMustMatchTheValidatedIndexAndBrand() {
+        val account = RequestContext(webSession = WebSession("SAPISID=fixture", 1), onBehalfOfUser = "brand")
+        val valid = jsonObjectOf("LOGGED_IN" to true, "SESSION_INDEX" to 1, "DELEGATED_SESSION_ID" to "brand")
+        assertTrue(YoutubeSessionProvider.configurationMatches(valid, account))
+        assertFalse(YoutubeSessionProvider.configurationMatches(valid, account.copy(onBehalfOfUser = null)))
+        assertFalse(YoutubeSessionProvider.configurationMatches(valid, account.copy(webSession = WebSession("SAPISID=fixture", 0))))
+        assertFalse(YoutubeSessionProvider.configurationMatches(valid, RequestContext()))
+        assertFalse(YoutubeSessionProvider.configurationMatches(jsonObjectOf("LOGGED_IN" to false), account))
+        val request = YoutubeSessionProvider.pageRequest("https://www.youtube.com/watch?v=fixture", "fixture-UA",
+            mapOf(YoutubeSessionProvider.ORIGIN to "SAPISID=fixture"), account)
+        assertEquals("1", request.header("X-Goog-AuthUser"))
+        assertEquals("brand", request.header("X-Goog-PageId"))
     }
 
     @Test fun identityAndExperimentChangesInvalidateTheSharedConfiguration() {

@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.data.media
 
+import com.hhst.youtubelite.library.domain.HistoryEntry
 import com.hhst.youtubelite.saves.domain.SaveChoice
 import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.watch.domain.SignInRequiredException
@@ -15,9 +16,14 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
 import com.liskovsoft.youtubeapi.videoinfo.V2.createPlaylist
 import com.liskovsoft.youtubeapi.videoinfo.V2.editPlaylist
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadLibrary
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadPlaylistMembership
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlaylistPresence
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadPlaylistChoices
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch
 import com.liskovsoft.youtubeapi.videoinfo.V2.savePlaylist
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MediaSaveRepository(private val client: MediaClient, private val local: LocalLibraryStore? = null) : SaveRepository {
     // The device store backs local collections exactly when the session is not signed in
@@ -26,13 +32,15 @@ class MediaSaveRepository(private val client: MediaClient, private val local: Lo
     override suspend fun choices(videoId: String): List<SaveChoice> {
         val operation = operation()
         if (operation.device) return device(operation) { it.choices(videoId) }
-        return accountOperation {
-            client.readIdempotent { context, http ->
-                operation.check()
-                if (!context.signedIn) throw SignInRequiredException()
-                loadPlaylistChoices(videoId, context, operation.transport(http)).requireValue()
-                    .map { SaveChoice(it.id, it.title.orEmpty().ifBlank { it.id }, it.contains) }
-                    .also { operation.check() }
+        return client.readCached("save-choices:$videoId", ttlMs = 15_000L) {
+            accountOperation {
+                client.readIdempotent { context, http ->
+                    operation.check()
+                    if (!context.signedIn) throw SignInRequiredException()
+                    loadPlaylistChoices(videoId, context, operation.transport(http)).requireValue()
+                        .map { SaveChoice(it.id, it.title.orEmpty().ifBlank { it.id }, it.contains) }
+                        .also { operation.check() }
+                }
             }
         }
     }
@@ -66,6 +74,11 @@ class MediaSaveRepository(private val client: MediaClient, private val local: Lo
                 expected = contains.toString(),
                 // Adding creates a distinct setVideoId, so a sent append is confirmed, never replayed.
                 mode = if (contains) DesiredStateRecoveryMode.ConfirmOnly else DesiredStateRecoveryMode.RetryStateSet,
+                invalidateKeys = { key ->
+                    val target = playlistKey(playlistId)
+                    key == "save-choices:$videoId" || key == "playlist:$target" ||
+                        key == "library:playlists" || (key.startsWith("music:") && !key.startsWith("music:lyrics:"))
+                },
                 checkSource = operation::check,
                 write = { context, http ->
                     operation.check()
@@ -81,38 +94,54 @@ class MediaSaveRepository(private val client: MediaClient, private val local: Lo
                     operation.check()
                     membership(playlistId, videoId, context, operation.transport(http))
                 },
-                onConfirmed = { operation.check() },
+                onConfirmed = { operation.check(); LibraryChanges.changed() },
             )
         }
 
     /** A failed optional read does not spend the append's single write attempt. */
     private fun preflightContains(playlistId: String, videoId: String, context: RequestContext, http: HttpClient): Boolean {
-        val result = membership(playlistId, videoId, context, http)
+        // Bound preflight to the first page so large playlists (e.g. Watch Later) never
+        // scan 8 full pages (~12 MiB) serially before sending edit_playlist.
+        val result = membership(playlistId, videoId, context, http, maxPages = 1)
         if (result.ok) return result.value!!.state == "true"
         result.error?.let { error ->
-            val transient = error.kind == RequestFailure.TRANSPORT ||
-                error.kind == RequestFailure.PARSE && error.code != "response_too_large"
-            if (!transient) throw MediaException(error)
+            val ignorable = error.kind == RequestFailure.TRANSPORT ||
+                (error.kind == RequestFailure.PARSE && error.code != "response_too_large") ||
+                (error.kind == RequestFailure.UNSUPPORTED && error.code == "membership_scan_limit")
+            if (!ignorable) throw MediaException(error)
         }
         return false
     }
 
-    /** A missing option or flag is unknown, not evidence the video is absent. */
-    private fun membership(playlistId: String, videoId: String, context: RequestContext, http: HttpClient): ReadResult<DesiredStateRead<Unit>> {
-        val result = loadPlaylistChoices(videoId, context, http)
+    /** Confirm against target-owned playlist contents; menu flags can lag successful writes. */
+    private fun membership(
+        playlistId: String,
+        videoId: String,
+        context: RequestContext,
+        http: HttpClient,
+        maxPages: Int = 8,
+    ): ReadResult<DesiredStateRead<Unit>> {
+        val result = loadPlaylistMembership(playlistKey(playlistId), videoId, context, http, maxPages)
         if (!result.ok) return ReadResult(error = result.error)
-        val contains = result.value!!.firstOrNull { playlistKey(it.id) == playlistKey(playlistId) }?.containsState
-        return ReadResult(DesiredStateRead(contains?.toString(), Unit))
+        val state = when (result.value) {
+            PlaylistPresence.PRESENT -> "true"
+            PlaylistPresence.ABSENT -> "false"
+            else -> null
+        }
+        return ReadResult(DesiredStateRead(state, Unit))
     }
 
     override suspend fun savePlaylistToLibrary(playlistId: String) {
         val operation = operation()
-        if (operation.device) throw UnsupportedOperationException("Account library required")
+        if (operation.device) throw SignInRequiredException()
         accountOperation {
             client.desiredStateWrites.setState(
                 key = "playlist_saved:${playlistKey(playlistId)}",
                 stateName = "playlist_saved",
                 expected = "true",
+                invalidateKeys = { key ->
+                    key == "playlist:${playlistKey(playlistId)}" || key == "library:playlists" || key.startsWith("save-choices:")
+                },
                 checkSource = operation::check,
                 write = { context, http ->
                     operation.check()
@@ -122,7 +151,7 @@ class MediaSaveRepository(private val client: MediaClient, private val local: Lo
                     operation.check()
                     savedPlaylist(playlistId, context, operation.transport(http))
                 },
-                onConfirmed = { operation.check() },
+                onConfirmed = { operation.check(); LibraryChanges.changed() },
             )
         }
     }
@@ -166,28 +195,32 @@ class MediaSaveRepository(private val client: MediaClient, private val local: Lo
     }
 
     private suspend fun <T> device(operation: LibraryOperation, block: (LocalLibraryStore) -> T): T =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             operation.local { block(requireNotNull(local)) }
         }
 
-    private suspend fun localVideo(id: String): com.hhst.youtubelite.library.domain.HistoryEntry {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            local?.history()?.entries?.firstOrNull { it.videoId == id }
+    private suspend fun localVideo(id: String): HistoryEntry {
+        withContext(Dispatchers.IO) {
+            local?.knownMusic(id) ?: local?.history()?.entries?.firstOrNull { it.videoId == id }
         }?.let { return it }
         return client.read { context, http ->
-            val page = com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch(id, context, http = http).requireValue()
+            val page = loadWatch(id, context, http = http).requireValue()
             val title = page.title?.takeIf { it.isNotBlank() } ?: throw UnconfirmedActionException()
-            com.hhst.youtubelite.library.domain.HistoryEntry(id, id, title, page.author.orEmpty(), page.channelId.orEmpty(),
+            HistoryEntry(id, id, title, page.author.orEmpty(), page.channelId.orEmpty(),
                 "https://i.ytimg.com/vi/$id/hqdefault.jpg", "", section = "On this device")
         }
     }
 
     private suspend fun write(operation: LibraryOperation, block: (RequestContext, HttpClient) -> ActionReply) = accountOperation {
-        client.write { context, http ->
+        client.write(invalidateKeys = { key ->
+            key == "library:playlists" || key.startsWith("playlist:") || key.startsWith("save-choices:") ||
+                (key.startsWith("music:") && !key.startsWith("music:lyrics:"))
+        }) { context, http ->
             operation.check()
             if (!context.signedIn) throw SignInRequiredException()
             block(context, operation.transport(http)).requireConfirmation()
             operation.check()
+            LibraryChanges.changed()
         }
     }
 

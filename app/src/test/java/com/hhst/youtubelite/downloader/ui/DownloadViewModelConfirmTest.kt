@@ -12,7 +12,7 @@ import com.hhst.youtubelite.downloader.core.DownloadTarget
 import com.hhst.youtubelite.downloader.core.FileAvailability
 import com.hhst.youtubelite.downloader.core.RemoveMode
 import com.hhst.youtubelite.downloader.core.request
-import com.hhst.youtubelite.downloader.core.vid
+import com.hhst.youtubelite.downloader.core.fixtureVideoId
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalog
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalogSource
 import com.hhst.youtubelite.downloader.resolve.DownloadUnavailableReason
@@ -30,7 +30,7 @@ import org.junit.Test
 class DownloadViewModelConfirmTest {
 
     @Test fun localPreviewsDoNotReloadCatalogAndCancellationPropagates() = runTest {
-        val h = DownloadHarness()
+        val harness = DownloadHarness()
         var loads = 0
         val source = object : DownloadCatalogSource {
             override suspend fun catalog(videoId: String): DownloadCatalog {
@@ -39,42 +39,42 @@ class DownloadViewModelConfirmTest {
             }
             override suspend fun refresh(videoId: String): DownloadCatalog = throw CancellationException()
         }
-        val vm = DownloadViewModel(h.coordinator, source)
-        val loaded = (vm.loadCatalog(vid("a")) as DownloadViewModel.CatalogState.Ready).catalog
+        val vm = DownloadViewModel(harness.coordinator, source)
+        val loaded = (vm.loadCatalog(fixtureVideoId("a")) as DownloadViewModel.CatalogState.Ready).catalog
         val small = vm.preview(loaded, DownloadConfig(videoQuality = "720p")) as DownloadViewModel.PreviewState.Ready
         val large = vm.preview(loaded, DownloadConfig(videoQuality = "1080p")) as DownloadViewModel.PreviewState.Ready
         assertEquals(720, small.plan.video!!.format.height)
         assertEquals(1080, large.plan.video!!.format.height)
         assertEquals(1, loads)
-        try { vm.loadCatalog(vid("a"), fresh = true); throw AssertionError("cancel must propagate") }
+        try { vm.loadCatalog(fixtureVideoId("a"), fresh = true); throw AssertionError("cancel must propagate") }
         catch (_: CancellationException) { }
     }
 
     @Test
     fun preview_doesNotEnqueue() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator, FakeCatalogs())
-        vm.preview(vid("a"), DownloadConfig())
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator, FakeCatalogs())
+        vm.preview(fixtureVideoId("a"), DownloadConfig())
         assertTrue(vm.observeDownloads().first().isEmpty())
     }
 
     @Test
     fun confirm_enqueuesOnce_processDeathDoesNotReplay() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator, FakeCatalogs())
-        val restored = DownloadViewModel(h.coordinator, FakeCatalogs())
-        restored.preview(vid("a"), DownloadConfig())
-        assertTrue(h.coordinator.observeDownloads().first().isEmpty())
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator, FakeCatalogs())
+        val restored = DownloadViewModel(harness.coordinator, FakeCatalogs())
+        restored.preview(fixtureVideoId("a"), DownloadConfig())
+        assertTrue(harness.coordinator.observeDownloads().first().isEmpty())
         vm.confirmSingle(request("a"))
-        assertEquals(1, h.coordinator.observeDownloads().first().size)
-        restored.preview(vid("a"), DownloadConfig())
-        assertEquals(1, h.coordinator.observeDownloads().first().size)
+        assertEquals(1, harness.coordinator.observeDownloads().first().size)
+        restored.preview(fixtureVideoId("a"), DownloadConfig())
+        assertEquals(1, harness.coordinator.observeDownloads().first().size)
     }
 
     @Test
     fun attachmentsOnly_notWatchPageDownloaded() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator)
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator)
         val result = vm.enqueue(
             request(
                 "a",
@@ -87,8 +87,8 @@ class DownloadViewModelConfirmTest {
             "s-att",
         )
         val taskId = result.created.single().taskId
-        h.coordinator.reportAssetPublished(taskId, 0, AssetKind.SUBTITLE, "file://a.en.vtt")
-        val video = vm.observeVideo(vid("a")).first()
+        harness.coordinator.reportAssetPublished(taskId, 0, AssetKind.SUBTITLE, "file://a.en.vtt")
+        val video = vm.observeVideo(fixtureVideoId("a")).first()
         assertTrue(video.tasks.single().fullyDownloaded)
         assertFalse(video.watchPageDownloaded)
         assertFalse(video.tasks.single().watchPageDownloaded)
@@ -96,11 +96,11 @@ class DownloadViewModelConfirmTest {
 
     @Test
     fun fileMissing_mapsOnCompletedTask() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator)
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator)
         val id = vm.enqueue(request("a"), "s1").created.single().taskId
-        h.coordinator.reportAssetPublished(id, 0, AssetKind.VIDEO, "file://a.mp4")
-        h.coordinator.reportFileAvailability(id, 0, AssetKind.VIDEO, FileAvailability.MISSING)
+        harness.coordinator.reportAssetPublished(id, 0, AssetKind.VIDEO, "file://a.mp4")
+        harness.coordinator.reportFileAvailability(id, 0, AssetKind.VIDEO, FileAvailability.MISSING)
         val item = vm.observeDownloads().first().single()
         assertTrue(item.fileMissing || item.fileAvailability == FileAvailability.MISSING)
         val phase = DownloadPresentation.phaseCopy(item.copy(fileMissing = true, phase = DownloadPhase.COMPLETE))
@@ -109,8 +109,8 @@ class DownloadViewModelConfirmTest {
 
     @Test
     fun allSkip_snackbarKind() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator)
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator)
         vm.enqueue(request("a"), "s1")
         val second = vm.confirmSingle(request("a"), persistPrefs = false)
         assertEquals(0, second.newCount)
@@ -119,8 +119,8 @@ class DownloadViewModelConfirmTest {
 
     @Test
     fun snapshotOverLimit_rejectedBeforeEnqueue() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator)
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator)
         val snapshot = BatchSnapshot(
             BatchSource.PLAYLIST,
             "p",
@@ -133,27 +133,27 @@ class DownloadViewModelConfirmTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("500"))
         }
-        assertTrue(h.coordinator.observeDownloads().first().isEmpty())
+        assertTrue(harness.coordinator.observeDownloads().first().isEmpty())
     }
 
     @Test
     fun liveReason_fromPreview() = runTest {
-        val h = DownloadHarness()
+        val harness = DownloadHarness()
         val vm = DownloadViewModel(
-            h.coordinator,
+            harness.coordinator,
             FakeCatalogs(catalog(emptyList(), isLive = true, durationSec = 0L)),
         )
-        val preview = vm.preview(vid("a"), DownloadConfig()) as DownloadViewModel.PreviewState.Unavailable
+        val preview = vm.preview(fixtureVideoId("a"), DownloadConfig()) as DownloadViewModel.PreviewState.Unavailable
         assertEquals(DownloadUnavailableReason.LIVE, preview.reason)
     }
 
     @Test
     fun clearHistory_defaultTerminalRecords() = runTest {
-        val h = DownloadHarness()
-        val vm = DownloadViewModel(h.coordinator)
+        val harness = DownloadHarness()
+        val vm = DownloadViewModel(harness.coordinator)
         val live = vm.enqueue(request("a"), "s1").created.single().taskId
         val done = vm.enqueue(request("b"), "s2").created.single().taskId
-        h.coordinator.reportAssetPublished(done, 0, AssetKind.VIDEO, "file://b.mp4")
+        harness.coordinator.reportAssetPublished(done, 0, AssetKind.VIDEO, "file://b.mp4")
         vm.remove(DownloadTarget.Task(done), RemoveMode.RECORD_ONLY).join()
         assertEquals(1, vm.observeDownloads().first().size)
         assertEquals(live, vm.observeDownloads().first().single().taskId)

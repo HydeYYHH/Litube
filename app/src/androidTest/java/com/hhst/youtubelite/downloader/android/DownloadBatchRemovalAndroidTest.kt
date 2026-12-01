@@ -19,7 +19,6 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Exercises production Room invalidation and the open batch screen without navigating away. */
 class DownloadBatchRemovalAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 

@@ -24,6 +24,9 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import com.hhst.youtubelite.player.engine.HlsCastSource
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 
 data class CastDevice(
     val id: String,
@@ -139,8 +142,8 @@ class CastController(
                 publishRoutes()
                 onSessionStarted?.invoke()
             } }
-            override fun onMediaStatus(raw: String?, position: Long, duration: Long, idleReason: String?) { main.post {
-                if (generation == sessionGeneration) castPlayer?.status(raw, position, duration, idleReason)
+            override fun onMediaStatus(playerState: String?, positionMs: Long, durationMs: Long, idleReason: String?) { main.post {
+                if (generation == sessionGeneration) castPlayer?.status(playerState, positionMs, durationMs, idleReason)
             } }
             override fun onLaunchError(reason: String) { trace.error("receiver_launch_failed", null); failed("launch", reason) }
             override fun onChannelError(reason: String) { trace.error("channel_failed", null); failed("connection", reason) }
@@ -211,8 +214,7 @@ class CastController(
     }
 
     fun ensureProxy(source: CastSource): String? {
-        // A live cast session owns the proxy for its own video; reconfiguring for another
-        // source would retarget the receiver's segment requests (garbled bytes / 403).
+        // A live cast session owns the proxy for its own video; reconfiguring for another source would retarget the receiver's segment requests (garbled bytes / 403).
         if (chromecastActive) {
             val p = proxy ?: return null
             return if (proxyConfiguredVideoId == source.videoId) p.proxyUrl("/player") else null
@@ -228,8 +230,7 @@ class CastController(
         _state.update { it.copy(linkConnected = p.isLinkPeerConnected(), linkUrl = p.proxyUrl("/player")) }
     }
 
-    /** DLNA renderers play one progressive file; there is no receiver-side remux, so separate
-     *  A/V tracks are refused (the VM picks a muxed source first; this is the last-line guard). */
+    /** DLNA renderers play one progressive file; there is no receiver-side remux, so separate A/V tracks are refused (last-line guard; the VM picks a muxed source first). */
     fun dlnaStreamUrl(source: CastSource, receiverHost: String? = null): String? {
         if (chromecastActive) return null
         val video = source.video
@@ -244,6 +245,44 @@ class CastController(
             val generation = p.allocateGeneration()
             applySource(p, null, source, generation)
             p.proxyUrl("/stream/v?g=$generation")
+        }
+    }
+
+    /** A receiver advertising DASH can consume the same bounded separate-track proxy as Chromecast. */
+    fun dlnaDashUrl(source: CastSource, receiverHost: String? = null): String? {
+        if (chromecastActive || source.video?.hasDashRanges != true || source.audio?.hasDashRanges != true) return null
+        val host = LocalStreamProxy.resolveBindHost(appContext, receiverHost) ?: return null
+        val p = proxy?.takeIf { proxyHost == host } ?: run {
+            stopProxy()
+            createProxy(receiverHost)
+        } ?: return null
+        return if (configureProxy(p, source)) p.proxyUrl("/manifest.mpd?g=${p.currentConfigId()}") else null
+    }
+
+    internal suspend fun dlnaHlsUrl(source: HlsCastSource,
+        receiverHost: String?, current: () -> Boolean): Pair<CastSource, String>? {
+        if (chromecastActive || !current()) return null
+        val host = LocalStreamProxy.resolveBindHost(appContext, receiverHost) ?: return null
+        val p = proxy?.takeIf { proxyHost == host } ?: run { stopProxy(); createProxy(receiverHost) } ?: return null
+        val before = configureGen.get()
+        val prepared = try { p.prepareHls(source) { !chromecastActive && current() } }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: IOException) { return null }
+        return synchronized(configureLock) {
+            if (chromecastActive || !current() || proxy !== p || configureGen.get() != before) {
+                prepared.session.close()
+                return@synchronized null
+            }
+            configureGen.incrementAndGet()
+            val generation = p.allocateGeneration()
+            val url = p.publishHls(prepared, generation) ?: run { prepared.session.close(); return@synchronized null }
+            proxyConfiguredVideoId = source.source.videoId
+            val v = prepared.variant
+            val format = Format(url = v.url, width = v.width, height = v.height,
+                fps = v.fps?.toInt() ?: 0, bitrate = v.bandwidth.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                qualityLabel = "${v.height}p", codec = v.attributes["CODECS"], mimeType = DlnaHlsSession.MIME,
+                requestPlan = source.requestPlan)
+            source.source.copy(video = format, audio = null) to url
         }
     }
 
@@ -330,10 +369,10 @@ class CastController(
         autoplay: Boolean,
     ) {
         val gen = configureGen.get()
-        indices.load({ p.fetchChunkIndex("v") }, { p.fetchChunkIndex("a") }) { vci, aci, upgrade ->
+        indices.load({ p.fetchChunkIndex("v") }, { p.fetchChunkIndex("a") }) { videoIndex, audioIndex, upgrade ->
             main.post {
                 if (this.proxy !== p || gen != configureGen.get()) return@post
-                val updated = upgradeToSegmentList(p, source, vci, aci, expectedGen = gen)
+                val updated = upgradeToSegmentList(p, source, videoIndex, audioIndex, expectedGen = gen)
                 if (!upgrade || updated) {
                     val position = if (upgrade) player.currentPosition else positionMs
                     val play = if (upgrade) player.playWhenReady else autoplay
@@ -346,22 +385,22 @@ class CastController(
     private fun upgradeToSegmentList(
         p: LocalStreamProxy,
         source: CastSource,
-        vci: ChunkIndex?,
-        aci: ChunkIndex?,
+        videoIndex: ChunkIndex?,
+        audioIndex: ChunkIndex?,
         expectedGen: Long,
     ): Boolean {
-        if (vci == null && aci == null) return false
+        if (videoIndex == null && audioIndex == null) return false
         // Default receiver cannot parse sidx: every existing track needs a SegmentList, else the other half is silent.
-        if (source.video != null && !CastManifest.usableSegmentIndex(vci)) return false
-        if (source.audio != null && !CastManifest.usableSegmentIndex(aci)) return false
+        if (source.video != null && !CastManifest.usableSegmentIndex(videoIndex)) return false
+        if (source.audio != null && !CastManifest.usableSegmentIndex(audioIndex)) return false
         val generation = p.currentConfigId()
         val manifest = CastManifest.build(
             video = source.video,
             audio = source.audio,
             durationMs = source.durationSec * 1000,
             proxyBase = p.proxyUrl(""),
-            videoIndex = vci,
-            audioIndex = aci,
+            videoIndex = videoIndex,
+            audioIndex = audioIndex,
             generation = generation,
         ) ?: return false
         // Re-check under the lock: a main-thread configureProxy may have landed between the caller's gen check and this swap.
@@ -386,7 +425,6 @@ class CastController(
     private fun Format.ranges() = LocalStreamProxy.StreamRanges(
         indexStart = indexStart.toLong(),
         indexEnd = indexEnd.toLong(),
-        // Byte length is unknown (approxDurationMs is ms); -1 avoids a bogus Content-Range total.
-        contentLength = -1L,
+        contentLength = requestPlan?.resourceLength?.takeIf { it > 0 } ?: -1L,
     )
 }

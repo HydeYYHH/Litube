@@ -6,7 +6,6 @@ import com.hhst.youtubelite.R
 
 enum class ExtensionKind { GROUP, TOGGLE, NAV, SLIDER }
 
-/** Settings catalog node: group (children), toggle (key), or navigation. */
 data class Extension(
     val id: String,
     val key: String? = null,
@@ -40,6 +39,7 @@ data class Extension(
                         R.string.display_dislikes_summary,
                     ),
                     toggle(PreferenceKeys.ENABLE_HIDE_SHORTS, R.string.hide_shorts),
+                    toggle(PreferenceKeys.AUTO_HIDE_NAVIGATION, R.string.settings_auto_hide_navigation),
                 ),
             ),
             group(
@@ -50,6 +50,11 @@ data class Extension(
                     toggle(PreferenceKeys.REMEMBER_LAST_POSITION, R.string.remember_last_position),
                     toggle(PreferenceKeys.REMEMBER_QUALITY, R.string.remember_quality),
                     toggle(PreferenceKeys.REMEMBER_PLAYBACK_SPEED, R.string.remember_playback_speed),
+                    toggle(PreferenceKeys.REMEMBER_MUSIC_POSITION, R.string.music_remember_position),
+                    toggle(PreferenceKeys.REMEMBER_MUSIC_SPEED, R.string.music_remember_speed),
+                    toggle(PreferenceKeys.REMEMBER_AUDIO_QUALITY, R.string.music_remember_quality),
+                    toggle(PreferenceKeys.REMEMBER_PODCAST_POSITION, R.string.podcast_remember_position),
+                    toggle(PreferenceKeys.REMEMBER_PODCAST_SPEED, R.string.podcast_remember_speed),
                     toggle(PreferenceKeys.ENABLE_AUTOPLAY, R.string.autoplay),
                     toggle(PreferenceKeys.REMEMBER_RESIZE_MODE, R.string.remember_resize_mode),
                     toggle(PreferenceKeys.USE_ORIGINAL_TITLE, R.string.use_original_title),

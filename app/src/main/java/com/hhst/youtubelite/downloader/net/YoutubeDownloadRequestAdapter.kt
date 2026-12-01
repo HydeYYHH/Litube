@@ -6,9 +6,10 @@ import com.hhst.youtubelite.downloader.core.DownloadSettings
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.extractor.MediaRange
 import com.hhst.youtubelite.extractor.MediaRequestPlan
+import java.util.WeakHashMap
+import java.util.concurrent.TimeUnit
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 
 enum class DownloadHttpMethod { GET, POST, HEAD }
 
@@ -64,13 +65,10 @@ object YoutubeDownloadRequestAdapter {
 
 }
 
-/**
- * Download-owned OkHttp budget. Not the player [OkHttpClient], not the
- * Media3 `player/` SimpleCache directory.
- */
+/** Download-owned OkHttp budget — separate from the player client and Media3 SimpleCache. */
 object DownloadHttpClients {
     private const val MAX_REQUESTS = DownloadSettings.DEFAULT_CONNECTIONS
-    private val budgets = java.util.WeakHashMap<Dispatcher, DownloadConnectionLimiter>()
+    private val budgets = WeakHashMap<Dispatcher, DownloadConnectionLimiter>()
 
     internal fun connectionLimiter(client: OkHttpClient): DownloadConnectionLimiter = synchronized(budgets) {
         budgets.getOrPut(client.dispatcher) {

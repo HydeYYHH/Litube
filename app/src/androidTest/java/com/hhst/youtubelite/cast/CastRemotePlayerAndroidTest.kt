@@ -1,6 +1,8 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.cast
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.cast.protocol.CastV2Session
 import com.hhst.youtubelite.player.engine.CastSource

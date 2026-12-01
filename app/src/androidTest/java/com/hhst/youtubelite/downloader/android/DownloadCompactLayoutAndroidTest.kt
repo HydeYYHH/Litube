@@ -42,7 +42,7 @@ class DownloadCompactLayoutAndroidTest {
             AppTheme(darkTheme = dark, dynamicColor = false) {
                 NeutralControls {
                     Surface(Modifier.fillMaxSize()) {
-                        SingleVideoConfirmSheet(vid("dQw4w9wgGcQ"), "Sample clip", "Channel", null,
+                        SingleVideoConfirmSheet(fixtureVideoId("dQw4w9wgGcQ"), "Sample clip", "Channel", null,
                             harness.viewModel, {}, {})
                     }
                 }

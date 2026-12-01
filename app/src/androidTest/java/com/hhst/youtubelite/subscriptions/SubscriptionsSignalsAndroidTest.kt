@@ -1,6 +1,6 @@
 package com.hhst.youtubelite.subscriptions
 
-import androidx.test.platform.app.InstrumentationRegistry
+import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -9,22 +9,23 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
-import com.hhst.youtubelite.data.media.MediaSubscriptionsRepository
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.data.media.MediaSubscriptionsRepository
+import com.hhst.youtubelite.subscriptions.domain.SubscriptionsAction
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsChannels
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsContent
-import com.hhst.youtubelite.subscriptions.domain.SubscriptionsAction
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -73,7 +74,7 @@ class SubscriptionsSignalsAndroidTest {
             }
             File(context.filesDir, "subscription-selected-channel.png").outputStream().use {
                 compose.onNodeWithTag("subscriptions-screen").captureToImage().asAndroidBitmap()
-                    .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    .compress(Bitmap.CompressFormat.PNG, 100, it)
             }
             compose.onNodeWithTag("subscriptions-back-to-all").performClick()
             compose.onNodeWithTag("subscriptions-chips").assertIsDisplayed()
@@ -162,7 +163,7 @@ class SubscriptionsSignalsAndroidTest {
                 compose.onNodeWithTag("subs-new-${first.channelId}", useUnmergedTree = true).assertIsDisplayed()
                 File(context.filesDir, "subscription-updates.png").outputStream().use {
                     compose.onNodeWithTag("subscriptions-screen").captureToImage().asAndroidBitmap()
-                        .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                        .compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
                 compose.onNodeWithTag("subscriptions-manage").performClick()
                 compose.onNodeWithTag("channels-new-${first.channelId}", useUnmergedTree = true).assertIsDisplayed()

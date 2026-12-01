@@ -1,13 +1,15 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
 import android.net.Uri
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSchemeDataSource
 import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
-import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.dash.manifest.DashManifest
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import com.hhst.youtubelite.extractor.Format
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,7 +33,7 @@ class DashManifestUriAndroidTest {
         val format = Format(url = url, videoOnly = true, mimeType = "video/mp4", codec = "avc1.4d401e",
             initStart = 0, initEnd = 99, indexStart = 100, indexEnd = 796)
         val mpd = DashManifestFactory.build(format, 1_000)
-        // Reproduce the previous failure through Android and Media3, not a substitute decoder.
+        // Exercise the real Android and Media3 parsing stack, not a substitute decoder.
         val oldUri = Uri.parse("data:application/dash+xml," + Uri.encode(mpd))
         assertNotEquals(url, parseDashBaseUrl(oldUri))
         assertEquals(url, parseDashBaseUrl(DashManifestFactory.dataUri(mpd)))

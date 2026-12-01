@@ -1,14 +1,8 @@
 package com.hhst.youtubelite.player.surface
 
-import androidx.compose.ui.platform.testTag
-
 import androidx.compose.animation.AnimatedVisibility
-import com.hhst.youtubelite.ui.design.AppMotion
-import com.hhst.youtubelite.ui.design.LocalMotionScale
-import com.hhst.youtubelite.ui.design.motionDuration
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -24,11 +18,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,26 +34,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.Alignment
+
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
@@ -67,22 +61,27 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.extractor.Chapter
 import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
+import com.hhst.youtubelite.ui.design.AppMotion
+import com.hhst.youtubelite.ui.design.LocalMotionScale
+import com.hhst.youtubelite.ui.design.motionDuration
+import com.hhst.youtubelite.ui.design.rememberHapticAction
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -107,7 +106,7 @@ fun PlayerIconButton(
     onLongClick: (() -> Unit)? = null,
     loading: Boolean = false,
 ) {
-    val haptic = com.hhst.youtubelite.ui.design.rememberHapticAction()
+    val haptic = rememberHapticAction()
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
@@ -168,46 +167,65 @@ fun TopBar(
     onSubtitleStyle: () -> Unit = {},
     showAuthor: Boolean = true,
     sizing: PlayerUi.ChromeSizing = PlayerUi.CompactChromeSizing,
+    onToggleAutoplay: () -> Unit = { callbacks?.onToggleAutoplay() },
+    onCast: () -> Unit = {},
 ) {
     Row(
         modifier = modifier.fillMaxWidth().testTag("player-topbar")
-            .padding(start = 2.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            .padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlayerIconButton(
-            icon = R.drawable.ic_arrow_back,
+            icon = R.drawable.ic_chevron_down,
             contentDescription = stringResource(R.string.navigate_back),
             onClick = onBack,
             iconSize = sizing.iconDp,
         )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = PlayerUi.TITLE_PADDING_DP.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-        ) {
-            Text(
-                text = state.title,
-                style = PlayerUi.TitleStyle.copy(fontSize = (sizing.textSp + 2).sp,
-                    lineHeight = (sizing.textSp + 8).sp),
-                maxLines = 1,
-                overflow = TextOverflow.Clip,
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
-            )
-            state.author?.takeIf { showAuthor }?.let { author ->
+        if (state.fullscreen) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = PlayerUi.TITLE_PADDING_DP.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
                 Text(
-                    text = author,
-                    style = PlayerUi.AuthorStyle.copy(fontSize = (sizing.textSp - 2).sp,
-                        lineHeight = (sizing.textSp + 4).sp),
+                    text = state.title,
+                    style = PlayerUi.TitleStyle.copy(fontSize = (sizing.textSp + 2).sp,
+                        lineHeight = (sizing.textSp + 8).sp),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                 )
+                state.author?.takeIf { showAuthor }?.let { author ->
+                    Text(
+                        text = author,
+                        style = PlayerUi.AuthorStyle.copy(fontSize = (sizing.textSp - 2).sp,
+                            lineHeight = (sizing.textSp + 4).sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+        } else {
+            Spacer(Modifier.weight(1f))
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            AutoplayPillSwitch(
+                enabled = state.isAutoplayEnabled,
+                onToggle = onToggleAutoplay,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+            PlayerIconButton(
+                icon = if (state.casting) R.drawable.ic_cast_connected else R.drawable.ic_cast,
+                contentDescription = stringResource(R.string.cast),
+                onClick = onCast,
+                modifier = Modifier.width(40.dp),
+                iconSize = sizing.iconDp,
+                tint = if (state.casting) Color.White else PlayerUi.Icon,
+            )
             Box {
                 PlayerIconButton(
                     icon = if (state.subtitleEnabled) {
@@ -239,12 +257,55 @@ fun TopBar(
             Box {
                 PlayerIconButton(
                     icon = R.drawable.ic_settings,
-                    contentDescription = stringResource(R.string.more_options),
+                    contentDescription = stringResource(R.string.settings_title),
                     onClick = onMore,
                     modifier = Modifier.width(40.dp),
                     iconSize = (sizing.iconDp * 5 / 6).coerceAtLeast(20),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AutoplayPillSwitch(
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = rememberHapticAction()
+    val motion = LocalMotionScale.current
+    val thumbOffset by animateDpAsState(
+        targetValue = if (enabled) 18.dp else 0.dp,
+        animationSpec = tween(motionDuration(160, motion)),
+        label = "autoplay-thumb",
+    )
+    val label = stringResource(R.string.autoplay)
+    Box(
+        modifier = modifier
+            .size(width = 40.dp, height = 22.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = if (enabled) 0.42f else 0.22f))
+            .clickable(role = Role.Switch) { haptic(); onToggle() }
+            .semantics { contentDescription = label }
+            .testTag("player-autoplay-toggle")
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(if (enabled) R.drawable.ic_player_play else R.drawable.ic_player_pause),
+                contentDescription = null,
+                tint = Color(0xFF1F1F1F),
+                modifier = Modifier.size(11.dp),
+            )
         }
     }
 }
@@ -263,6 +324,9 @@ fun CenterControls(
 ) {
     if (state.notice != null) return
     val action = PlayerUi.playPauseAction(state)
+    val backdropColor = Color.Black.copy(alpha = 0.44f)
+    val effectivePlayDp = playSizeDp.coerceIn(52, 64)
+    val effectiveSkipDp = skipSizeDp.coerceIn(40, 48)
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -273,29 +337,33 @@ fun CenterControls(
             contentDescription = stringResource(R.string.action_previous),
             onClick = onPrevious,
             enabled = state.hasPrevious,
-            modifier = Modifier.size(skipSizeDp.dp),
-            iconSize = iconSize,
+            modifier = Modifier
+                .size(effectiveSkipDp.dp)
+                .clip(CircleShape)
+                .background(backdropColor),
+            iconSize = iconSize.coerceAtMost(24),
         )
         Box(
             modifier = Modifier
-                .padding(horizontal = gapDp.dp)
-                .size(playSizeDp.dp)
+                .padding(horizontal = gapDp.coerceAtLeast(18).dp)
+                .size(effectivePlayDp.dp)
                 .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.48f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(bounded = false, radius = (playSizeDp / 2).dp),
+                    indication = ripple(bounded = false, radius = (effectivePlayDp / 2).dp),
                     onClick = onPlayPause,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             if (action == PlayerUi.PlayPauseAction.Loading) {
-                PlaybackLoadingIndicator(Modifier.size(minOf(36, playSizeDp - 16).dp))
+                PlaybackLoadingIndicator(Modifier.size(minOf(32, effectivePlayDp - 18).dp))
             } else {
                 Icon(
                     painter = painterResource(action.playerIcon),
                     contentDescription = stringResource(action.label),
                     tint = Color.White,
-                    modifier = Modifier.size((playSizeDp * 0.65f).dp),
+                    modifier = Modifier.size((effectivePlayDp * 0.56f).dp),
                 )
             }
         }
@@ -304,18 +372,19 @@ fun CenterControls(
             contentDescription = stringResource(R.string.action_next),
             onClick = onNext,
             enabled = state.hasNext,
-            modifier = Modifier.size(skipSizeDp.dp),
-            iconSize = iconSize,
+            modifier = Modifier
+                .size(effectiveSkipDp.dp)
+                .clip(CircleShape)
+                .background(backdropColor),
+            iconSize = iconSize.coerceAtMost(24),
         )
     }
 }
 
 /**
- * Position/buffered arrive as [State]s and are consumed only by the time bar
- * and [PositionText], so 4 Hz playback ticks never recompose this bar.
- * [onTrackAnchor] reports the px distance from this bar's bottom edge to the
- * visible track center so overlays anchor to the measured track, not a guessed
- * constant (the controls row grows with font scale and wrapping).
+ * Position/buffered arrive as [State]s so 4 Hz ticks never recompose this bar.
+ * [onTrackAnchor] reports px from this bar's bottom edge to the visible track center
+ * so overlays anchor to the measured track (the row grows with font scale/wrapping).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -333,49 +402,41 @@ fun BottomBar(
     compact: Boolean = false,
     sizing: PlayerUi.ChromeSizing = PlayerUi.CompactChromeSizing,
     onTrackAnchor: (Int) -> Unit = {},
+    onToggleMute: () -> Unit = { callbacks?.onToggleMute() },
 ) {
     val trackMeasurements = remember { IntArray(2) }
     fun reportTrackAnchor() = onTrackAnchor((trackMeasurements[0] - trackMeasurements[1]).coerceAtLeast(0))
-    Column(modifier = modifier.fillMaxWidth().onSizeChanged { trackMeasurements[0] = it.height; reportTrackAnchor() }) {
-        PlayerTimeBar(
-            positionState = positionState,
-            bufferedPositionState = bufferedPositionState,
-            durationMs = state.durationMs,
-            segments = state.sponsorSegments,
-            chapterStarts = state.chapters.map { it.startSeconds.toLong() * 1000 },
-            onSeek = onSeek,
-            onPreview = { target -> callbacks?.onTimeBarPreview(target) },
-            onCommit = { callbacks?.onTimeBarCommit() },
-            // Shares the 48 dp slot's lower half with the controls row; the visible
-            // track sits at the halved slot's bottom edge. onGloballyPositioned must
-            // precede the layout modifier — after it, size.height would be the full
-            // 48 dp canvas.
-            modifier = Modifier.onGloballyPositioned { coords ->
-                trackMeasurements[1] = coords.positionInParent().y.roundToInt() + coords.size.height
-                reportTrackAnchor()
-            }.layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                layout(placeable.width, placeable.height / 2) { placeable.place(0, 0) }
-            },
-        )
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val barHostModifier = if (state.fullscreen) modifier.fillMaxWidth().navigationBarsPadding() else modifier.fillMaxWidth()
+    val trackSlotHeight = if (state.fullscreen) 20.dp else PlayerUi.TIME_BAR_THICKNESS_DP.dp
+    Column(modifier = barHostModifier.onSizeChanged { trackMeasurements[0] = it.height; reportTrackAnchor() }) {
+        BoxWithConstraints(Modifier.fillMaxWidth().zIndex(1f)) {
             val chipMaxWidth = maxWidth * 0.4f
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp)
+                    .padding(bottom = if (state.fullscreen) 12.dp else 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(Modifier.heightIn(min = PlayerUi.BOTTOM_ROW_DP.dp).align(Alignment.CenterVertically),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    PositionText(
-                        positionState = positionState,
-                        durationMs = state.durationMs,
-                        isLive = state.isLive,
-                        textSizeSp = sizing.textSp,
-                    )
-                    // Part of the always-shown bottom readout; compact mode drops only
-                    // the secondary action buttons, never this chip.
+                Row(
+                    Modifier.heightIn(min = 36.dp).align(Alignment.CenterVertically),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PositionText(
+                            positionState = positionState,
+                            durationMs = state.durationMs,
+                            isLive = state.isLive,
+                            textSizeSp = sizing.textSp,
+                        )
+                    }
+                    // Always-shown bottom readout; compact mode drops only secondary action buttons.
                     ChapterEntryChip(
                         chapters = chapters,
                         hasSegments = hasSegments,
@@ -386,17 +447,172 @@ fun BottomBar(
                     )
                 }
                 Row(
-                    modifier = Modifier.heightIn(min = PlayerUi.BOTTOM_ROW_DP.dp),
-                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.heightIn(min = 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    PlayerIconButton(
+                        icon = if (state.isMuted) R.drawable.ic_volume_off else R.drawable.ic_volume,
+                        contentDescription = stringResource(if (state.isMuted) R.string.player_unmute else R.string.player_mute),
+                        onClick = onToggleMute,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.48f))
+                            .testTag("player-mute-toggle"),
+                        iconSize = 18,
+                    )
                     PlayerIconButton(
                         icon = if (state.fullscreen) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen,
                         contentDescription = stringResource(R.string.action_fullscreen),
                         onClick = onFullscreen,
-                        iconSize = sizing.iconDp,
+                        modifier = Modifier.size(36.dp),
+                        iconSize = 20,
                     )
                 }
+            }
+        }
+        PlayerTimeBar(
+            positionState = positionState,
+            bufferedPositionState = bufferedPositionState,
+            durationMs = state.durationMs,
+            segments = state.sponsorSegments,
+            chapterStarts = state.chapters.map { it.startSeconds.toLong() * 1000 },
+            onSeek = onSeek,
+            onPreview = { target -> callbacks?.onTimeBarPreview(target) },
+            onCommit = { callbacks?.onTimeBarCommit() },
+            modifier = Modifier.zIndex(0f).layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val height = trackSlotHeight.roundToPx()
+                trackMeasurements[1] = height / 2
+                reportTrackAnchor()
+                layout(placeable.width, height) {
+                    placeable.placeRelative(0, -(placeable.height - height) / 2)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun EmbeddedMusicVideoOverlay(
+    state: PlayerUiState,
+    positionState: State<Long>,
+    onPlayPause: () -> Unit,
+    onSubtitle: () -> Unit,
+    onFullscreen: () -> Unit,
+    onSwitchToCover: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    menu: PlayerAnchorMenu? = null,
+    onDismissMenu: () -> Unit = {},
+    callbacks: PlayerSurfaceCallbacks? = null,
+    onSubtitleStyle: () -> Unit = {},
+) {
+    val action = PlayerUi.playPauseAction(state)
+    Box(modifier.fillMaxSize()) {
+        ControlScrims()
+        if (onSwitchToCover != null) {
+            Row(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable(role = Role.Button, onClick = onSwitchToCover)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("embedded-music-cover-toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.music_song),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(bounded = false, radius = 27.dp),
+                    onClick = onPlayPause,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (action == PlayerUi.PlayPauseAction.Loading) {
+                PlaybackLoadingIndicator(Modifier.size(26.dp))
+            } else {
+                Icon(
+                    painter = painterResource(action.playerIcon),
+                    contentDescription = stringResource(action.label),
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.50f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PositionText(
+                    positionState = positionState,
+                    durationMs = state.durationMs,
+                    isLive = state.isLive,
+                    textSizeSp = 12,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box {
+                    PlayerIconButton(
+                        icon = if (state.subtitleEnabled) R.drawable.ic_subtitles_on else R.drawable.ic_subtitles_off,
+                        contentDescription = stringResource(R.string.subtitles),
+                        onClick = onSubtitle,
+                        onLongClick = onSubtitleStyle,
+                        modifier = Modifier.size(36.dp),
+                        iconSize = 20,
+                        tint = if (state.subtitleEnabled) PlayerUi.YtRed else PlayerUi.Icon,
+                    )
+                    if (menu == PlayerAnchorMenu.Subtitles && callbacks != null) {
+                        PlayerAnchorDropdown(
+                            menu,
+                            state,
+                            positionState,
+                            callbacks,
+                            onDismissMenu,
+                            onSubtitleStyle = {
+                                onDismissMenu()
+                                onSubtitleStyle()
+                            },
+                        )
+                    }
+                }
+                PlayerIconButton(
+                    icon = R.drawable.ic_fullscreen,
+                    contentDescription = stringResource(R.string.action_fullscreen),
+                    onClick = onFullscreen,
+                    modifier = Modifier.size(36.dp),
+                    iconSize = 20,
+                )
             }
         }
     }
@@ -464,8 +680,8 @@ fun HintOverlay(hintState: State<String?>, enabled: Boolean, modifier: Modifier 
     SideEffect { if (hint != null) lastText = hint }
     AnimatedVisibility(
         visible = hint != null,
-        enter = fadeIn(tween(motionDuration(AppMotion.ChromeInMs, LocalMotionScale.current))),
-        exit = fadeOut(tween(motionDuration(AppMotion.ChromeOutMs, LocalMotionScale.current))),
+        enter = AppMotion.chromeEnter(LocalMotionScale.current),
+        exit = AppMotion.chromeExit(LocalMotionScale.current),
         modifier = modifier,
     ) {
         Text(
@@ -517,9 +733,7 @@ fun CastStatusBanners(
                 )
             }
         }
-        // The link banner needs an actually connected receiver/browser (30 s liveness
-        // window in the proxy), not merely an opened cast dialog; a Chromecast session
-        // is a separate mode whose proxy serves the receiver, so no banner then.
+        // Link banner needs a connected receiver/browser (30 s proxy liveness), not just an open cast dialog; Chromecast sessions serve the receiver themselves.
         if (linkUrl != null && linkConnected && !casting) {
             Row(
                 modifier = Modifier
@@ -595,7 +809,6 @@ fun ErrorOverlay(
     }
 }
 
-/** Fullscreen-only lock control; never inside More. */
 @Composable
 fun LockAffordance(
     locked: Boolean,
@@ -612,10 +825,6 @@ fun LockAffordance(
     )
 }
 
-/**
- * Compact in-app mini-player chrome: background tap toggles chrome, the center
- * restore button returns to watch; drags/pinches are claimed before child controls.
- */
 @Composable
 fun MiniPlayerChrome(
     state: PlayerUiState,
@@ -635,7 +844,7 @@ fun MiniPlayerChrome(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .then(if (handle != null) Modifier.miniPlayerInteract(handle) else Modifier),
+            .then(if (handle != null) Modifier.miniPlayerInteract(handle, handle.gesturesEnabled) else Modifier),
     ) {
         if (collapsedSide != null) {
             Box(Modifier.align(if (collapsedSide == MiniPlayerLayout.CollapsedSide.LEFT) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
@@ -653,8 +862,8 @@ fun MiniPlayerChrome(
         AnimatedVisibility(
             visible = !suppressControls && (state.controlsVisible || playPauseAction == PlayerUi.PlayPauseAction.Loading),
             modifier = if (suppressControls) Modifier.clearAndSetSemantics {} else Modifier,
-            enter = fadeIn(tween(motionDuration(AppMotion.ChromeInMs, LocalMotionScale.current))),
-            exit = fadeOut(tween(motionDuration(AppMotion.ChromeOutMs, LocalMotionScale.current))),
+            enter = AppMotion.chromeEnter(LocalMotionScale.current),
+            exit = AppMotion.chromeExit(LocalMotionScale.current),
         ) {
             Box(Modifier.fillMaxSize()) {
                 Box(
@@ -733,31 +942,31 @@ fun MiniPlayerChrome(
 }
 
 @Composable
-private fun Modifier.miniPlayerInteract(handle: MiniPlayerHandle): Modifier {
-    // The chrome moves with the window, so its local coordinates are a moving
-    // frame: deltas measured in it shrink to half the finger distance while
-    // dragging. Anchor drags and pinches in the window frame instead.
+private fun Modifier.miniPlayerInteract(handle: MiniPlayerHandle, movementEnabled: Boolean): Modifier {
+    // The chrome moves with the window, so local deltas shrink mid-drag; anchor drags/pinches in the window frame instead.
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var lastWindowOrigin by remember { mutableStateOf(Offset.Zero) }
     fun rootPos(change: PointerInputChange): Offset {
-        val windowOrigin = coords?.localToWindow(Offset.Zero) ?: Offset.Zero
-        return change.position + windowOrigin
+        val attached = coords?.takeIf { it.isAttached }
+        if (attached != null) lastWindowOrigin = attached.localToWindow(Offset.Zero)
+        return change.position + lastWindowOrigin
     }
 
     return this
         .onGloballyPositioned { coords = it }
-        .pointerInput(handle) {
+        .pointerInput(handle, movementEnabled) {
             awaitEachGesture {
                 try {
-                // Initial pass observes button presses and takes ownership as
-                // soon as movement crosses slop, before any child handles it.
+                // Initial pass takes ownership as soon as movement crosses slop, before any child handles it.
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 handle.begin()
                 val slop = viewConfiguration.touchSlop
                 var dragging = false
                 var pinching = false
                 var pinchStartDist = 0f
-                // True when the final up stayed unconsumed (no mini control
-                // handled the tap) — only then it counts as a background tap.
+                var movedPastSlop = false
+                var multiplePointers = false
+                // True when the final up stayed unconsumed — only then it counts as a background tap.
                 var backgroundTap = false
                 val start = rootPos(down)
                 do {
@@ -767,7 +976,12 @@ private fun Modifier.miniPlayerInteract(handle: MiniPlayerHandle): Modifier {
                         return@awaitEachGesture
                     }
                     val pressed = event.changes.filter { it.pressed }
-                    if (pressed.size >= 2) {
+                    if (pressed.size >= 2) multiplePointers = true
+                    pressed.firstOrNull()?.let { pointer ->
+                        val delta = rootPos(pointer) - start
+                        if (abs(delta.x) > slop || abs(delta.y) > slop) movedPastSlop = true
+                    }
+                    if (movementEnabled && pressed.size >= 2) {
                         val p0 = rootPos(pressed[0])
                         val p1 = rootPos(pressed[1])
                         val dist = hypot(
@@ -783,7 +997,7 @@ private fun Modifier.miniPlayerInteract(handle: MiniPlayerHandle): Modifier {
                             pressed.forEach { it.consume() }
                             handle.pinchScale(dist / pinchStartDist)
                         }
-                    } else if (pressed.isNotEmpty() && !pinching) {
+                    } else if (movementEnabled && pressed.isNotEmpty() && !pinching) {
                         val current = rootPos(pressed[0])
                         val delta = current - start
                         if (!dragging && (abs(delta.x) > slop || abs(delta.y) > slop)) {
@@ -795,11 +1009,10 @@ private fun Modifier.miniPlayerInteract(handle: MiniPlayerHandle): Modifier {
                             handle.dragFromStart(delta.x, delta.y)
                         }
                     }
-                    // Consume UP too, even with no position change: a drag
-                    // release must never click a control beneath the finger.
+                    // Consume UP even with no position change: a drag release must never click a control beneath.
                     if (dragging || pinching) event.changes.forEach { it.consume() }
-                    // Children handle ordinary taps in Main before the parent
-                    // decides whether an unhandled tap toggles the chrome.
+                    if (!movementEnabled && multiplePointers) event.changes.forEach { it.consume() }
+                    // Children handle ordinary taps in Main before the parent decides on a background tap.
                     val mainEvent = awaitPointerEvent(PointerEventPass.Main)
                     backgroundTap = mainEvent.changes.none { it.isConsumed }
                 } while (event.changes.any { it.pressed })
@@ -807,7 +1020,7 @@ private fun Modifier.miniPlayerInteract(handle: MiniPlayerHandle): Modifier {
                     dragging || pinching -> {
                         if (dragging && !pinching) handle.release() else handle.end(true)
                     }
-                    backgroundTap -> {
+                    backgroundTap && !movedPastSlop && !multiplePointers -> {
                         handle.end(false)
                         handle.tap()
                     }

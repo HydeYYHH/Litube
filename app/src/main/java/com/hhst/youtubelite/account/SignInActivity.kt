@@ -1,198 +1,201 @@
 package com.hhst.youtubelite.account
 
-import com.hhst.youtubelite.ui.noticeText
-import androidx.compose.ui.res.stringResource
-import android.content.Intent
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
-import com.hhst.youtubelite.R
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.Composable
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.core.net.toUri
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.account.data.MediaSignInService
+import com.hhst.youtubelite.account.data.SignInService
 import com.hhst.youtubelite.account.domain.SignInAction
 import com.hhst.youtubelite.account.domain.SignInUiState
 import com.hhst.youtubelite.account.presentation.SignInViewModel
+import com.hhst.youtubelite.core.Constants
+import com.hhst.youtubelite.core.WebViewTimerHandle
+import com.hhst.youtubelite.core.WebViewTimerOccupancy
+import com.hhst.youtubelite.core.WebViewTimerOwner
 import com.hhst.youtubelite.data.media.ContentRepositories
-import com.hhst.youtubelite.data.media.PreferencesAuthStore
+import com.hhst.youtubelite.ui.NativeActivity
 import com.hhst.youtubelite.ui.components.AppTextButton
 import com.hhst.youtubelite.ui.components.AppTopAppBar
 import com.hhst.youtubelite.ui.design.AppText
 import com.hhst.youtubelite.ui.design.DesignTokens
-import com.hhst.youtubelite.ui.theme.AppStyle
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.liskovsoft.youtubeapi.videoinfo.V2.Account
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+import okhttp3.OkHttpClient
+import org.koin.java.KoinJavaComponent
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-class SignInActivity : com.hhst.youtubelite.ui.NativeActivity() {
-
-    /** The page the user must open; exposed for instrumentation. */
+/** The host owns browser login and cookie persistence; MSC verifies the chosen identity. */
+@OptIn(ExperimentalMaterial3Api::class)
+class SignInActivity : NativeActivity() {
     var currentUrl: String? = null
         private set
+    private var browser: WebView? = null
+    private var browserCanGoBack by mutableStateOf(false)
+    private var timers: WebViewTimerHandle? = null
+    private lateinit var model: SignInViewModel
+    private var fixture = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val fixtures = ContentRepositories.fixtures(intent)
-        if (fixtures) currentUrl = FIXTURE_URL
-        val model = androidx.lifecycle.ViewModelProvider(this,
-            object : androidx.lifecycle.ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
-                    require(modelClass == SignInViewModel::class.java)
-                    val service = if (fixtures) object : com.hhst.youtubelite.account.data.SignInService {
-                        override suspend fun loadCode() = com.liskovsoft.youtubeapi.videoinfo.V2.SignInCode(
-                            "fixture", FIXTURE_CODE, FIXTURE_URL, Long.MAX_VALUE, 1000)
-                        override suspend fun poll(code: com.liskovsoft.youtubeapi.videoinfo.V2.SignInCode):
-                            com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken = kotlinx.coroutines.awaitCancellation()
-                        override suspend fun complete(token: com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken) =
-                            emptyList<com.liskovsoft.youtubeapi.videoinfo.V2.Account>()
-                    } else MediaSignInService(
-                        org.koin.java.KoinJavaComponent.getKoin().get<okhttp3.OkHttpClient>(), PreferencesAuthStore(this@SignInActivity))
-                    return SignInViewModel(service) as T
-                }
-            })[SignInViewModel::class.java]
+        fixture = ContentRepositories.fixtures(intent)
+        model = ViewModelProvider(this, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass == SignInViewModel::class.java)
+                val service = if (fixture) object : SignInService {
+                    override suspend fun complete(session: WebSession) = emptyList<Account>()
+                } else MediaSignInService(KoinJavaComponent.getKoin().get<OkHttpClient>())
+                return SignInViewModel(service) as T
+            }
+        })[SignInViewModel::class.java]
+        currentUrl = SignInFlow.SIGN_IN_URL
         setAppContent {
             val state by model.uiState.collectAsStateWithLifecycle()
-            androidx.compose.runtime.SideEffect {
-                currentUrl = (state as? SignInUiState.Ready)?.verificationUrl
-            }
             LaunchedEffect(state) { if (state == SignInUiState.Success) finish() }
-            BackHandler { finish() }
-            Column(Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)
+            BackHandler(enabled = browserCanGoBack) {
+                val view = browser
+                if (view?.canGoBack() == true) {
+                    view.goBack()
+                    browserCanGoBack = view.canGoBack()
+                } else {
+                    browserCanGoBack = false
+                }
+            }
+            Column(Modifier.fillMaxSize().background(DesignTokens.Background)
                 .windowInsetsPadding(WindowInsets.safeDrawing).testTag("signin-screen")) {
-                AppTopAppBar(title = { AppText(stringResource(R.string.ui_sign_in), size = 18, line = 24, weight = FontWeight.Medium) })
-                Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.TopCenter) {
-                    when (val current = state) {
-                        SignInUiState.Loading -> StatusBlock(stringResource(R.string.ui_contacting_youtube), tag = "signin-loading")
-                        SignInUiState.Completing -> StatusBlock(stringResource(R.string.ui_finishing_sign_in), tag = "signin-completing")
-                        SignInUiState.Success -> StatusBlock(stringResource(R.string.ui_signed_in), tag = "signin-success", spinner = false)
-                        is SignInUiState.Error -> ErrorBlock(current.message) { model.onAction(SignInAction.Retry) }
-                        is SignInUiState.Ready -> ReadyBlock(current)
+                AppTopAppBar(title = { AppText(stringResource(R.string.ui_sign_in), size = 18,
+                    line = 24, weight = FontWeight.Medium) })
+                if (state is SignInUiState.Error) {
+                    AppText((state as SignInUiState.Error).message, size = 14, line = 20,
+                        modifier = Modifier.padding(16.dp).testTag("signin-error"))
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    AppTextButton(onClick = ::verifyBrowser, enabled = state != SignInUiState.Completing,
+                        modifier = Modifier.testTag("signin-continue")) {
+                        AppText(stringResource(R.string.web_sign_in_continue), size = 14, line = 20,
+                            weight = FontWeight.Medium)
+                    }
+                    if (state == SignInUiState.Completing) {
+                        CircularProgressIndicator(Modifier.testTag("signin-completing"))
                     }
                 }
+                if (fixture) {
+                    AppText(stringResource(R.string.ui_sign_in_with_your_google_account), size = 16,
+                        line = 22, modifier = Modifier.padding(16.dp).testTag("signin-ready"))
+                } else AndroidView(factory = { createBrowser(savedInstanceState) },
+                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("signin-web"))
             }
         }
     }
 
-    @Composable
-    private fun StatusBlock(text: String, tag: String, spinner: Boolean = true) {
-        Column(Modifier.fillMaxWidth().padding(top = 96.dp).testTag(tag),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            if (spinner) {
-                CircularProgressIndicator(Modifier.size(32.dp), color = AppStyle.Action, strokeWidth = 3.dp)
-                Spacer(Modifier.height(16.dp))
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createBrowser(savedInstanceState: Bundle?): WebView = WebView(this).also { view ->
+        browser = view
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            userAgentString = Constants.userAgent().replace("; wv", "").replace("Version/4.0 ", "")
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                !allowed(request.url)
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !allowed(Uri.parse(url))
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                browserCanGoBack = view.canGoBack()
             }
-            AppText(text, size = 15, line = 22, color = DesignTokens.Secondary)
+            override fun onPageFinished(view: WebView, url: String) {
+                currentUrl = url
+                browserCanGoBack = view.canGoBack()
+            }
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                browserCanGoBack = view.canGoBack()
+            }
+        }
+        KoinJavaComponent.getKoin().get<WebViewTimerOccupancy>().let { occupancy ->
+            occupancy.attach(view)
+            timers = occupancy.acquire(WebViewTimerOwner.BROWSER)
+        }
+        val state = savedInstanceState?.getBundle(WEB_STATE)
+        if (state == null || view.restoreState(state) == null) view.loadUrl(SignInFlow.SIGN_IN_URL)
+    }
+
+    private fun verifyBrowser() {
+        if (fixture) return
+        val view = browser ?: return
+        val uri = runCatching { Uri.parse(view.url) }.getOrNull() ?: return
+        if (!youtube(uri)) {
+            model.onAction(SignInAction.Retry)
+            return
+        }
+        view.evaluateJavascript("(function(){try{return String(ytcfg.get(\"SESSION_INDEX\"));}catch(e){return null;}})()") { result ->
+            if (isFinishing || isDestroyed || browser !== view) return@evaluateJavascript
+            val cookies = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
+            val index = result.trim('"').toIntOrNull()
+                ?: uri.getQueryParameter("authuser")?.toIntOrNull() ?: 0
+            val session = runCatching { WebSession(cookies, index) }.getOrNull()
+            if (session == null || !session.signedIn) {
+                model.showMissingLogin()
+                return@evaluateJavascript
+            }
+            CookieManager.getInstance().flush()
+            model.onAction(SignInAction.Complete(session))
         }
     }
 
-    @Composable
-    private fun ErrorBlock(message: String, onRetry: () -> Unit) {
-        Column(Modifier.fillMaxWidth().padding(top = 96.dp).testTag("signin-error"),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            AppText(noticeText(message), size = 15, line = 22, color = DesignTokens.Ink)
-            Spacer(Modifier.height(16.dp))
-            AppTextButton(onClick = onRetry, modifier = Modifier.testTag("signin-retry")) {
-                AppText(stringResource(R.string.ui_try_again), size = 14, line = 20, weight = FontWeight.Medium, color = AppStyle.Action)
-            }
-        }
+    override fun onSaveInstanceState(outState: Bundle) {
+        browser?.let { view -> Bundle().also { view.saveState(it); outState.putBundle(WEB_STATE, it) } }
+        super.onSaveInstanceState(outState)
     }
 
-    @Composable
-    private fun ReadyBlock(state: SignInUiState.Ready) {
-        val clipboard = LocalClipboardManager.current
-        Column(Modifier.fillMaxWidth().testTag("signin-ready")) {
-            AppText(stringResource(R.string.ui_sign_in_with_your_google_account), size = 20, line = 26, weight = FontWeight.Medium)
-            Spacer(Modifier.height(24.dp))
-            StepRow(1, stringResource(R.string.ui_open_1_s_on_your_phone_or_computer , state.verificationUrl.toUri().host ?: state.verificationUrl))
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = { openBrowser(state.verificationUrl) },
-                shape = CircleShape, colors = ButtonDefaults.buttonColors(containerColor = AppStyle.Action),
-                modifier = Modifier.testTag("signin-open")) {
-                AppText(stringResource(R.string.ui_open_in_browser), size = 14, line = 20, weight = FontWeight.Medium,
-                    color = androidx.compose.ui.graphics.Color.White)
-            }
-            Spacer(Modifier.height(24.dp))
-            StepRow(2, stringResource(R.string.ui_enter_this_code))
-            Spacer(Modifier.height(12.dp))
-            Column(Modifier.fillMaxWidth().background(DesignTokens.Surface, RoundedCornerShape(12.dp)).padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                AppText(state.userCode, size = 28, line = 34, weight = FontWeight.Bold,
-                    modifier = Modifier.testTag("signin-code"))
-                AppTextButton(onClick = { clipboard.setText(AnnotatedString(state.userCode)) },
-                    modifier = Modifier.testTag("signin-copy")) {
-                    AppText(stringResource(R.string.ui_copy_code), size = 14, line = 20, weight = FontWeight.Medium, color = AppStyle.Action)
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(18.dp), color = AppStyle.Action, strokeWidth = 2.dp)
-                Spacer(Modifier.width(12.dp))
-                StepRow(3, stringResource(R.string.ui_this_page_continues_on_its_own_once_you_confirm))
-            }
-        }
+    override fun onDestroy() {
+        timers?.release()
+        timers = null
+        browser?.apply { stopLoading(); destroy() }
+        browser = null
+        super.onDestroy()
     }
 
-    @Composable
-    private fun StepRow(number: Int, text: String) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(24.dp).background(DesignTokens.Surface, CircleShape), contentAlignment = Alignment.Center) {
-                AppText(number.toString(), size = 13, line = 16, weight = FontWeight.Medium)
-            }
-            Spacer(Modifier.width(12.dp))
-            AppText(text, size = 14, line = 20, color = DesignTokens.Ink)
-        }
-    }
-
-    companion object {
-        internal const val FIXTURE_CODE = "ABCD-EFGH"
-        internal const val FIXTURE_URL = "https://www.youtube.com/activate"
-    }
-
-    private fun openBrowser(url: String) {
-        val probe = Intent(Intent.ACTION_VIEW, "https://example.com".toUri())
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-        val browser = packageManager.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo?.packageName?.takeUnless { it == packageName || it == "android" }
-            ?: packageManager.queryIntentActivities(probe, 0).firstOrNull {
-                it.activityInfo.packageName != packageName
-            }?.activityInfo?.packageName
-        val intent = browser?.let {
-            Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(it)
-        }
-        if (intent == null || runCatching { startActivity(intent) }.isFailure) {
-            android.widget.Toast.makeText(this, R.string.sign_in_no_browser,
-                android.widget.Toast.LENGTH_LONG).show()
-        }
-    }
+    private fun youtube(uri: Uri) = uri.scheme == "https" &&
+        (uri.host == "youtube.com" || uri.host?.endsWith(".youtube.com") == true)
+    private fun allowed(uri: Uri) = youtube(uri) || uri.scheme == "https" &&
+        (uri.host == "accounts.google.com" || uri.host == "consent.google.com" || uri.host == "myaccount.google.com")
+    private companion object { const val WEB_STATE = "web_sign_in_state" }
 }

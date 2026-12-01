@@ -1,31 +1,27 @@
 package com.hhst.youtubelite.home.presentation
 
-import com.hhst.youtubelite.ui.design.appPaneTitle
-import com.hhst.youtubelite.ui.design.labelResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import com.hhst.youtubelite.ui.design.*
-import com.hhst.youtubelite.home.domain.*
-import com.hhst.youtubelite.ui.design.appDescription
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.home.domain.*
+import com.hhst.youtubelite.ui.components.SearchRows
+import com.hhst.youtubelite.ui.design.*
+import com.hhst.youtubelite.ui.design.appDescription
+import com.hhst.youtubelite.ui.design.appPaneTitle
+import com.hhst.youtubelite.ui.design.labelResource
 
 @Composable
 internal fun SearchOverlay(state: HomeUiState, onAction: (HomeAction) -> Unit,
-    rows: com.hhst.youtubelite.ui.components.SearchRows? = null) {
+    rows: SearchRows? = null) {
     SearchPanel(
         query = state.query,
         suggestions = rows?.suggestions ?: state.suggestions,
@@ -51,7 +47,7 @@ internal fun VideoMenu(onAction: (HomeAction) -> Unit, kind: FeedMenuKind = Feed
         header = if (state?.loading == true || state?.failed == true) ({
             Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
                 if (state.loading) Box(Modifier.testTag("home-menu-loading")) { LoadingSpinner() }
-                else AppText(androidx.compose.ui.res.stringResource(R.string.retry), size = 14, line = 20,
+                else AppText(stringResource(R.string.retry), size = 14, line = 20,
                     modifier = Modifier.testTag("home-menu-retry").clickable(role = Role.Button) {
                         onAction(HomeAction.OpenMenu(state.itemId, state.kind))
                     }.padding(horizontal = 16.dp, vertical = 12.dp))

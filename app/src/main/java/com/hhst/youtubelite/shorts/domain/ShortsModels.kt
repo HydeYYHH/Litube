@@ -1,6 +1,8 @@
 package com.hhst.youtubelite.shorts.domain
 
+import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.watch.domain.VideoRating
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
 
 data class ShortItem(
     val id: String,
@@ -12,9 +14,14 @@ data class ShortItem(
     val likes: String,
     val comments: String,
     val avatar: String = "",
+    val viewCount: Long? = null,
 )
 
-data class ShortsPage(val items: List<ShortItem>, val nextKey: String? = null)
+data class ShortsPage(val items: List<ShortItem>, val nextKey: String? = null,
+    val readReference: ShortsReadReference? = null)
+
+/** Keeps prepared navigation capabilities with the reader that issued them. */
+interface ShortsReadReference
 
 fun ShortItem.fillFrom(detail: ShortItem): ShortItem = if (id != detail.id) this else copy(
     title = title.ifBlank { detail.title },
@@ -25,6 +32,7 @@ fun ShortItem.fillFrom(detail: ShortItem): ShortItem = if (id != detail.id) this
     likes = likes.ifBlank { detail.likes },
     comments = comments.ifBlank { detail.comments },
     avatar = avatar.ifBlank { detail.avatar },
+    viewCount = viewCount ?: detail.viewCount,
 )
 
 data class ShortDetail(
@@ -33,7 +41,7 @@ data class ShortDetail(
     /** Server-side subscription state of the item's channel; null when the page didn't say. */
     val subscribed: Boolean? = null,
     /** Playback-tracking endpoints for watch-time reporting; feeds carry none. */
-    val tracking: com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking? = null,
+    val tracking: PlayerTracking? = null,
     val sessionGeneration: Long? = null,
     /** The viewer's server rating; null when this read did not expose it. */
     val rating: VideoRating? = null,
@@ -53,10 +61,10 @@ data class ShortsUiState(
     val currentItemId: String? = startItemId,
     val appendLoading: Boolean = false,
     val appendFailed: Boolean = false,
-    /** Uses server-backed content and actions. */
+    val filterPagePending: Boolean = false,
     val live: Boolean = false,
     /** Confirmed viewer state per item/channel, applied only after the server confirms. */
-    val ratings: Map<String, com.hhst.youtubelite.watch.domain.VideoRating> = emptyMap(),
+    val ratings: Map<String, VideoRating> = emptyMap(),
     val subscriptions: Map<String, Boolean> = emptyMap(),
     /** Channels with a subscription write in flight; their buttons ignore taps. */
     val subscriptionsPending: Set<String> = emptySet(),
@@ -76,7 +84,7 @@ sealed interface ShortsNavigationRequest {
     data class Share(val itemId: String) : ShortsNavigationRequest
     data class Rate(val itemId: String, val like: Boolean) : ShortsNavigationRequest
     data class Subscribe(val channelId: String) : ShortsNavigationRequest
-    data class MenuAction(val itemId: String, val action: com.hhst.youtubelite.home.domain.FeedMenuAction) : ShortsNavigationRequest
+    data class MenuAction(val itemId: String, val action: FeedMenuAction) : ShortsNavigationRequest
 }
 
 sealed interface ShortsAction {
@@ -89,18 +97,18 @@ sealed interface ShortsAction {
     data object CloseComments : ShortsAction
     data object CloseMenu : ShortsAction
     data class OpenMenu(val itemId: String) : ShortsAction
-    data class MenuSelected(val action: com.hhst.youtubelite.home.domain.FeedMenuAction) : ShortsAction
+    data class MenuSelected(val action: FeedMenuAction) : ShortsAction
     data class OpenSaveToPlaylist(val itemId: String) : ShortsAction
     data class Share(val itemId: String) : ShortsAction
     data class Like(val itemId: String) : ShortsAction
     data class Dislike(val itemId: String) : ShortsAction
     data class SelectItem(val itemId: String) : ShortsAction
+    data class ContentFiltered(val itemId: String) : ShortsAction
     data class Subscribe(val channelId: String) : ShortsAction
 }
 
 /**
- * Production Shorts overflow rows. These are app capabilities rendered from
- * live player state, not a recorded server menu — report/feedback stay out
- * because no Shorts path carries those write capabilities.
+ * Production Shorts overflow rows: app capabilities rendered from live player state, not a recorded server menu —
+ * report/feedback stay out because no Shorts path carries those write capabilities.
  */
 enum class ShortsMenuAction { Description, SaveToPlaylist, Captions, AudioTrack, PlaybackSpeed, PlaybackOrder, Quality, Download, Share }

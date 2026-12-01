@@ -1,5 +1,15 @@
 package com.hhst.youtubelite.playlist.domain
 
+import com.hhst.youtubelite.core.VerificationRequired
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.music.domain.MusicMetadata
+import kotlinx.serialization.Serializable
+
+
+@Serializable
+enum class SystemPlaylistKind { WatchLater }
+
+@Serializable
 data class PlaylistSummary(
     val id: String,
     val title: String,
@@ -14,9 +24,9 @@ data class PlaylistSummary(
     val videoCountText: String? = null,
     /** Device-stored list (Watch later on this device, local collections). */
     val local: Boolean = false,
-) {
-    val countLabel: String? get() = videoCountText ?: videoCount?.let { "$it videos" }
-}
+    val ownerAvatar: String? = null,
+    val systemKind: SystemPlaylistKind? = null,
+)
 
 data class PlaylistEntry(
     val id: String,
@@ -28,6 +38,7 @@ data class PlaylistEntry(
     val duration: String,
     val views: String,
     val age: String,
+    val music: MusicMetadata? = null,
 )
 
 data class PlaylistPage(val summary: PlaylistSummary, val description: String, val entries: List<PlaylistEntry>,
@@ -73,20 +84,22 @@ data class PlaylistUiState(
     val playlistId: String,
     val content: PlaylistContent = PlaylistContent.Loading,
     /** Independent append state; a failed append keeps loaded rows. */
-    val append: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    val append: AppendState = AppendState.Idle,
     /** Full enumeration behind Play all / Shuffle / Download. */
     val enumeration: PlaylistEnumeration = PlaylistEnumeration.Idle,
     val overlay: PlaylistOverlay = PlaylistOverlay.None,
     val query: String = "",
     val descriptionExpanded: Boolean = false,
     /** Set when a read came back as a `/sorry` traffic challenge; loaded rows stay visible. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
     val signedIn: Boolean = false,
+    val filtered: Boolean = false,
+    val refreshing: Boolean = false,
 ) {
     val nextKey: String? get() = (content as? PlaylistContent.Ready)?.page?.nextKey
 }
 
-enum class PlaylistDestination { Home, Shorts, Subscriptions, You }
+enum class PlaylistDestination { Home, Music, Shorts, Subscriptions, You }
 
 sealed interface PlaylistAction {
     data object Retry : PlaylistAction
@@ -119,7 +132,7 @@ enum class PlaylistVideoAction(val label: String) {
 }
 
 sealed interface PlaylistNavigationRequest {
-    data class Watch(val videoId: String) : PlaylistNavigationRequest
+    data class Watch(val videoId: String, val entryId: String? = null) : PlaylistNavigationRequest
     data class Channel(val channelId: String) : PlaylistNavigationRequest
     data class Search(val query: String) : PlaylistNavigationRequest
     data class Share(val playlistId: String) : PlaylistNavigationRequest

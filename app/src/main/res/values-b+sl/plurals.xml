@@ -6,4 +6,16 @@
         <item quantity="few">in še %1$d povezave</item>
         <item quantity="other">in še %1$d povezav</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s ogled</item>
+        <item quantity="two">%1$s ogleda</item>
+        <item quantity="few">%1$s ogledi</item>
+        <item quantity="other">%1$s ogledov</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s videoposnetek</item>
+        <item quantity="two">%1$s videoposnetka</item>
+        <item quantity="few">%1$s videoposnetki</item>
+        <item quantity="other">%1$s videoposnetkov</item>
+    </plurals>
 </resources>

@@ -1,12 +1,12 @@
 package com.hhst.youtubelite.core
 
+import com.hhst.youtubelite.data.media.MediaException
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
 
 /**
- * A `/sorry` traffic challenge the server served instead of content. Solving
- * [challengeUrl] in a browser may lift the block, so completion grants exactly
- * one retry of the original read.
+ * Server `/sorry` challenge served instead of content; solving [challengeUrl] in a browser may
+ * lift the block, so completion grants exactly one retry of the original read.
  */
 data class VerificationRequired(val challengeUrl: String)
 
@@ -14,5 +14,5 @@ data class VerificationRequired(val challengeUrl: String)
 fun RequestError.isTrafficChallenge(): Boolean =
     kind == RequestFailure.VERIFICATION && UrlPolicy.isTrafficChallenge(detail)
 
-fun trafficChallenge(error: com.hhst.youtubelite.data.media.MediaException): VerificationRequired? =
+fun trafficChallenge(error: MediaException): VerificationRequired? =
     if (error.failure.isTrafficChallenge()) error.failure.detail?.let(::VerificationRequired) else null

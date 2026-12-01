@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Exclude in-progress download state so Auto Backup cannot clobber Room rows
-  or temp files, and media-auth so tokens never travel in a backup; AndroidKeyStore
-  keys are not backed up either, so restored ciphertext would be undecryptable.
-  Paths: DownloadBackupExcludes
+  Exclude download state (Auto Backup must not clobber Room rows/temp files) and media-auth so tokens never travel in a backup; AndroidKeyStore keys are not backed up, so restored ciphertext would be undecryptable.
 -->
 <full-backup-content>
     <exclude domain="database" path="downloader.db" />
@@ -12,6 +9,9 @@
     <exclude domain="file" path="download" />
     <exclude domain="root" path="no_backup" />
     <exclude domain="root" path="no_backup/player" />
+    <exclude domain="database" path="media-cache.db" />
+    <exclude domain="database" path="media-cache.db-wal" />
+    <exclude domain="database" path="media-cache.db-shm" />
     <exclude domain="sharedpref" path="media-auth.xml" />
     <exclude domain="sharedpref" path="media-cache.xml" />
 </full-backup-content>

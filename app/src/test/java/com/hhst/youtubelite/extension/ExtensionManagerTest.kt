@@ -19,6 +19,50 @@ class ExtensionManagerTest {
         manager = ExtensionManager(store)
     }
 
+    @Test fun freshPlaybackDefaultsSeparateSongsVideosAndPodcasts() {
+        assertFalse(manager.isEnabled(PreferenceKeys.REMEMBER_MUSIC_POSITION))
+        assertFalse(manager.isEnabled(PreferenceKeys.REMEMBER_MUSIC_SPEED))
+        assertTrue(manager.isEnabled(PreferenceKeys.REMEMBER_LAST_POSITION))
+        assertTrue(manager.isEnabled(PreferenceKeys.REMEMBER_PODCAST_POSITION))
+        assertTrue(manager.isEnabled(PreferenceKeys.REMEMBER_PODCAST_SPEED))
+        manager.setEnabled(PreferenceKeys.REMEMBER_QUALITY, false)
+        assertTrue(manager.isEnabled(PreferenceKeys.REMEMBER_AUDIO_QUALITY))
+    }
+
+    @Test fun v4ExistingPlaybackPreferencesMigrateOnceAndKeepLaterContentChoices() {
+        for (legacy in listOf(false, true)) {
+            val old = MemoryPrefStore().apply {
+                putBool("preferences:remember_last_position", legacy)
+                putBool("preferences:remember_playback_speed", legacy)
+                putBool("preferences:remember_quality", legacy)
+            }
+            val upgraded = ExtensionManager(old)
+            for (key in listOf(PreferenceKeys.REMEMBER_MUSIC_POSITION, PreferenceKeys.REMEMBER_PODCAST_POSITION,
+                PreferenceKeys.REMEMBER_MUSIC_SPEED, PreferenceKeys.REMEMBER_PODCAST_SPEED, PreferenceKeys.REMEMBER_AUDIO_QUALITY)) {
+                assertEquals(legacy, upgraded.isEnabled(key))
+            }
+            upgraded.setEnabled(PreferenceKeys.REMEMBER_MUSIC_POSITION, !legacy)
+            upgraded.setEnabled(PreferenceKeys.REMEMBER_PODCAST_SPEED, !legacy)
+            val reopened = ExtensionManager(old)
+            assertEquals(!legacy, reopened.isEnabled(PreferenceKeys.REMEMBER_MUSIC_POSITION))
+            assertEquals(!legacy, reopened.isEnabled(PreferenceKeys.REMEMBER_PODCAST_SPEED))
+        }
+    }
+
+    @Test fun importingV4BackupMigratesMissingContentPreferencesButHonorsExplicitNewValues() {
+        manager.importPreferences(mapOf(PreferenceKeys.REMEMBER_LAST_POSITION to true,
+            PreferenceKeys.REMEMBER_PLAYBACK_SPEED to false, PreferenceKeys.REMEMBER_QUALITY to false), null)
+        assertTrue(manager.isEnabled(PreferenceKeys.REMEMBER_MUSIC_POSITION))
+        assertFalse(manager.isEnabled(PreferenceKeys.REMEMBER_PODCAST_SPEED))
+        assertFalse(manager.isEnabled(PreferenceKeys.REMEMBER_AUDIO_QUALITY))
+        manager.importPreferences(mapOf(PreferenceKeys.REMEMBER_LAST_POSITION to true,
+            PreferenceKeys.REMEMBER_MUSIC_POSITION to false), null)
+        assertFalse(manager.isEnabled(PreferenceKeys.REMEMBER_MUSIC_POSITION))
+        manager.resetToDefault()
+        assertFalse(manager.isEnabled(PreferenceKeys.REMEMBER_MUSIC_POSITION))
+        assertTrue(manager.isEnabled(PreferenceKeys.REMEMBER_PODCAST_POSITION))
+    }
+
     @Test fun zeroHapticsNeverTouchesThePlatformVibrator() {
         manager.setHapticStrength(0)
         val context = object : ContextWrapper(null) {

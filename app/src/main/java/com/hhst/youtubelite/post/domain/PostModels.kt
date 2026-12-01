@@ -87,11 +87,12 @@ data class PostDetailUiState(
     val actionPending: Boolean = false,
     val pendingAction: PostDetailAction? = null,
     val refreshing: Boolean = false,
+    val filtered: Boolean = false,
 ) {
     val post: PostDetail? get() = (content as? PostDetailContent.Ready)?.post
 }
 
-enum class PostDestination { Home, Shorts, Subscriptions, You }
+enum class PostDestination { Home, Music, Shorts, Subscriptions, You }
 
 sealed interface PostDetailNavigationRequest {
     data class Feedback(val identity: PostIdentity, val liked: Boolean) : PostDetailNavigationRequest
@@ -119,22 +120,22 @@ sealed interface PostDetailAction {
 
 /** Layout anchors measured on the public mobile post page at 390 CSS px. */
 object PostLayout {
-    const val PageInset = 12f
-    const val AvatarSlot = 48f
-    const val Avatar = 40f
-    const val HeaderTop = 12f
-    const val BodyGap = 12f
-    const val BodySize = 16f
-    const val BodyLine = 22f
-    const val BodyMaxLines = 3
-    const val ImageInset = 48f
-    const val ImageGap = 12f
-    const val ImageRadius = 12f
-    const val CounterWidth = 36f
-    const val CounterHeight = 24f
-    const val CounterInset = 12f
-    const val FeedbackHeight = 40f
-    const val FeedbackGap = 8f
-    const val CardBottom = 16f
-    const val DetailToolbar = 48f
+    const val PAGE_INSET = 12f
+    const val AVATAR_SLOT = 48f
+    const val AVATAR = 40f
+    const val HEADER_TOP = 12f
+    const val BODY_GAP = 12f
+    const val BODY_SIZE = 16f
+    const val BODY_LINE = 22f
+    const val BODY_MAX_LINES = 3
+    const val IMAGE_INSET = 48f
+    const val IMAGE_GAP = 12f
+    const val IMAGE_RADIUS = 12f
+    const val COUNTER_WIDTH = 36f
+    const val COUNTER_HEIGHT = 24f
+    const val COUNTER_INSET = 12f
+    const val FEEDBACK_HEIGHT = 40f
+    const val FEEDBACK_GAP = 8f
+    const val CARD_BOTTOM = 16f
+    const val DETAIL_TOOLBAR = 48f
 }

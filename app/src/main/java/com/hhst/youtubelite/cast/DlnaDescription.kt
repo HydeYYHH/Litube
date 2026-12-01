@@ -8,7 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.w3c.dom.Element
 
 internal data class DlnaRenderer(val location: HttpUrl, val name: String, val serviceType: String, val control: HttpUrl,
-    val model: String = "")
+    val model: String = "", val connectionManagerType: String? = null, val connectionManagerControl: HttpUrl? = null)
 
 internal object DlnaDescription {
     fun parse(bytes: ByteArray, location: HttpUrl): DlnaRenderer? {
@@ -25,7 +25,13 @@ internal object DlnaDescription {
             val control = base.resolve(transport.value("controlURL")) ?: continue
             if (transport.value("controlURL").isBlank() || control.username.isNotEmpty() || control.password.isNotEmpty()) continue
             val name = device.value("friendlyName").ifBlank { device.value("modelName") }.ifBlank { location.host }
-            return DlnaRenderer(location, name, transport.value("serviceType"), control, device.value("modelName"))
+            val manager = services.firstOrNull {
+                it.value("serviceType").startsWith("urn:schemas-upnp-org:service:ConnectionManager:", true)
+            }
+            val managerControl = manager?.value("controlURL")?.takeIf(String::isNotBlank)?.let(base::resolve)
+                ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+            return DlnaRenderer(location, name, transport.value("serviceType"), control, device.value("modelName"),
+                manager?.value("serviceType").takeIf { managerControl != null }, managerControl)
         }
         return null
     }

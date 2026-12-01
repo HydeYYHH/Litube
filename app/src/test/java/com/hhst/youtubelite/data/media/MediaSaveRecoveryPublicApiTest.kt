@@ -2,6 +2,9 @@ package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+import java.net.SocketException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -11,24 +14,24 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.concurrent.atomic.AtomicInteger
 
 class MediaSaveRecoveryPublicApiTest {
-    private val context = RequestContext("primary", "access", generation = 7)
+    private val context = RequestContext(accountId = "primary", webSession = WebSession("SAPISID=access"), generation = 7)
     private fun response(request: Request, body: String) = Response.Builder().request(request)
         .protocol(Protocol.HTTP_1_1).code(200).message("test").body(body.toResponseBody()).build()
-    private fun choices(state: String?) = """{"contents":[{"addToPlaylistRenderer":{"playlists":[
-        {"playlistAddToOptionRenderer":{"playlistId":"PLone"${state?.let { ",\"containsSelectedVideos\":\"$it\"" }.orEmpty()}}}
-    ]}}]}"""
+    // Canonical target collection replaces lagging save-menu flags in recovery.
+    private fun choices(state: String?) = if (state == null) """{"responseContext":{}}""" else
+        """{"contents":{"playlistVideoListRenderer":{"playlistId":"PLone","contents":[${if (state == "ALL") """{"playlistVideoRenderer":{"videoId":"abcdefghijk","setVideoId":"one"}}""" else ""}]}}}"""
 
     @Test fun anAmbiguousAddCanBeConfirmedByFreshMembershipWithoutAppendingAgain() = runBlocking {
         val writes = AtomicInteger()
         val reads = AtomicInteger()
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            if (request.url.encodedPath.endsWith("/playlist/get_add_to_playlist")) {
+            if (request.url.encodedPath.endsWith("/browse")) {
                 reads.incrementAndGet()
                 response(request, choices(if (writes.get() == 0) "NONE" else "ALL"))
             } else {
@@ -46,7 +49,7 @@ class MediaSaveRecoveryPublicApiTest {
         val reads = AtomicInteger()
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            if (request.url.encodedPath.endsWith("/playlist/get_add_to_playlist")) {
+            if (request.url.encodedPath.endsWith("/browse")) {
                 reads.incrementAndGet(); response(request, choices("NONE"))
             } else {
                 writes.incrementAndGet(); response(request, """{"responseContext":{}}""")
@@ -63,7 +66,7 @@ class MediaSaveRecoveryPublicApiTest {
         val reads = AtomicInteger()
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            if (request.url.encodedPath.endsWith("/playlist/get_add_to_playlist")) {
+            if (request.url.encodedPath.endsWith("/browse")) {
                 reads.incrementAndGet(); response(request, choices(null))
             } else {
                 writes.incrementAndGet(); response(request, """{"responseContext":{}}""")
@@ -92,7 +95,7 @@ class MediaSaveRecoveryPublicApiTest {
         val reads = AtomicInteger()
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            if (request.url.encodedPath.endsWith("/playlist/get_add_to_playlist")) {
+            if (request.url.encodedPath.endsWith("/browse")) {
                 reads.incrementAndGet()
                 response(request, choices("ALL").replace("PLone", "WL"))
             } else {
@@ -110,8 +113,8 @@ class MediaSaveRecoveryPublicApiTest {
         val reads = AtomicInteger()
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            if (request.url.encodedPath.endsWith("/playlist/get_add_to_playlist")) {
-                if (reads.incrementAndGet() == 1) throw java.net.SocketException("Connection reset")
+            if (request.url.encodedPath.endsWith("/browse")) {
+                if (reads.incrementAndGet() == 1) throw SocketException("Connection reset")
                 response(request, choices("NONE"))
             } else {
                 writes.incrementAndGet()
@@ -127,7 +130,7 @@ class MediaSaveRecoveryPublicApiTest {
         val writes = AtomicInteger()
         val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            if (request.url.encodedPath.endsWith("/playlist/get_add_to_playlist")) response(request, choices("ALL").replace("PLone", "PLother"))
+            if (request.url.encodedPath.endsWith("/browse")) response(request, choices("ALL").replace("PLone", "PLother"))
             else {
                 writes.incrementAndGet()
                 response(request, """{"responseContext":{}}""")
@@ -145,7 +148,7 @@ class MediaSaveRecoveryPublicApiTest {
             val request = chain.request()
             if (request.url.encodedPath.endsWith("/browse")) {
                 reads.incrementAndGet()
-                val next = request.body!!.let { body -> okio.Buffer().also(body::writeTo).readUtf8() }.contains("page-2")
+                val next = request.body!!.let { body -> Buffer().also(body::writeTo).readUtf8() }.contains("page-2")
                 response(request, if (next) """{"continuationContents":{"gridContinuation":{"items":[
                     {"gridPlaylistRenderer":{"playlistId":"VLPLone"}}]}}}"""
                 else """{"contents":{"gridRenderer":{"items":[{"gridPlaylistRenderer":{"playlistId":"PLother"}}],

@@ -5,17 +5,10 @@ import android.util.Base64
 import com.hhst.youtubelite.core.Markup
 import com.hhst.youtubelite.extractor.Format
 
-/**
- * Builds synthetic DASH MPDs from [Format]s' byte-range info: wrapping adaptive
- * range streams in DASH lets ExoPlayer use its DASH pipeline (adaptive buffering,
- * `SegmentBase` index seek) without a remote manifest. A video pool becomes one
- * manifest with a representation per format so quality switching is a track
- * selection, not a media-source rebuild.
- */
+/** Synthetic DASH MPDs from [Format] byte ranges so ExoPlayer's DASH pipeline works without a remote manifest; one pool manifest = quality switching via track selection. */
 object DashManifestFactory {
 
-    /** DataSchemeDataSource URL-decodes plain data URIs after Android has decoded them.
-     * Base64 preserves the signed media URL's own percent escapes and plus signs. */
+    /** DataSchemeDataSource URL-decodes plain data URIs after Android has decoded them; Base64 preserves the signed media URL's percent escapes and plus signs. */
     internal fun dataUri(mpd: String): Uri = Uri.parse(
         "data:application/dash+xml;base64," + Base64.encodeToString(mpd.toByteArray(Charsets.UTF_8), Base64.NO_WRAP),
     )
@@ -35,12 +28,7 @@ object DashManifestFactory {
         }
     }
 
-    /**
-     * Groups one AdaptationSet per MIME type: Media3 adapts bitrate only within
-     * an AdaptationSet, so mp4 and webm representations must not share one.
-     *
-     * @throws IllegalArgumentException when [formats] is empty or lacks ranges/duration.
-     */
+    /** One AdaptationSet per MIME type: Media3 adapts bitrate only within an AdaptationSet, so mp4/webm must not share one. @throws IllegalArgumentException when [formats] is empty or lacks ranges/duration. */
     fun buildVideoPool(formats: List<Format>, durationMsFallback: Long = -1L): String {
         require(formats.isNotEmpty()) { "Empty video pool for DASH manifest" }
         formats.forEach { format ->
@@ -54,7 +42,8 @@ object DashManifestFactory {
             appendHeader(durationMs)
             append("<Period>")
             var nextFallbackId = 0
-            formats.groupBy(::containerMimeType)
+            // Group by (container MIME + codec family) so ABR switches stay within one hardware decoder family (av01 and avc1 both use video/mp4 but cannot switch seamlessly).
+            formats.groupBy { "${containerMimeType(it)}:${codecFamily(it.codec)}" }
                 .entries.forEachIndexed { setId, (_, group) ->
                     appendAdaptationSet(setId, group, nextFallbackId)
                     nextFallbackId += group.size
@@ -97,8 +86,7 @@ object DashManifestFactory {
     private fun StringBuilder.appendRepresentation(format: Format, fallbackId: Int) {
         val codecs = Markup.xml(format.codec ?: "")
         val bandwidth = format.bitrate.takeIf { it > 0 } ?: fallbackBandwidth(format)
-        // Fall back to a stable per-format index so Representation ids stay
-        // unique when the itag is absent.
+        // Fall back to a stable per-format index so Representation ids stay unique when the itag is absent.
         append("<Representation id=\"${format.itag ?: fallbackId}\" bandwidth=\"$bandwidth\"")
         if (codecs.isNotBlank()) append(" codecs=\"$codecs\"")
         if (format.width > 0) append(" width=\"${format.width}\"")
@@ -139,18 +127,23 @@ object DashManifestFactory {
         }
     }
 
-    // Per-rendition codec params in mimeType must stay off the AdaptationSet:
-    // keeping them there splits each profile/level into a fixed single track.
-    // Codecs already belong on each Representation; group by container MIME alone.
+    // Per-rendition codec params in mimeType must stay off the AdaptationSet: keeping them there splits each profile/level into a fixed single track. Codecs already belong on each Representation; group by container MIME alone.
     private fun containerMimeType(format: Format): String =
         format.mimeType.substringBefore(';').trim().ifBlank { guessMimeType(format) }
 
-    /**
-     * Conservative per-height bandwidth floors when the extractor could not
-     * report a bitrate: a missing bandwidth breaks some DASH parsers, and an
-     * order-of-magnitude floor is enough for media3 to distinguish the
-     * representations it must not start with.
-     */
+    internal fun codecFamily(codec: String?): String {
+        val lower = codec?.trim()?.lowercase().orEmpty()
+        return when {
+            lower.startsWith("av01") || lower.startsWith("av1") -> "av01"
+            lower.startsWith("vp09") || lower.startsWith("vp9") -> "vp09"
+            lower.startsWith("vp08") || lower.startsWith("vp8") -> "vp08"
+            lower.startsWith("hvc1") || lower.startsWith("hev1") || lower.contains("hevc") || lower.contains("h265") -> "hevc"
+            lower.startsWith("avc") || lower.contains("h264") -> "avc1"
+            else -> ""
+        }
+    }
+
+    /** Per-height bandwidth floors when the extractor reported none: a missing bandwidth breaks some DASH parsers. */
     private fun fallbackBandwidth(format: Format): Int {
         if (format.audioOnly) return 128_000
         return when {

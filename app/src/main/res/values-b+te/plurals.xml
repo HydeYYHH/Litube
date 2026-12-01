@@ -4,4 +4,12 @@
         <item quantity="one">మరియు మరో %1$d లింక్</item>
         <item quantity="other">మరియు మరో %1$d లింక్‌లు</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s వీక్షణ</item>
+        <item quantity="other">%1$s వీక్షణలు</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s వీడియో</item>
+        <item quantity="other">%1$s వీడియోలు</item>
+    </plurals>
 </resources>

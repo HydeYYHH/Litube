@@ -1,13 +1,16 @@
 package com.hhst.youtubelite.post
 
+import android.view.KeyEvent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.PreferenceStore
 import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.data.media.ContentSource
 import com.hhst.youtubelite.data.media.MediaClient
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,8 +32,8 @@ class ProductionPostActionsAndroidTest {
         val koin = GlobalContext.get()
         val previous = koin.get<ContentRepositories>()
         val fixtures = ContentSource.fixtures
-        val native = RequestContext(accountId = "account", accessToken = "fixture", generation = 7)
-        val web = native.copy(accessToken = null, webSession = WebSession("SAPISID=fixture; SID=fixture"))
+        val native = RequestContext(accountId = "account", webSession = WebSession("SAPISID=fixture; SID=fixture"), generation = 7)
+        val account = AccountSession(native)
         val writes = AtomicInteger()
         var rating = "INDIFFERENT"
         var selected = false
@@ -65,7 +68,7 @@ class ProductionPostActionsAndroidTest {
                 .body(response.toResponseBody()).build()
         }.build()
         val preferences = PreferenceStore.of(ApplicationProvider.getApplicationContext(), "post-actions-test")
-        val replacement = ContentRepositories(MediaClient(transport) { native }, preferences, postWebContext = { web })
+        val replacement = ContentRepositories(MediaClient(transport, account::snapshot), preferences, coreSession = { account })
         var scenario: ActivityScenario<PostDetailActivity>? = null
         try {
             ContentSource.fixtures = false
@@ -98,7 +101,7 @@ class ProductionPostActionsAndroidTest {
             compose.onNodeWithText("Posted from the editor", useUnmergedTree = true).assertIsDisplayed()
             scenario.onActivity { assertEquals("", it.postCommentsViewModel.uiState.value.draft) }
             assertEquals(6, writes.get())
-            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("comments-panel").fetchSemanticsNodes().isEmpty() }
         } finally {
             scenario?.close()
@@ -121,7 +124,7 @@ class ProductionPostActionsAndroidTest {
         }
     }
 
-    private fun post(rating: String, selected: Boolean) = """<script>var ytInitialData = {
+    private fun post(rating: String, selected: Boolean) = """<script>var ytInitialData = {"contents":[{
       "backstagePostRenderer":{"postId":"Ugkx_actions","authorEndpoint":{"browseEndpoint":{"browseId":"UCauthor"}},
         "authorText":{"simpleText":"Author"},"contentText":{"simpleText":"Interactive post"},"voteStatus":"$rating",
         "actionButtons":{"commentActionButtonsRenderer":{
@@ -129,9 +132,10 @@ class ProductionPostActionsAndroidTest {
           "dislikeButton":{"toggleButtonRenderer":{"defaultServiceEndpoint":{"performCommentActionEndpoint":{"action":"DISLIKE"}}}}}},
         "backstageAttachment":{"pollRenderer":{"choices":[{"text":{"simpleText":"First"},"selected":$selected,
           "selectServiceEndpoint":{"feedbackEndpoint":{"feedbackToken":"SELECT"}},"deselectServiceEndpoint":{"feedbackEndpoint":{"feedbackToken":"DESELECT"}}},
-          {"text":{"simpleText":"Second"}}]}}},
-      "itemSectionRenderer":{"sectionIdentifier":"comment-item-section","contents":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"comments"}}}}]}};</script>"""
+          {"text":{"simpleText":"Second"}}]}}}
+      },{"itemSectionRenderer":{"sectionIdentifier":"comment-item-section","contents":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"comments"}}}} ]}}]};</script>"""
 
-    private val comments = """{"commentSimpleboxRenderer":{"submitButton":{"buttonRenderer":{"serviceEndpoint":{"createCommentEndpoint":{"createCommentParams":"CREATE"}}}}},
-      "commentThreadRenderer":{"comment":{"commentRenderer":{"commentId":"thread","contentText":{"simpleText":"Original comment"}}}}}"""
+    private val comments = """{"continuationContents":{"itemSectionContinuation":{"contents":[
+      {"commentThreadRenderer":{"comment":{"commentRenderer":{"commentId":"thread","contentText":{"simpleText":"Original comment"}}}}}]}},
+      "createCommentEndpoint":{"createCommentParams":"CREATE"}}"""
 }

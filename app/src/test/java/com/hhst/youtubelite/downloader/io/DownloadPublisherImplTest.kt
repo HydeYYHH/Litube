@@ -273,20 +273,20 @@ class DownloadPublisherImplTest {
 
     @Test
     fun deleteFailure_isRetryableWithReason() = runBlocking {
-        val h = DownloadHarness()
-        h.publisher.failDelete = true
-        h.publisher.failReason = "busy"
-        val id = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
-        h.coordinator.reportAssetPublished(id, 0, AssetKind.VIDEO, "file://a.mp4")
-        h.coordinator.remove(DownloadTarget.Task(id), RemoveMode.RECORD_AND_FILES)
-        val snap = h.repo.transact { snapshot(id) }!!
+        val harness = DownloadHarness()
+        harness.publisher.failDelete = true
+        harness.publisher.failReason = "busy"
+        val id = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        harness.coordinator.reportAssetPublished(id, 0, AssetKind.VIDEO, "file://a.mp4")
+        harness.coordinator.remove(DownloadTarget.Task(id), RemoveMode.RECORD_AND_FILES)
+        val snap = harness.repo.transact { snapshot(id) }!!
         val publish = snap.assets.single().publish!!
         assertEquals(PublishPhase.DELETE_INTENT, publish.phase)
         assertEquals("busy", publish.errorMessage)
-        assertEquals(listOf("file://a.mp4"), h.publisher.deleted)
-        h.publisher.failDelete = false
-        h.coordinator.remove(DownloadTarget.Task(id), RemoveMode.RECORD_AND_FILES)
-        val after = h.repo.transact { snapshot(id) }!!
+        assertEquals(listOf("file://a.mp4"), harness.publisher.deleted)
+        harness.publisher.failDelete = false
+        harness.coordinator.remove(DownloadTarget.Task(id), RemoveMode.RECORD_AND_FILES)
+        val after = harness.repo.transact { snapshot(id) }!!
         assertEquals(PublishPhase.DELETED, after.assets.single().publish!!.phase)
     }
 

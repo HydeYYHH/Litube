@@ -2,11 +2,7 @@ package com.hhst.youtubelite.share
 
 import android.content.Intent
 
-/**
- * The mobile web shares a single URL through `navigator.share`. Local fixture
- * ids are list identities, so they map to the public Blender videos they stand
- * in for; strings that are already valid YouTube ids are used unchanged.
- */
+/** Builds public watch URLs and share intents; local fixture ids map to the public Blender videos they represent, valid YouTube ids unchanged. */
 object VideoShare {
     private val fixtureIds = mapOf(
         "bunny" to "aqz-KE-bpKQ",
@@ -31,6 +27,7 @@ object VideoShare {
         (1..12).associate { "shorts-$it" to listOf("aqz-KE-bpKQ", "TLkA0RELQ1g", "eRsGyueVLvQ")[(it - 1) % 3] }
 
     private val videoIdPattern = Regex("[A-Za-z0-9_-]{11}")
+    private val playlistIdPattern = Regex("[A-Za-z0-9_-]{2,200}")
 
     /** Returns a public watch URL, or null rather than fabricating a link for an unknown local id. */
     fun urlFor(videoId: String): String? {
@@ -41,6 +38,12 @@ object VideoShare {
             ?: videoId.takeIf { videoIdPattern.matches(it) }
             ?: return null
         return "https://youtu.be/$canonical"
+    }
+
+    fun musicUrlFor(videoId: String, playlistId: String? = null): String? {
+        val canonical = urlFor(videoId)?.substringAfterLast('/') ?: return null
+        val list = playlistId?.takeIf(playlistIdPattern::matches)?.let { "&list=$it" }.orEmpty()
+        return "https://music.youtube.com/watch?v=$canonical$list"
     }
 
     fun sendIntent(url: String): Intent = Intent(Intent.ACTION_SEND).apply {

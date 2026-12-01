@@ -1,10 +1,10 @@
 package com.hhst.youtubelite.account
 
 import com.hhst.youtubelite.account.data.MediaSignInService
+import com.hhst.youtubelite.data.media.MediaException
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.MemoryAuthStore
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
-import kotlinx.coroutines.CancellationException
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -12,73 +12,52 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
+import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 
 class SignInServiceTest {
     private lateinit var store: MemoryAuthStore
-
-    @Before fun setup() {
-        store = MemoryAuthStore()
-        store.write(MediaSession.KEY_CLIENT_ID, "test-client")
-        store.write(MediaSession.KEY_CLIENT_SECRET, "test-secret")
-        store.write(MediaSession.KEY_DEVICE_ID, "test-device")
-        MediaSession.initialize(store)
-    }
-
+    @Before fun setup() { store = MemoryAuthStore(); MediaSession.initialize(store) }
     @After fun cleanup() { MediaSession.initialize(MemoryAuthStore()) }
 
     private fun service(failProfiles: Boolean = false, beforeProfiles: () -> Unit = {}): MediaSignInService {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            val codeRequest = request.url.encodedPath.endsWith("device/code")
-            if (!codeRequest) {
-                assertTrue(request.url.encodedPath.endsWith("account/accounts_list"))
-                beforeProfiles()
-            }
-            val body = when {
-                codeRequest -> """{"device_code":"device","user_code":"ABCD","verification_url":"https://www.google.com/device","expires_in":300,"interval":1}"""
-                failProfiles -> """{"error":{"code":503,"status":"UNAVAILABLE"}}"""
-                else -> """{"contents":[{"accountItemRenderer":{"accountId":"owner",
-                    "accountName":{"simpleText":"Owner"},"isSelected":true}}]}"""
-            }
+            assertEquals("/youtubei/v1/account/accounts_list", request.url.encodedPath)
+            assertTrue(request.header("Authorization")!!.startsWith("SAPISIDHASH "))
+            assertEquals("SAPISID=fixture", request.header("Cookie"))
+            beforeProfiles()
+            val body = if (failProfiles) "{}" else """{"accountItem":{"accountId":"owner",
+                "accountName":{"simpleText":"Owner"},"isSelected":true}}"""
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                .code(if (!codeRequest && failProfiles) 503 else 200).message("test")
+                .code(if (failProfiles) 503 else 200).message("test")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
         }.build()
-        return MediaSignInService(http, store)
+        return MediaSignInService(http)
     }
 
-    @Test fun profileFailureCannotDiscardAnAuthorizedCredential() = runBlocking {
-        val service = service(failProfiles = true)
-        service.loadCode()
-        assertTrue(service.complete(AccessToken("access", "refresh", Long.MAX_VALUE)).isEmpty())
-        assertTrue(MediaSession.signedIn())
-        MediaSession.initialize(store)
-        assertTrue(MediaSession.signedIn())
-        assertEquals("access", MediaSession.snapshot().accessToken)
+    @Test fun failedIdentityDiscoveryDoesNotInstallOrPersistCookies() = runBlocking {
+        try { service(true).complete(WebSession("SAPISID=fixture")); fail("Accepted an unverifiable login") }
+        catch (_: MediaException) {
+            assertFalse(MediaSession.signedIn())
+            assertNull(store.read(MediaSession.KEY_WEB_COOKIES))
+        }
     }
 
-    @Test fun profilesFillTheCommittedSession() = runBlocking {
-        val service = service(beforeProfiles = { assertTrue(MediaSession.signedIn()) })
-        service.loadCode()
-        val accounts = service.complete(AccessToken("access", "refresh", Long.MAX_VALUE))
-        assertEquals("owner", accounts.single().id)
+    @Test fun bothIdentityRequestsFinishBeforeTheAccountIsPublished() = runBlocking {
+        var calls = 0
+        val service = service(beforeProfiles = { calls++; assertFalse(MediaSession.signedIn()) })
+        assertEquals("owner", service.complete(WebSession("SAPISID=fixture")).single().id)
+        assertEquals(2, calls)
         assertEquals("owner", MediaSession.snapshot().accountId)
+        assertTrue(MediaSession.signedIn())
     }
 
     @Test fun signingOutDuringDiscoveryCannotRestoreTheAccount() = runBlocking {
-        val service = service(beforeProfiles = MediaSession::signOut)
-        service.loadCode()
-        try {
-            service.complete(AccessToken("access", "refresh", Long.MAX_VALUE))
-            fail("A replaced session accepted a late profile")
-        } catch (_: CancellationException) {
-            assertFalse(MediaSession.signedIn())
-        }
+        val result = runCatching { service(beforeProfiles = MediaSession::signOut).complete(WebSession("SAPISID=fixture")) }
+        assertTrue(result.isFailure)
+        assertFalse(MediaSession.signedIn())
+        assertNull(store.read(MediaSession.KEY_WEB_COOKIES))
     }
 }

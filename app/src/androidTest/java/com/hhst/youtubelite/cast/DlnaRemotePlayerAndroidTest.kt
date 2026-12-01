@@ -1,8 +1,11 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.cast
 
 import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.player.engine.CastSource
@@ -91,10 +94,10 @@ class DlnaRemotePlayerAndroidTest {
     @Test fun aTransportErrorStaysIdleUntilReloaded() = withPlayer { player, _ ->
         instrumentation.runOnMainSync {
             player.status(DLNACast.PlaybackState.ERROR, 0, 100_000)
-            assertEquals(androidx.media3.common.Player.STATE_IDLE, player.playbackState)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
             assertNotNull(player.playerError)
             player.status(DLNACast.PlaybackState.PLAYING, 1_000, 100_000)
-            assertEquals(androidx.media3.common.Player.STATE_IDLE, player.playbackState)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
             player.loading(source, 0)
             assertNull(player.playerError)
         }

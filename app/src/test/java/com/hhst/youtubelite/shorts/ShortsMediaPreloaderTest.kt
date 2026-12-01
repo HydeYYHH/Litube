@@ -1,9 +1,11 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.shorts
 
 import android.net.Uri
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.Format
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import com.hhst.youtubelite.shorts.data.ShortsMediaPreloader
 import org.junit.Assert.assertEquals

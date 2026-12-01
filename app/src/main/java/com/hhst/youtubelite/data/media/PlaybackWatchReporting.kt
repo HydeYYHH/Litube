@@ -2,16 +2,18 @@ package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.library.domain.HistoryEntry
+import com.hhst.youtubelite.music.domain.MusicMetadata
 import com.hhst.youtubelite.shorts.domain.ShortDetail
 import com.hhst.youtubelite.watch.domain.WatchVideo
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadPlayerDetails
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,7 +24,9 @@ import kotlinx.coroutines.withContext
 
 data class PlaybackSample(val videoId: String?, val positionMs: Long, val durationMs: Long, val playing: Boolean,
     /** Engine seek counter; a change re-anchors the reported interval. */
-    val discontinuityEpoch: Long = 0)
+    val discontinuityEpoch: Long = 0,
+    val ended: Boolean = false,
+)
 
 /** Metadata one playback session reports against; hosts publish it when their page data lands. */
 data class ReportingVideo(
@@ -33,16 +37,15 @@ data class ReportingVideo(
     val artwork: String,
     val tracking: PlayerTracking?,
     val sessionGeneration: Long? = null,
+    val music: MusicMetadata? = null,
 )
 
 fun WatchVideo.toReportingVideo() = ReportingVideo(id, title, channel, channelId, artwork, tracking, sessionGeneration)
 fun ShortDetail.toReportingVideo() = ReportingVideo(item.id, item.title, item.author, item.channelId, item.artwork, tracking, sessionGeneration)
 
 /**
- * Session-owned watch progress reporting. The loop lives here instead of in any
- * activity, so watch-time and device-history keep flowing while playback outlives
- * its host (PiP, mini player, audio-only background). Whoever loads a watch page
- * publishes its metadata; private mode suppresses both sinks.
+ * Session-owned watch reporting so time keeps flowing while playback outlives its host
+ * (PiP, mini, background). Hosts publish page metadata; private mode suppresses both sinks.
  */
 class PlaybackWatchReporting(
     private val client: MediaClient,
@@ -68,8 +71,9 @@ class PlaybackWatchReporting(
     private var contextRefreshAt = 0L
     @Volatile private var sampledVideoId: String? = null
     @Volatile private var privacyEpoch = 0L
-    private var localRecordKey: Triple<String, Long, Long>? = null
-    private var localRecordPositionMs = -1L
+    private data class LocalRecord(val video: ReportingVideo, val epoch: Long, val positionMs: Long)
+    private var localRecord: LocalRecord? = null
+    private var localRecordJob: Job? = null
 
     /** Monotonic refresh hint; page consumers separately validate their current identity. */
     private val _anonymousReportSignal = MutableStateFlow(0L)
@@ -80,16 +84,15 @@ class PlaybackWatchReporting(
 
     fun onPrivacyChanged() {
         privacyEpoch++
-        localRecordKey = null
+        localRecord = null
         contextRefresh?.cancel()
         contextRefreshKey = null
         reporter.cancelPending()
     }
 
     /**
-     * Arms the endpoints a successful playback response carried for [videoId].
-     * Page metadata may arrive in either order: whichever lands second activates
-     * the reporter, and a page publish never disarms an armed session.
+     * Arms endpoints from the playback response; whichever of page metadata or playback
+     * lands second activates the reporter, and a page publish never disarms an armed session.
      */
     @Synchronized fun armTracking(videoId: String, tracking: PlayerTracking?, generation: Long = MediaSession.snapshot().generation) {
         if (generation != MediaSession.snapshot().generation) return
@@ -106,8 +109,8 @@ class PlaybackWatchReporting(
     @Synchronized fun publish(value: ReportingVideo?) {
         val generation = MediaSession.snapshot().generation
         if (value?.sessionGeneration != null && value.sessionGeneration != generation) return
-        video = value?.copy(sessionGeneration = generation)
-        localRecordKey = null
+        video = value?.copy(sessionGeneration = generation,
+            music = value.music ?: video?.takeIf { it.id == value.id }?.music)
         if (value == null) {
             if (armed == null) reporter.finish()
             return
@@ -137,13 +140,15 @@ class PlaybackWatchReporting(
         loop?.cancel()
         loop = null
         sampledVideoId = null
+        localRecord = null
         contextRefresh?.cancel()
         contextRefreshKey = null
         reporter.finish()
     }
 
     fun finishPlayback(sample: PlaybackSample) {
-        tick(sample)
+        tick(sample, endingPlayback = true)
+        localRecord = null
         reporter.finish()
         sampledVideoId = null
         contextRefresh?.cancel()
@@ -155,10 +160,11 @@ class PlaybackWatchReporting(
     internal suspend fun awaitContextRefresh() = contextRefresh?.join()
 
     /** One reporting pass; internal so tests drive it without the wall-clock loop. */
-    fun tick(sample: PlaybackSample?) {
+    fun tick(sample: PlaybackSample?) = tick(sample, endingPlayback = false)
+
+    private fun tick(sample: PlaybackSample?, endingPlayback: Boolean) {
         sampledVideoId = sample?.videoId
         if (MediaSession.privateBrowsing()) {
-            // Privacy on: queued reports die here and nothing new is scheduled.
             reporter.cancelPending()
             return
         }
@@ -166,19 +172,24 @@ class PlaybackWatchReporting(
         if (sample.videoId == null) {
             reporter.finish()
             armed = null
+            localRecord = null
             return
         }
         val generation = MediaSession.snapshot().generation
         val staleContext = armed?.let { it.videoId == sample.videoId && it.generation != generation } == true ||
             video?.let { it.id == sample.videoId && it.sessionGeneration != generation } == true
-        if (sample.playing && staleContext) refreshContext(sample.videoId, generation)
+        val active = armed?.takeIf { it.videoId == sample.videoId && it.generation == generation }
+        val page = video?.takeIf { it.id == sample.videoId && it.sessionGeneration == generation }
+        val missingTracking = !MediaSession.signedIn() && (active != null || page != null) &&
+            usableTracking(active?.tracking) == null && usableTracking(page?.tracking) == null
+        if (sample.playing && (staleContext || missingTracking)) refreshContext(sample.videoId, generation)
         armed?.takeIf { it.videoId == sample.videoId && it.generation == generation }?.let {
             val pageTracking = video?.takeIf { page -> page.id == it.videoId && page.sessionGeneration == generation }?.tracking
             reporter.watch(it.videoId, usableTracking(it.tracking) ?: usableTracking(pageTracking), generation)
         }
         reporter.tick(sample.positionMs, sample.durationMs, sample.playing, sample.videoId,
             sample.discontinuityEpoch)
-        recordLocal(sample)
+        recordLocal(sample, endingPlayback)
     }
 
     @Synchronized private fun refreshContext(videoId: String, generation: Long) {
@@ -193,7 +204,7 @@ class PlaybackWatchReporting(
         contextRefresh = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val fresh = reloadVideo(videoId) ?: return@launch
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                currentCoroutineContext().ensureActive()
                 if (contextRefreshKey != key || sampledVideoId != videoId || fresh.sessionGeneration != generation ||
                     MediaSession.snapshot().generation != generation || MediaSession.privateBrowsing()) return@launch
                 publish(fresh)
@@ -208,19 +219,24 @@ class PlaybackWatchReporting(
         contextRefresh?.start()
     }
 
-    private fun recordLocal(sample: PlaybackSample) {
-        val video = video ?: return
-        if (!sample.playing || video.id != sample.videoId) return
+    private fun recordLocal(sample: PlaybackSample, endingPlayback: Boolean) {
         if (MediaSession.signedIn() || MediaSession.privateBrowsing()) return
         val generation = MediaSession.snapshot().generation
-        if (video.sessionGeneration != generation) return
-        val recordKey = Triple(video.id, generation, sample.discontinuityEpoch)
-        if (localRecordKey == recordKey && sample.positionMs - localRecordPositionMs in 0 until LOCAL_RECORD_EVERY_MS) return
-        localRecordKey = recordKey
-        localRecordPositionMs = sample.positionMs
+        val previous = localRecord?.takeIf { it.video.id == sample.videoId && it.video.sessionGeneration == generation }
+        val recorded = previous?.takeIf { it.epoch == sample.discontinuityEpoch }
+        if (!sample.playing && recorded == null && !(sample.ended && previous != null)) return
+        val video = video?.takeIf { it.id == sample.videoId && it.sessionGeneration == generation }
+            ?: previous?.video?.takeIf { endingPlayback } ?: return
+        val position = if (sample.ended && sample.durationMs > 0) sample.durationMs else sample.positionMs
+        if (recorded != null && recorded.video == video && (position == recorded.positionMs ||
+            sample.playing && !endingPlayback && position - recorded.positionMs in 0 until LOCAL_RECORD_EVERY_MS)) return
+        localRecord = LocalRecord(video, sample.discontinuityEpoch, position)
         val requestPrivacy = privacyEpoch
-        scope.launch {
+        val previousWrite = localRecordJob
+        localRecordJob = scope.launch {
             try {
+                // A periodic write queued before completion cannot overwrite the final position.
+                previousWrite?.join()
                 withContext(Dispatchers.IO) {
                     MediaSession.withAnonymousSession(generation) {
                         // Re-checked at write time: the toggle may have landed while queued.
@@ -229,12 +245,12 @@ class PlaybackWatchReporting(
                         store.record(HistoryEntry(video.id, video.id, video.title, video.channel, video.channelId,
                             video.artwork, "",
                             progress = if (sample.durationMs > 0)
-                                (sample.positionMs.toFloat() / sample.durationMs).coerceIn(0f, 1f) else null,
-                            section = "On this device"))
+                                (position.toFloat() / sample.durationMs).coerceIn(0f, 1f) else null,
+                            section = "On this device", music = video.music))
                     }
                 }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
             } catch (error: Exception) {
                 AppLog.event(AppLog.Category.STORAGE, "local_history.write_failed", failure = error)
             }

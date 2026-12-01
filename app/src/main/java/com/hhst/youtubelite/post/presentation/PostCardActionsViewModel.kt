@@ -62,8 +62,7 @@ class PostCardActionsViewModel(private val repository: PostRepository) : ViewMod
         _state.update { it + (id to (it[id] ?: PostCardInteraction()).copy(pendingAction = action)) }
         jobs[id] = viewModelScope.launch {
             try {
-                // Authorization never replays a write. The next explicit tap refreshes
-                // WEB commands, then submits once from this same card.
+                // Authorization never replays a write; the next explicit tap refreshes WEB commands, then submits once from this same card.
                 if (id in refreshRequired) {
                     repository.post(identity) ?: throw UnconfirmedActionException()
                     currentCoroutineContext().ensureActive()

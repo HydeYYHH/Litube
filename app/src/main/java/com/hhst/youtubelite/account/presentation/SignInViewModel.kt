@@ -7,6 +7,7 @@ import com.hhst.youtubelite.account.domain.SignInAction
 import com.hhst.youtubelite.account.domain.SignInUiState
 import com.hhst.youtubelite.data.media.MediaException
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,48 +16,41 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class SignInViewModel(private val service: SignInService) : ViewModel() {
-    private val _uiState = MutableStateFlow<SignInUiState>(SignInUiState.Loading)
+    private val _uiState = MutableStateFlow<SignInUiState>(SignInUiState.Ready)
     val uiState: StateFlow<SignInUiState> = _uiState.asStateFlow()
-
     private var job: Job? = null
 
-    init {
-        start()
+    fun showMissingLogin() {
+        _uiState.value = SignInUiState.Error("Finish signing in to YouTube, then continue with this account.")
     }
 
     fun onAction(action: SignInAction) {
         when (action) {
-            SignInAction.Retry -> start()
+            SignInAction.Retry -> {
+                job?.cancel()
+                _uiState.value = SignInUiState.Ready
+            }
+            is SignInAction.Complete -> complete(action.session)
         }
     }
 
-    private fun start() {
-        job?.cancel()
-        _uiState.value = SignInUiState.Loading
+    private fun complete(session: WebSession) {
+        if (_uiState.value == SignInUiState.Completing) return
+        _uiState.value = SignInUiState.Completing
         job = viewModelScope.launch {
             try {
-                val code = service.loadCode()
-                _uiState.value = SignInUiState.Ready(code.userCode, code.verificationUrl)
-                val token = service.poll(code)
-                _uiState.value = SignInUiState.Completing
-                service.complete(token)
+                service.complete(session)
                 _uiState.value = SignInUiState.Success
-            } catch (error: CancellationException) {
-                throw error
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                _uiState.value = SignInUiState.Error(messageFor(error))
+                val failure = (error as? MediaException)?.failure
+                _uiState.value = SignInUiState.Error(when (failure?.kind) {
+                    RequestFailure.TRANSPORT -> "No connection. Check the network and try again."
+                    RequestFailure.AUTH -> "Finish signing in to YouTube, then continue with this account."
+                    else -> "Unable to verify this account. Try again."
+                })
             }
-        }
-    }
-
-    private fun messageFor(error: Exception): String {
-        val failure = (error as? MediaException)?.failure
-        return when {
-            failure?.code == "expired_token" -> "The sign-in code expired. Get a new one."
-            failure?.code == "access_denied" -> "Sign-in was declined in the browser."
-            failure?.kind == RequestFailure.TRANSPORT -> "No connection. Check the network and try again."
-            failure?.kind == RequestFailure.AUTH -> "YouTube refused the sign-in. Try again."
-            else -> "Sign-in failed. Try again."
         }
     }
 }

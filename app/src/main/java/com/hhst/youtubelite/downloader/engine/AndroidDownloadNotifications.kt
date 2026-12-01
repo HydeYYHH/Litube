@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.downloader.engine
 
+import com.hhst.youtubelite.content.KeywordFilters
+import kotlinx.coroutines.flow.combine
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -26,9 +28,9 @@ internal const val DOWNLOAD_CHANNEL_ID = "download_channel"
 
 internal fun ensureDownloadChannel(context: Context) {
     if (Build.VERSION.SDK_INT < 26) return
-    val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    if (mgr.getNotificationChannel(DOWNLOAD_CHANNEL_ID) == null) {
-        mgr.createNotificationChannel(
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (manager.getNotificationChannel(DOWNLOAD_CHANNEL_ID) == null) {
+        manager.createNotificationChannel(
             NotificationChannel(
                 DOWNLOAD_CHANNEL_ID,
                 context.getString(R.string.download_channel_name),
@@ -43,7 +45,7 @@ class AndroidNotificationPort(
 ) : DownloadNotificationPort {
     override fun notify(id: Int, payload: DownloadNotificationPayload) {
         if (!areNotificationsEnabled()) return
-        val nm = NotificationManagerCompat.from(context)
+        val manager = NotificationManagerCompat.from(context)
         ensureDownloadChannel(context)
         val builder = NotificationCompat.Builder(context, DOWNLOAD_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_play)
@@ -83,7 +85,7 @@ class AndroidNotificationPort(
             activityIntent(DownloadActions.VIEW, payload.batchId),
         )
         try {
-            nm.notify(id, builder.build())
+            manager.notify(id, builder.build())
         } catch (_: SecurityException) {
             // Notification access can change after the enabled check.
         }
@@ -139,7 +141,8 @@ class DownloadNotificationWatcher(
         if (job != null) return
         job = scope.launch {
             var restoring = true
-            coordinator.observeDownloads(DownloadFilter()).distinctUntilChanged().collect { snaps ->
+            coordinator.observeDownloads(DownloadFilter()).distinctUntilChanged()
+                .combine(KeywordFilters.state) { snaps, _ -> snaps }.collect { snaps ->
                 val batchIds = snaps.mapNotNull { it.batchId }.distinct()
                 batchIds.forEach { batchId ->
                     val view = repository.transact { batchView(batchId) } ?: return@forEach

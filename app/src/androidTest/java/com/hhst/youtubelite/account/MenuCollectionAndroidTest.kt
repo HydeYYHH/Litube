@@ -8,13 +8,25 @@ import com.hhst.youtubelite.data.media.MediaSearchRepository
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.MediaSubscriptionsRepository
 import com.hhst.youtubelite.data.media.MediaWatchRepository
+import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.search.domain.SearchFilters
 import com.hhst.youtubelite.subscriptions.data.SubscriptionsFilter
+import com.liskovsoft.youtubeapi.videoinfo.V2.HomeSection
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
+import com.liskovsoft.youtubeapi.videoinfo.V2.MediaItem
+import com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadHome
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch
+import com.liskovsoft.youtubeapi.videoinfo.V2.watchPage
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
@@ -22,10 +34,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.koin.core.context.GlobalContext
 
-/**
- * Read-only signed-in menu census (menuServiceItemRenderer rows only);
- * never writes token material, cookies or authorization values.
- */
+/** Read-only menu census: never writes token material, cookies or authorization values. */
 class MenuCollectionAndroidTest {
 
     @Test fun compareSignedInReadProfiles() = runBlocking(Dispatchers.IO) {
@@ -41,7 +50,7 @@ class MenuCollectionAndroidTest {
                 val path = original.url.encodedPath.substringAfterLast('/')
                 check(path in setOf("next", "guide", "browse", "token")) { "unexpected operation: $path" }
                 val request = if (profile != null && path != "token") {
-                    val buffer = okio.Buffer()
+                    val buffer = Buffer()
                     requireNotNull(original.body).writeTo(buffer)
                     val body = JSONObject(buffer.readUtf8())
                     body.getJSONObject("context").getJSONObject("client")
@@ -64,7 +73,7 @@ class MenuCollectionAndroidTest {
             val row = JSONObject().put("profile", profile ?: "TVHTML5")
             try {
                 val page = client.read { context, wire ->
-                    com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch("GjjK6yD5I9I", context, http = wire)
+                    loadWatch("GjjK6yD5I9I", context, http = wire)
                 }
                 row.put("watchOk", page.ok).put("related", page.value?.related?.size ?: 0)
             } catch (error: Exception) { row.put("failure", error.javaClass.simpleName) }
@@ -88,10 +97,10 @@ class MenuCollectionAndroidTest {
             chain.proceed(chain.request())
         }.build()
         val report = MediaClient(http, MediaSession::freshContext).read { context, wire ->
-            val home = com.liskovsoft.youtubeapi.videoinfo.V2.loadHome(
-                com.liskovsoft.youtubeapi.videoinfo.V2.HomeSection.HOME, context, http = wire)
+            val home = loadHome(
+                HomeSection.HOME, context, http = wire)
             val videos = home.value?.items.orEmpty().filter { it.kind == "video" }
-            fun sourceParams(video: com.liskovsoft.youtubeapi.videoinfo.V2.MediaItem): String? =
+            fun sourceParams(video: MediaItem): String? =
                 video.endpoint?.takeIf { it.name == "watchEndpoint" }?.payload?.let { payload ->
                     JSONObject(payload).optString("params").takeIf(String::isNotBlank)
                 }
@@ -101,12 +110,12 @@ class MenuCollectionAndroidTest {
             if (source != null) {
                 val variants = JSONArray()
                 for (params in listOf(null, sourceParams(source))) {
-                    val read = com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch(source.id, context, http = wire, params = params)
+                    val read = loadWatch(source.id, context, http = wire, params = params)
                     val related = read.value?.related.orEmpty()
                     variants.put(JSONObject().put("withParams", params != null).put("ok", read.ok)
                         .put("related", related.size).put("deferred", related.count { it.menuEndpoint != null })
-                        .put("notInterested", related.count { video -> video.actions.any { it.kind == com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind.NotInterested } })
-                        .put("dontRecommend", related.count { video -> video.actions.any { it.kind == com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind.DontRecommendChannel } }))
+                        .put("notInterested", related.count { video -> video.actions.any { it.kind == MenuActionKind.NotInterested } })
+                        .put("dontRecommend", related.count { video -> video.actions.any { it.kind == MenuActionKind.DontRecommendChannel } }))
                 }
                 row.put("variants", variants)
             }
@@ -119,7 +128,7 @@ class MenuCollectionAndroidTest {
     @Test fun signedInHomeLoadsItsDeferredMenuWithoutWritingFeedback() = runBlocking(Dispatchers.IO) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("network") == "1" && args.getString("menuCollection") == "1")
-        assertTrue("Device authorization has not completed", MediaSession.signedIn())
+        assertTrue("WEB login has not completed", MediaSession.signedIn())
         val panels = JSONArray()
         var panelReads = 0
         val http = GlobalContext.get().get<OkHttpClient>().newBuilder().addInterceptor { chain ->
@@ -143,7 +152,7 @@ class MenuCollectionAndroidTest {
             response
         }.build()
         val repository = MediaHomeRepository(MediaClient(http, MediaSession::freshContext))
-        val video = repository.loadHome("All").items.filterIsInstance<com.hhst.youtubelite.home.domain.FeedItem.Video>()
+        val video = repository.loadHome("All").items.filterIsInstance<FeedItem.Video>()
             .first { it.menuEndpoint != null }
         val resolved = repository.menu(video)
         val readsBeforeCache = panelReads
@@ -164,7 +173,7 @@ class MenuCollectionAndroidTest {
         assertTrue(MediaSession.signedIn())
         var panels = 0
         val cards = JSONArray()
-        var returned = emptyList<com.liskovsoft.youtubeapi.videoinfo.V2.MediaItem>()
+        var returned = emptyList<MediaItem>()
         val http = GlobalContext.get().get<OkHttpClient>().newBuilder().addInterceptor { chain ->
             val path = chain.request().url.encodedPath.substringAfterLast('/')
             check(path !in setOf("feedback", "like", "dislike", "subscribe", "unsubscribe")) { "unexpected write" }
@@ -173,7 +182,7 @@ class MenuCollectionAndroidTest {
                 if (path == "next") {
                     val body = response.peekBody(4L * 1024 * 1024).string()
                     cards.put(cardShapes(JSONObject(body)))
-                    returned = com.liskovsoft.youtubeapi.videoinfo.V2.watchPage(body).related
+                    returned = watchPage(body).related
                 }
             }
         }.build()
@@ -188,9 +197,9 @@ class MenuCollectionAndroidTest {
         assertTrue("No related videos returned", source.isNotEmpty())
         source.forEach { video ->
             val raw = returned.first { it.id == video.id }
-            fun token(kind: com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind) = raw.actions.firstOrNull { it.kind == kind }?.kindToken
-            assertTrue(video.notInterestedToken == token(com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind.NotInterested))
-            assertTrue(video.dontRecommendToken == token(com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind.DontRecommendChannel))
+            fun token(kind: MenuActionKind) = raw.actions.firstOrNull { it.kind == kind }?.kindToken
+            assertTrue(video.notInterestedToken == token(MenuActionKind.NotInterested))
+            assertTrue(video.dontRecommendToken == token(MenuActionKind.DontRecommendChannel))
             assertTrue((video.menuEndpoint != null) == (raw.menuEndpoint != null))
         }
         source.firstOrNull { it.menuEndpoint != null }?.let { video ->
@@ -239,15 +248,8 @@ class MenuCollectionAndroidTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("network") == "1" && arguments.getString("menuCollection") == "1")
-        if (!MediaSession.signedIn() && arguments.getString("awaitSignIn") == "1") {
-            val service = com.hhst.youtubelite.account.data.MediaSignInService(GlobalContext.get().get(),
-                com.hhst.youtubelite.data.media.PreferencesAuthStore(instrumentation.targetContext))
-            val code = service.loadCode()
-            File(instrumentation.targetContext.filesDir, "device-authorization-request.json").writeText(
-                JSONObject().put("url", code.verificationUrl).put("code", code.userCode).toString())
-            service.complete(service.poll(code))
-        }
-        assertTrue("Device authorization has not completed", MediaSession.signedIn())
+        MediaClient(GlobalContext.get().get<OkHttpClient>()).read { _, transport -> MediaSession.restore(transport) }
+        assumeTrue("Sign in through the app WEB login before collecting account menus", MediaSession.signedIn())
 
         val captured = LinkedHashMap<String, JSONObject>()
         val http = GlobalContext.get().get<OkHttpClient>().newBuilder().addInterceptor { chain ->
@@ -280,14 +282,14 @@ class MenuCollectionAndroidTest {
         var homeVideoCount = 0
         collect("home") {
             val page = MediaHomeRepository(client).loadHome("All")
-            val videos = page.items.filterIsInstance<com.hhst.youtubelite.home.domain.FeedItem.Video>()
+            val videos = page.items.filterIsInstance<FeedItem.Video>()
             homeVideoCount = videos.size
             feedbackKinds = videos.count { !it.notInterestedToken.isNullOrBlank() } to
                 videos.count { !it.dontRecommendToken.isNullOrBlank() }
         }
         collect("related") { MediaWatchRepository(client).watch("GjjK6yD5I9I") }
         collect("search") { MediaSearchRepository(client).search("lofi hip hop",
-            com.hhst.youtubelite.search.domain.SearchFilters()) }
+            SearchFilters()) }
         collect("subscriptions") { MediaSubscriptionsRepository(client)
             .subscriptions(SubscriptionsFilter.All) }
         val report = JSONObject().put("signedIn", true).put("surfaces", surfaces)
@@ -314,10 +316,10 @@ class MenuCollectionAndroidTest {
                 val signature = signature(record)
                 rows.putIfAbsent(signature, record)
             }
-            val parsed = com.liskovsoft.youtubeapi.videoinfo.V2.loadHome(http =
-                object : com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient {
-                    override fun execute(request: com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest) =
-                        com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply(200, root.toString())
+            val parsed = loadHome(http =
+                object : HttpClient {
+                    override fun execute(request: HttpRequest) =
+                        HttpReply(200, root.toString())
                 }).value?.items.orEmpty()
             perRequest.put(path, JSONObject().put("menuRows", records.length())
                 .put("cardShapes", cardShapes(root))
@@ -441,7 +443,6 @@ class MenuCollectionAndroidTest {
         return item.optString("iconType").takeIf(String::isNotBlank)
     }
 
-    /** (path, length, uiActions key) for every feedback token under the payload. */
     private fun tokenPaths(node: Any?, path: String = "", uiActions: String? = null):
         List<Triple<String, Int, String?>> = when (node) {
             is JSONObject -> {
@@ -466,32 +467,32 @@ class MenuCollectionAndroidTest {
     @Test fun compareWatchReadContextsAndContinuationCapabilities() = runBlocking(Dispatchers.IO) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("network") == "1" && args.getString("menuCollection") == "1")
-        assertTrue("Device authorization has not completed", MediaSession.signedIn())
+        assertTrue("WEB login has not completed", MediaSession.signedIn())
         val client = MediaClient(GlobalContext.get().get<OkHttpClient>(), MediaSession::freshContext)
 
-        fun census(items: List<com.liskovsoft.youtubeapi.videoinfo.V2.MediaItem>) = JSONObject()
+        fun census(items: List<MediaItem>) = JSONObject()
             .put("cards", items.size)
             .put("deferred", items.count { it.menuEndpoint != null })
             .put("notInterested", items.count { item -> item.actions.any {
-                it.kind == com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind.NotInterested && !it.kindToken.isNullOrBlank() } })
+                it.kind == MenuActionKind.NotInterested && !it.kindToken.isNullOrBlank() } })
             .put("dontRecommend", items.count { item -> item.actions.any {
-                it.kind == com.liskovsoft.youtubeapi.videoinfo.V2.MenuActionKind.DontRecommendChannel && !it.kindToken.isNullOrBlank() } })
+                it.kind == MenuActionKind.DontRecommendChannel && !it.kindToken.isNullOrBlank() } })
             .put("kinds", JSONArray(items.map { it.kind }.distinct()))
 
         val report = JSONObject()
-        val token = client.read { context, _ -> context.accessToken.orEmpty() }
+        val session = client.read { context, _ -> context }
         val tvFirst = client.read { context, http ->
-            com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch("GjjK6yD5I9I", context, http = http).value
+            loadWatch("GjjK6yD5I9I", context, http = http).value
         } ?: throw AssertionError("The signed-in watch read returned no page")
         val tvSecond = tvFirst.nextKey?.let { key ->
             client.read { context, http ->
-                com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch("GjjK6yD5I9I", context, continuation = key, http = http).value
+                loadWatch("GjjK6yD5I9I", context, continuation = key, http = http).value
             } ?: throw AssertionError("The continuation read returned no page")
         }
         report.put("tvFirst", census(tvFirst.related))
         report.put("tvSecond", tvSecond?.let { census(it.related) } ?: JSONObject.NULL)
         report.put("tvSecondNextKey", tvSecond?.nextKey != null)
-        report.put("accessTokenPresent", token.isNotBlank())
+        report.put("webSessionPresent", session.signedIn)
 
         val version = "2.20260907.06.00"
         val desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -501,19 +502,26 @@ class MenuCollectionAndroidTest {
             val body = JSONObject().put("context", JSONObject().put("client", JSONObject()
                 .put("clientName", profile).put("clientVersion", version).put("hl", "en").put("gl", "US")))
             if (continuation == null) body.put("videoId", "GjjK6yD5I9I") else body.put("continuation", continuation)
-            val builder = okhttp3.Request.Builder()
+            val builder = Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
                 .header("Content-Type", "application/json")
                 .header("User-Agent", agent)
                 .header("X-Youtube-Client-Name", clientId.toString())
                 .header("X-Youtube-Client-Version", version)
                 .post(body.toString().toRequestBody(null))
-            if (withToken) builder.header("Authorization", "Bearer $token")
+            if (withToken) {
+                session.webSession!!.headers().forEach { (name, value) -> builder.header(name, value) }
+                session.onBehalfOfUser?.let { page ->
+                    builder.header("X-Goog-PageId", page)
+                    body.getJSONObject("context").put("user", JSONObject().put("onBehalfOfUser", page))
+                    builder.post(body.toString().toRequestBody(null))
+                }
+            }
             GlobalContext.get().get<OkHttpClient>().newCall(builder.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 val record = JSONObject().put("profile", profile).put("status", response.code).put("bytes", text.length)
                 if (response.code == 200) {
-                    runCatching { com.liskovsoft.youtubeapi.videoinfo.V2.watchPage(text) }.onSuccess { page ->
+                    runCatching { watchPage(text) }.onSuccess { page ->
                         record.put("related", census(page.related)).put("hasKey", page.nextKey != null)
                     }.onFailure { record.put("parse", it.javaClass.simpleName) }
                 } else {
@@ -537,7 +545,7 @@ class MenuCollectionAndroidTest {
         }
 
         val search = MediaSearchRepository(client).search("lofi hip hop",
-            com.hhst.youtubelite.search.domain.SearchFilters())
+            SearchFilters())
         val videos = search.results
         report.put("search", JSONObject().put("videos", videos.size)
             .put("notInterested", videos.count { !it.notInterestedToken.isNullOrBlank() })
@@ -554,20 +562,20 @@ class MenuCollectionAndroidTest {
     @Test fun recordFeedbackEndpointShapesAcrossWatchContexts() = runBlocking(Dispatchers.IO) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("network") == "1" && args.getString("menuCollection") == "1")
-        assertTrue("Device authorization has not completed", MediaSession.signedIn())
+        assertTrue("WEB login has not completed", MediaSession.signedIn())
         val client = MediaClient(GlobalContext.get().get<OkHttpClient>(), MediaSession::freshContext)
-        val token = client.read { context, _ -> context.accessToken.orEmpty() }
+        val session = client.read { context, _ -> context }
         var tvBody = ""
         client.read { context, http ->
-            val capture = object : com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient {
-                override fun execute(request: com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest):
-                    com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply {
+            val capture = object : HttpClient {
+                override fun execute(request: HttpRequest):
+                    HttpReply {
                     val reply = http.execute(request)
                     tvBody = reply.body
                     return reply
                 }
             }
-            com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch("GjjK6yD5I9I", context, http = capture)
+            loadWatch("GjjK6yD5I9I", context, http = capture)
         }
         val report = JSONObject()
 
@@ -584,16 +592,16 @@ class MenuCollectionAndroidTest {
                             if (key.endsWith("Renderer") || key.endsWith("ViewModel")) renderers.put(key, renderers.optInt(key) + 1)
                             if (key == "tileRenderer" && tilePaths.length() < 3) tilePaths.put(path.takeLast(160))
                             if (key == "feedbackEndpoint" && value is JSONObject && feedback.length() < 120) {
-                                val f = value
-                                val actionKeys = f.optJSONArray("actions")?.let { a ->
-                                    (0 until a.length()).flatMap { i -> a.optJSONObject(i)?.keys()?.asSequence()?.toList().orEmpty() }
+                                val endpoint = value
+                                val actionKeys = endpoint.optJSONArray("actions")?.let { actions ->
+                                    (0 until actions.length()).flatMap { i -> actions.optJSONObject(i)?.keys()?.asSequence()?.toList().orEmpty() }
                                 }.orEmpty()
                                 feedback.put(JSONObject().put("path", path.takeLast(120))
-                                    .put("keys", JSONArray(f.keys().asSequence().toList()))
-                                    .put("uiActions", JSONArray(f.optJSONObject("uiActions")?.keys()?.asSequence()?.toList().orEmpty()))
+                                    .put("keys", JSONArray(endpoint.keys().asSequence().toList()))
+                                    .put("uiActions", JSONArray(endpoint.optJSONObject("uiActions")?.keys()?.asSequence()?.toList().orEmpty()))
                                     .put("actionKeys", JSONArray(actionKeys))
-                                    .put("tokenLength", f.optString("feedbackToken").length)
-                                    .put("tokenArrayLength", f.optJSONArray("feedbackTokens")?.length() ?: 0))
+                                    .put("tokenLength", endpoint.optString("feedbackToken").length)
+                                    .put("tokenArrayLength", endpoint.optJSONArray("feedbackTokens")?.length() ?: 0))
                             }
                             if (key in setOf("menuServiceItemRenderer", "listItemViewModel") && value is JSONObject && menuRows.length() < 60) {
                                 menuRows.put(JSONObject().put("renderer", key)
@@ -625,15 +633,17 @@ class MenuCollectionAndroidTest {
             val payload = JSONObject().put("context", JSONObject().put("client", JSONObject()
                 .put("clientName", profile).put("clientVersion", clientVersion).put("hl", "en").put("gl", "US")))
             if (continuation == null) payload.put("videoId", "GjjK6yD5I9I") else payload.put("continuation", continuation)
-            val request = okhttp3.Request.Builder()
+            session.onBehalfOfUser?.let { payload.getJSONObject("context").put("user", JSONObject().put("onBehalfOfUser", it)) }
+            val builder = Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
                 .header("Content-Type", "application/json")
                 .header("User-Agent", agent)
                 .header("X-Youtube-Client-Name", clientId.toString())
                 .header("X-Youtube-Client-Version", clientVersion)
-                .header("Authorization", "Bearer $token")
                 .post(payload.toString().toRequestBody(null))
-                .build()
+            session.webSession!!.headers().forEach { (name, value) -> builder.header(name, value) }
+            session.onBehalfOfUser?.let { builder.header("X-Goog-PageId", it) }
+            val request = builder.build()
             GlobalContext.get().get<OkHttpClient>().newCall(request).execute().use { response ->
                 return response.code to response.body?.string().orEmpty()
             }
@@ -641,12 +651,12 @@ class MenuCollectionAndroidTest {
 
         val tv = JSONObject(tvBody)
         report.put("tv", JSONObject().put("status", 200).put("census", census(tv)))
-        val firstPageKey = com.liskovsoft.youtubeapi.videoinfo.V2.watchPage(tvBody, "GjjK6yD5I9I").nextKey
+        val firstPageKey = watchPage(tvBody, "GjjK6yD5I9I").nextKey
         report.put("tvContinuation", firstPageKey?.let { key ->
             val (status, text) = body("TVHTML5", "7.20260901.15.00", 7, "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold", key)
             JSONObject().put("status", status).put("bytes", text.length)
                 .put("census", runCatching { census(JSONObject(text)) }.getOrElse { JSONObject().put("parse", "failed") })
-                .put("related", runCatching { com.liskovsoft.youtubeapi.videoinfo.V2.watchPage(text).related.size }.getOrDefault(-1))
+                .put("related", runCatching { watchPage(text).related.size }.getOrDefault(-1))
         } ?: JSONObject.NULL)
         for ((name, spec) in listOf("web" to Triple("WEB", version, 1 to desktop), "mweb" to Triple("MWEB", version, 2 to ""))) {
             val (profile, clientVersion, idAgent) = spec

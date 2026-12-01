@@ -2,6 +2,8 @@ package com.hhst.youtubelite.downloader.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.content.KeywordFilteredContentException
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.downloader.core.BatchSelection
 import com.hhst.youtubelite.downloader.core.BatchSnapshot
@@ -18,6 +20,7 @@ import com.hhst.youtubelite.downloader.core.DownloadTarget
 import com.hhst.youtubelite.downloader.core.EnqueueResult
 import com.hhst.youtubelite.downloader.core.RemoveMode
 import com.hhst.youtubelite.downloader.core.SnapshotReject
+import com.hhst.youtubelite.downloader.net.DownloadHttpClients
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalog
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalogSource
 import com.hhst.youtubelite.downloader.resolve.DownloadPlan
@@ -28,14 +31,14 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
- * Thin facade over [DownloadCoordinator]: UI must not talk to Worker/Service/DB.
- * Catalog preview and prefs live here so composables never call those either.
+ * Thin facade over [DownloadCoordinator]: UI must not talk to Worker/Service/DB. Catalog preview and prefs live here so composables never call those either.
  */
 class DownloadViewModel(
     private val coordinator: DownloadCoordinator,
@@ -48,7 +51,8 @@ class DownloadViewModel(
 
     fun observeDownloads(filter: DownloadFilter = DownloadFilter()): Flow<List<DownloadItemUiState>> =
         coordinator.observeDownloads(filter)
-            .map { list -> list.map { DownloadUiMapper.item(it) } }
+            .combine(KeywordFilters.state) { list, policy -> list.map { DownloadUiMapper.item(it) }
+                .filterNot { policy.rules.blocks(it.title, it.author) } }
             .uiThrottle(critical = ::progressIsCritical)
 
     fun observeDownloads(filter: ManagerFilter): Flow<List<DownloadItemUiState>> =
@@ -56,20 +60,26 @@ class DownloadViewModel(
 
     fun observeBatch(batchId: String): Flow<BatchUiState?> =
         coordinator.observeBatch(batchId)
-            .map { view -> view?.let(DownloadUiMapper::batch) }
+            .combine(KeywordFilters.state) { view, policy -> view?.let(DownloadUiMapper::batch)
+                ?.takeUnless { policy.rules.blocks(it.name) }?.let { batch ->
+                    batch.copy(items = batch.items.filterNot { policy.rules.blocks(it.title, it.author) })
+                } }
             .uiThrottle { prev, next ->
                 progressIsCritical(prev?.items, next?.items.orEmpty())
             }
 
     fun observeVideo(videoId: String): Flow<VideoDownloadUiState> =
         coordinator.observeVideo(videoId)
-            .map { DownloadUiMapper.video(videoId, it) }
+            .combine(KeywordFilters.state) { tasks, policy -> DownloadUiMapper.video(videoId,
+                tasks.filterNot { policy.rules.blocks(it.task.title, it.task.author) }) }
             .uiThrottle { prev, next ->
                 progressIsCritical(prev?.tasks, next.tasks)
             }
 
-    suspend fun enqueue(request: DownloadRequest, submissionId: String): EnqueueResult =
-        coordinator.enqueue(request, submissionId)
+    suspend fun enqueue(request: DownloadRequest, submissionId: String): EnqueueResult {
+        checkRequest(request)
+        return coordinator.enqueue(request, submissionId)
+    }
 
     suspend fun enqueueBatch(
         snapshot: BatchSnapshot,
@@ -77,7 +87,7 @@ class DownloadViewModel(
         submissionId: String,
     ): EnqueueResult {
         DownloadSnapshotGuard.validate(snapshot)?.let { throw IllegalArgumentException(it.message) }
-        return coordinator.enqueueBatch(snapshot, selection, submissionId)
+        return coordinator.enqueueBatch(snapshot, checkedSelection(snapshot, selection), submissionId)
     }
 
     fun validateSnapshot(snapshot: BatchSnapshot, payloadBytes: Int? = null): SnapshotReject? =
@@ -91,9 +101,13 @@ class DownloadViewModel(
     suspend fun loadCatalog(videoId: String, fresh: Boolean = false): CatalogState {
         val source = catalogs ?: return CatalogState.Failed(DownloadUnavailableReason.EXTRACTION_FAILED)
         return try {
-            CatalogState.Ready(if (fresh) source.refresh(videoId) else source.catalog(videoId))
+            val catalog = if (fresh) source.refresh(videoId) else source.catalog(videoId)
+            if (KeywordFilters.blocks(catalog.title, catalog.author)) CatalogState.Failed(DownloadUnavailableReason.KEYWORD_FILTERED)
+            else CatalogState.Ready(catalog)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: KeywordFilteredContentException) {
+            CatalogState.Failed(DownloadUnavailableReason.KEYWORD_FILTERED)
         } catch (failure: Exception) {
             val causes = generateSequence(failure as Throwable?) { it.cause }.toList()
             val reason = when {
@@ -112,6 +126,8 @@ class DownloadViewModel(
         }
 
     fun preview(catalog: DownloadCatalog, config: DownloadConfig): PreviewState {
+        if (KeywordFilters.blocks(catalog.title, catalog.author)) return PreviewState.Unavailable(
+            DownloadUnavailableReason.KEYWORD_FILTERED, "keyword_filtered")
         return when (val selection = DownloadSelector.select(catalog, config)) {
             is DownloadSelection.Ready -> PreviewState.Ready(
                 catalog = catalog,
@@ -124,11 +140,10 @@ class DownloadViewModel(
     }
 
     /**
-     * Final confirm only — opening the sheet or changing preview options must
-     * not call this. Mints a new [submissionId] so process-death restore cannot
-     * replay a submit.
+     * Final confirm only — opening the sheet or changing preview options must not call this. Mints a new [submissionId] so process-death restore cannot replay a submit.
      */
     suspend fun confirmSingle(request: DownloadRequest, persistPrefs: Boolean = true): EnqueueResult {
+        checkRequest(request)
         if (persistPrefs) prefs.setLastConfig(request.config)
         haptics?.perform(HapticsController.Event.CONFIRM)
         return coordinator.enqueue(request, UUID.randomUUID().toString())
@@ -140,9 +155,23 @@ class DownloadViewModel(
         persistPrefs: Boolean = true,
     ): EnqueueResult {
         DownloadSnapshotGuard.validate(snapshot)?.let { throw IllegalArgumentException(it.message) }
+        val checked = checkedSelection(snapshot, selection)
         if (persistPrefs) prefs.setLastConfig(snapshot.config)
         haptics?.perform(HapticsController.Event.CONFIRM)
-        return coordinator.enqueueBatch(snapshot, selection, UUID.randomUUID().toString())
+        return coordinator.enqueueBatch(snapshot, checked, UUID.randomUUID().toString())
+    }
+
+    private fun checkRequest(request: DownloadRequest) {
+        if (KeywordFilters.blocks(request.title, request.author)) throw KeywordFilteredContentException()
+    }
+
+    private fun checkedSelection(snapshot: BatchSnapshot, selection: BatchSelection): BatchSelection {
+        if (KeywordFilters.blocks(snapshot.name)) throw KeywordFilteredContentException()
+        val indexes = selection.indexes.filterTo(mutableSetOf()) { index ->
+            snapshot.items.getOrNull(index)?.let { !KeywordFilters.blocks(it.title, it.author) } ?: true
+        }
+        if (indexes.isEmpty() && selection.indexes.isNotEmpty()) throw KeywordFilteredContentException()
+        return selection.copy(indexes = indexes, configOverrides = selection.configOverrides.filterKeys { it in indexes })
     }
 
     fun pause(target: DownloadTarget) = viewModelScope.launch { coordinator.pause(target) }
@@ -181,7 +210,7 @@ class DownloadViewModel(
     fun setMaxConnections(value: Int) {
         val n = value.coerceIn(DownloadSettings.MIN_CONNECTIONS, DownloadSettings.MAX_CONNECTIONS)
         prefs.setMaxConnections(n)
-        downloadHttp?.let { com.hhst.youtubelite.downloader.net.DownloadHttpClients.setMaxConnections(it, n) }
+        downloadHttp?.let { DownloadHttpClients.setMaxConnections(it, n) }
     }
 
     sealed class PreviewState {

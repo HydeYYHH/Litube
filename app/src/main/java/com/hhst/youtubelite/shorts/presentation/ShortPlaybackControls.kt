@@ -8,8 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.player.surface.ErrorOverlay
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun ShortPlaybackControls(
@@ -61,7 +63,7 @@ internal fun ShortPlaybackControls(
     LaunchedEffect(active, paused, buffering, error, notice) {
         pauseVisible = false
         if (active && paused && !buffering && error == null && notice == null) {
-            kotlinx.coroutines.delay(120)
+            delay(120)
             pauseVisible = true
         }
     }
@@ -124,7 +126,7 @@ internal fun ShortPlaybackControls(
                     .background(Color.Black.copy(alpha = 0.65f), CircleShape)
                     .padding(horizontal = 16.dp, vertical = 8.dp).testTag("short-speed-hold"))
         } else if (error != null && active) {
-            com.hhst.youtubelite.player.surface.ErrorOverlay(
+            ErrorOverlay(
                 message = error, onRetry = onRetry, onDetails = onDetails, modifier = Modifier.align(Alignment.Center))
         } else if (notice != null && active) {
             Text(notice, color = Color.White, textAlign = TextAlign.Center,

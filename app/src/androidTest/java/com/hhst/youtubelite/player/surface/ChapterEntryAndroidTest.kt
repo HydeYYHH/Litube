@@ -1,22 +1,23 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.surface
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -25,8 +26,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.extractor.Chapter
 import com.hhst.youtubelite.player.PlayerUiState
@@ -38,10 +40,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-/**
- * The chapter pill, countdown and subtitles anchor to the measured track
- * line, not to a hardcoded bar height; these checks read real coordinates.
- */
+/** The chapter pill, countdown and subtitles anchor to the measured track line, not a hardcoded bar height; these checks read real coordinates. */
 class ChapterEntryAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<PlayerTestActivity>()
 
@@ -78,8 +77,7 @@ class ChapterEntryAndroidTest {
     private fun trackLineY(): Float {
         val bar = compose.onNodeWithContentDescription(compose.activity.getString(R.string.player_time_bar))
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        // The semantics node covers the full 48 dp hit canvas; the visible
-        // track is drawn at the canvas middle.
+        // The semantics node covers the full 48 dp hit canvas; the visible track is drawn at the canvas middle.
         return (bar.top + bar.bottom) / 2f
     }
 
@@ -105,7 +103,6 @@ class ChapterEntryAndroidTest {
         val track = trackLineY()
         val chip = compose.onNodeWithTag("player-chapter-entry").assertIsDisplayed()
             .fetchSemanticsNode().boundsInRoot
-        // Current chapter at 4_272 s is "Welcome" (starts 3_600 s).
         compose.onNodeWithText("Welcome").assertIsDisplayed()
         assertTrue("Chapter chip sits below the track", chip.top >= track - 1)
         val skipTouch = compose.onNodeWithTag("player-sponsor-countdown")
@@ -170,8 +167,8 @@ class ChapterEntryAndroidTest {
             }
         } }
         compose.onNodeWithTag("chapter-artwork-0", useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("0:00 – 0:10").assertIsDisplayed()
-        compose.onNodeWithText("0:10 – 0:30").assertIsDisplayed()
+        compose.onNodeWithText("0:00").assertIsDisplayed()
+        compose.onNodeWithText("0:10").assertIsDisplayed()
         compose.onNodeWithTag("chapter-row-10").performClick()
         assertEquals(10_000L, sought)
     }

@@ -2,11 +2,7 @@ package com.hhst.youtubelite.player.datasource
 
 import com.hhst.youtubelite.extractor.Subtitle
 
-/**
- * Caption pick by concrete track identity (`en|manual` / `en|auto`). A
- * language-only preferred value is the pre-identity pref: human captions
- * for that language, then auto-generated.
- */
+/** Caption pick by concrete track identity (`en|manual` / `en|auto`); a language-only pref is pre-identity: human captions then auto-generated. */
 object SubtitleSelection {
 
     private const val AUTO = "auto"

@@ -2,10 +2,7 @@ package com.hhst.youtubelite.extractor
 
 import android.util.LruCache
 
-/**
- * In-memory LRU [Cache]: interface writes use the shared [CacheTtl];
- * [LayeredCache] promotions inherit the disk entry's remaining lifetime.
- */
+/** In-memory LRU [Cache]: interface writes use the shared [CacheTtl]; [LayeredCache] promotions inherit the disk entry's remaining lifetime. */
 class MemCache(
     maxEntries: Int = DEFAULT_MAX,
 ) : Cache {

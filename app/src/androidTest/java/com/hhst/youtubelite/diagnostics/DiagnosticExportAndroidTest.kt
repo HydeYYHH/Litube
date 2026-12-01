@@ -1,22 +1,38 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.diagnostics
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.PreferenceJsonCache
+import com.hhst.youtubelite.core.PreferenceStore
+import com.hhst.youtubelite.extractor.EjsRuntimeProcess
 import com.hhst.youtubelite.extractor.ExtractionContext
 import com.hhst.youtubelite.extractor.ExtractionDiagnostics
+import com.hhst.youtubelite.extractor.ExtractionTestActivity
 import com.hhst.youtubelite.extractor.ExtractionTransport
+import com.hhst.youtubelite.extractor.RemoteEjsRuntime
 import com.hhst.youtubelite.extractor.WebAccount
 import com.hhst.youtubelite.extractor.YoutubeWebSession
-import com.hhst.youtubelite.extractor.ExtractionTestActivity
-import com.hhst.youtubelite.extractor.RemoteEjsRuntime
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -25,15 +41,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
-import java.io.IOException
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.zip.ZipFile
 
 class DiagnosticExportAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ExtractionTestActivity::class.java)
@@ -42,8 +53,8 @@ class DiagnosticExportAndroidTest {
         YoutubeWebSession("fixture", WebAccount.ANONYMOUS, 0, null, null, null, null, "fixture", 0,
             null, "offline", JsonObject(emptyMap()), { "" }),
         object : ExtractionTransport {
-            override fun get(context: com.hhst.youtubelite.extractor.ExtractionContext, url: String, headers: Map<String, List<String>>) = throw IOException("JS_NO_NETWORK")
-            override fun post(context: com.hhst.youtubelite.extractor.ExtractionContext, url: String, headers: Map<String, List<String>>, body: ByteArray) = throw IOException("JS_NO_NETWORK")
+            override fun get(context: ExtractionContext, url: String, headers: Map<String, List<String>>) = throw IOException("JS_NO_NETWORK")
+            override fun post(context: ExtractionContext, url: String, headers: Map<String, List<String>>, body: ByteArray) = throw IOException("JS_NO_NETWORK")
         }, false, false, true, "",
         System.nanoTime() + TimeUnit.SECONDS.toNanos(20), { true }, ExtractionDiagnostics().scoped(context))
 
@@ -51,7 +62,7 @@ class DiagnosticExportAndroidTest {
         .filter { it.isNotBlank() }.map { DiagnosticJson.json.parseToJsonElement(it) as JsonObject }
 
     @Test fun unresponsiveSnapshotProviderYieldsAPartialArchive() {
-        val release = java.util.concurrent.CountDownLatch(1)
+        val release = CountDownLatch(1)
         AppLog.registerSnapshot("blocked-fixture") {
             while (release.count > 0) {
                 try { release.await() } catch (_: InterruptedException) { }
@@ -74,10 +85,10 @@ class DiagnosticExportAndroidTest {
     }
 
     @Test fun corruptStorageRetainsFailureWithoutTheCachedBody() {
-        val store = com.hhst.youtubelite.core.PreferenceStore.of(app, "diagnostic-corruption-fixture")
+        val store = PreferenceStore.of(app, "diagnostic-corruption-fixture")
         try {
             store.putString("diagnostic_fixture:value", "{private-cache-content")
-            assertNull(com.hhst.youtubelite.core.PreferenceJsonCache(store).get("diagnostic_fixture:value", String::class.java))
+            assertNull(PreferenceJsonCache(store).get("diagnostic_fixture:value", String::class.java))
             ExtractionDiagnostics().event("fixture_cache_lookup", "ENGINE", "HIT", 0, 0)
             ZipFile(AppLog.export(app)).use { zip ->
                 val timeline = rows(zip, "timeline.jsonl")
@@ -91,11 +102,10 @@ class DiagnosticExportAndroidTest {
     }
 
     @Test fun exportFlushesBusyEjsThroughControlChannelAndKeepsAllModules() {
-        // The remote EJS runtime only exists where the WebView data-directory
-        // isolation is supported; the scenario cannot start below that.
-        org.junit.Assume.assumeTrue(
-            com.hhst.youtubelite.extractor.EjsRuntimeProcess.canIsolate(
-                androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()))
+        // Remote EJS needs WebView data-directory isolation; scenario can't start below that.
+        Assume.assumeTrue(
+            EjsRuntimeProcess.canIsolate(
+                ApplicationProvider.getApplicationContext<Context>()))
         val root = DiagnosticContext(videoId = "Wh9klmWAm5s", taskId = "diagnostic-fixture", generation = 7)
         val executor = Executors.newSingleThreadExecutor()
         RemoteEjsRuntime(app, "diagnostic-fixture").use { runtime ->
@@ -131,7 +141,7 @@ class DiagnosticExportAndroidTest {
                     assertTrue(summary.contains("Wh9klmWAm5s")); assertTrue(summary.contains("timeline.jsonl:"))
                 }
                 // Preserve the validation artifact even when Android evicts cache on a full emulator.
-                archive.copyTo(java.io.File(app.filesDir, "diagnostic-validation-export.zip"), overwrite = true)
+                archive.copyTo(File(app.filesDir, "diagnostic-validation-export.zip"), overwrite = true)
                 assertEquals("done", busy.get(15, TimeUnit.SECONDS))
             } finally { executor.shutdownNow() }
         }
@@ -166,9 +176,9 @@ class DiagnosticExportAndroidTest {
         }
     }
 
-    private class StalledBodyServer : java.io.Closeable {
-        private val socket = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
-        private val release = java.util.concurrent.CountDownLatch(1)
+    private class StalledBodyServer : Closeable {
+        private val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        private val release = CountDownLatch(1)
         private val executor = Executors.newSingleThreadExecutor()
         private val serving = executor.submit {
             socket.accept().use { connection ->

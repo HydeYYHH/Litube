@@ -115,10 +115,7 @@ object DownloadRangeParser {
 
     enum class Decision { MATCH, FULL_FALLBACK, INVALID }
 
-    /**
-     * 200 is accepted only when the body can be proven to be the requested
-     * chunk; otherwise the component falls back to a full-stream download.
-     */
+    /** 200 is accepted only when the body can be proven to be the requested chunk; otherwise fall back to a full-stream download. */
     fun decide(
         code: Int,
         requestedStart: Long,

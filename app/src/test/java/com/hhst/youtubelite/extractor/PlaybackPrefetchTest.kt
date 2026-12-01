@@ -2,6 +2,8 @@ package com.hhst.youtubelite.extractor
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -99,5 +101,18 @@ class PlaybackPrefetchTest {
         assertSame(preparation.extraction.stream, playback.stream)
         preparation.cancel()
         playback.stream.await()
+    }
+
+    @Test fun unrequestedChaptersDoNotRetainSettledMediaExtractions() = runTest {
+        val extractor = Extractor(cache(), this)
+        val first = extractor.extract(id, demand = demand)
+        runCurrent()
+        assertFalse(first.chapters.done)
+
+        val replay = extractor.extract(id, demand = demand)
+        assertNotSame(first.stream, replay.stream)
+        replay.stream.await()
+        replay.metadata.await()
+        assertFalse(replay.chapters.done)
     }
 }

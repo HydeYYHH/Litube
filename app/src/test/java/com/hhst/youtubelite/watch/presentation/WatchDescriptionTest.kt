@@ -53,8 +53,7 @@ class WatchDescriptionTest {
     }
 
     @Test fun clockDigitsDoNotBecomeTimestamps() {
-        // The 12:60:30-style rejects keep dense digit runs out of the timestamp lane;
-        // inside a URL the URL match always wins.
+        // The 12:60:30-style rejects keep dense digit runs out of the timestamp lane; inside a URL the URL match always wins.
         val segments = parseDescription("Ratio 1:2345 stays plain https://x.test/a/1:23/b.")
         assertTrue(segments.none { it is DescriptionSegment.Timestamp })
     }

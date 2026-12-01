@@ -1,12 +1,15 @@
 package com.hhst.youtubelite.post
 
+import android.view.KeyEvent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.comments.domain.CommentAction
 import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
+import com.hhst.youtubelite.comments.domain.CommentTarget
 import com.hhst.youtubelite.post.domain.PostDetailNavigationRequest
 import com.hhst.youtubelite.post.domain.PostIdentity
 import com.hhst.youtubelite.post.domain.PostMenuAction
@@ -80,7 +83,7 @@ class PostDetailHostAndroidTest {
 
         compose.onNodeWithTag("post-detail-more").performClick()
         awaitNode("post-detail-menu")
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
         compose.waitUntil(5_000) { nodeCount("post-detail-menu") == 0 }
         compose.onNodeWithTag("post-detail-page").assertIsDisplayed()
@@ -96,8 +99,7 @@ class PostDetailHostAndroidTest {
 
         host.recreate()
         awaitNode("post-detail-page")
-        // The list may restore the scrolled-to-images position; await the element the assertion
-        // reads instead of the body, which can be above the composed window.
+        // List may restore scroll; await the counter the assertion reads, not the off-window body.
         awaitNode("post-image-counter")
         assertEquals("The selected image must survive recreation", swiped, counter())
     }
@@ -118,12 +120,12 @@ class PostDetailHostAndroidTest {
         compose.waitUntil(10_000) {
             var request: CommentNavigationRequest? = null
             host.onActivity { request = it.lastCommentRequest }
-            request == CommentNavigationRequest.SubmitReply(com.hhst.youtubelite.comments.domain.CommentTarget.Post(PostIdentity("studio", "post")), "p1", "p1", "Great update")
+            request == CommentNavigationRequest.SubmitReply(CommentTarget.Post(PostIdentity("studio", "post")), "p1", "p1", "Great update")
         }
         host.onActivity {
             assertEquals(PostIdentity("studio", "post"), it.postIdentity)
             assertEquals("post", it.postIdentity.postId)
-            assertEquals(com.hhst.youtubelite.comments.domain.CommentTarget.Post(it.postIdentity), it.lastCommentRequest?.target)
+            assertEquals(CommentTarget.Post(it.postIdentity), it.lastCommentRequest?.target)
             assertEquals("", it.lastCommentRequest?.videoId)
         }
         compose.onNodeWithTag("comments-panel").assertExists()
@@ -134,7 +136,7 @@ class PostDetailHostAndroidTest {
         scrollToFeedback()
         compose.onNodeWithTag("post-detail-comments").performClick()
         awaitNode("comments-list")
-        host.onActivity { it.postCommentsViewModel.onAction(com.hhst.youtubelite.comments.domain.CommentAction.Compose) }
+        host.onActivity { it.postCommentsViewModel.onAction(CommentAction.Compose) }
         awaitNode("comment-composer")
         host.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithTag("comment-composer").assertDoesNotExist()

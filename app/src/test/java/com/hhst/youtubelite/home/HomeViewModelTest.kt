@@ -1,18 +1,37 @@
 package com.hhst.youtubelite.home
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.core.ContentSnapshots
+import com.hhst.youtubelite.data.media.MediaAvatarDirectory
+import com.hhst.youtubelite.data.media.MediaClient
+import com.hhst.youtubelite.data.media.MediaException
 import com.hhst.youtubelite.home.data.*
 import com.hhst.youtubelite.home.domain.*
 import com.hhst.youtubelite.home.presentation.HomeViewModel
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveDestination
+import com.hhst.youtubelite.saves.domain.SaveRepository
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.core.AppNotice
-import okhttp3.ResponseBody.Companion.toResponseBody
+import com.hhst.youtubelite.home.presentation.HomeSnapshotIdentity
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModelTest {
@@ -23,17 +42,17 @@ class HomeViewModelTest {
         feedbackGeneration = 7, menuEndpoint = FeedMenuEndpoint("menu", id))
 
     @Test fun homeRecoversMissingChannelBeforeRequestingItsAvatar() = runTest {
-        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val calls = AtomicInteger()
         val menu = """{"content":{"engagementPanelSectionListRenderer":{"content":{"listViewModel":{"listItems":[{"listItemViewModel":{"onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UCabc"}}}}}]}}}}}"""
         val artwork = "https://yt3.googleusercontent.com/avatar"
         val header = """{"header":{"musicVisualHeaderRenderer":{"foregroundThumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"$artwork"}]}}}}}}"""
-        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
             calls.incrementAndGet()
             val body = if (chain.request().url.encodedPath.endsWith("get_panel")) menu else header
-            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(200).message("test").body(body.toResponseBody()).build()
         }.build()
-        val directory = com.hhst.youtubelite.data.media.MediaAvatarDirectory(com.hhst.youtubelite.data.media.MediaClient(http))
+        val directory = MediaAvatarDirectory(MediaClient(http))
         try {
             val card = menuVideo().copy(channelId = "", avatar = null)
             val repo = object : HomeRepository {
@@ -42,7 +61,7 @@ class HomeViewModelTest {
             val vm = HomeViewModel(repo, SavedStateHandle(), loadOnStart = true, avatars = directory)
             runCurrent()
             runBlocking { withTimeout(5_000) {
-                directory.channel(card.id, com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint("menu", card.id))
+                directory.channel(card.id, MenuEndpoint("menu", card.id))
                 directory.avatar("UCabc")
             } }
             runCurrent()
@@ -184,29 +203,38 @@ class HomeViewModelTest {
     }
 
     @Test fun coldStartPaintsTheCapturedSnapshotAndTheLiveLoadReplacesIt() = runTest {
-        // Unconfined Main keeps seeding, load and paint synchronous; no scheduler pumping.
+        // The complete display snapshot has no action tokens or pagination authority.
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        val dir = java.nio.file.Files.createTempDirectory("content-snapshots").toFile()
-        val store = com.hhst.youtubelite.core.ContentSnapshots(dir)
-        store.write("home", "visitor", "All", listOf(
-            FeedItem.Video("cached-1", "Cached", "Blender", "1K views", "bunny", "9:56", "blender")), FeedItem.Video::class.java)
-        val vm = HomeViewModel(repository { _, _ ->
+        val dir = Files.createTempDirectory("content-snapshots").toFile()
+        val store = ContentSnapshots(dir)
+        val snapshotIdentity = HomeSnapshotIdentity("visitor")
+        store.write(HomeSnapshotIdentity.KIND, "visitor", snapshotIdentity.query("All"), listOf<FeedItem>(
+            FeedItem.Video("cached-1", "Cached", "Blender", "1K views", "bunny", "9:56", "blender")), FeedItem::class.java)
+        var shouldFail = true
+        val offlineVm = HomeViewModel(repository { _, _ ->
+            if (shouldFail) throw IllegalStateException("offline")
+            HomePage(listOf(FeedItem.Video("live-1", "Live", "Blender", "2K views", "bunny", "9:56", "blender")))
+        }, SavedStateHandle(), loadOnStart = false, snapshots = store, seedDispatcher = UnconfinedTestDispatcher())
+        assertTrue(offlineVm.uiState.value.content is HomeContent.Empty)
+        offlineVm.onAction(HomeAction.Refresh)
+        val fallback = offlineVm.uiState.value.content as HomeContent.Feed
+        assertEquals(listOf("cached-1"), fallback.page.items.map { it.id })
+        assertTrue(fallback.refreshFailed)
+        shouldFail = false
+        val onlineVm = HomeViewModel(repository { _, _ ->
             HomePage(listOf(FeedItem.Video("live-1", "Live", "Blender", "2K views", "bunny", "9:56", "blender")))
         }, SavedStateHandle(), snapshots = store, seedDispatcher = UnconfinedTestDispatcher())
-        val seeded = vm.uiState.value.content as HomeContent.Feed
-        assertEquals(listOf("cached-1"), seeded.page.items.map { it.id })
-        assertTrue(seeded.refreshing)
-        assertNull(seeded.page.nextKey)
-        vm.onAction(HomeAction.Refresh)
+        assertTrue(onlineVm.uiState.value.content is HomeContent.Empty)
+        onlineVm.onAction(HomeAction.Refresh)
         // The persisted snapshot write hops to real IO; wait for it before reading the store.
         val writeDeadline = System.currentTimeMillis() + 5_000
         while (System.currentTimeMillis() < writeDeadline &&
-            store.read("home", "visitor", "All", FeedItem.Video::class.java
+            store.read(HomeSnapshotIdentity.KIND, "visitor", snapshotIdentity.query("All"), FeedItem::class.java
             )?.map { it.id }?.singleOrNull() != "live-1") Thread.sleep(20)
-        val live = vm.uiState.value.content as HomeContent.Feed
+        val live = onlineVm.uiState.value.content as HomeContent.Feed
         assertEquals(listOf("live-1"), live.page.items.map { it.id })
-        assertEquals(listOf("live-1"), store.read("home", "visitor", "All",
-            FeedItem.Video::class.java
+        assertEquals(listOf("live-1"), store.read(HomeSnapshotIdentity.KIND, "visitor", snapshotIdentity.query("All"),
+            FeedItem::class.java
         )!!.map { it.id })
         dir.deleteRecursively()
     }
@@ -230,7 +258,7 @@ class HomeViewModelTest {
     }
 
     @Test fun aUserRefreshNeverRestartsAnInFlightRequest() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         var loads = 0
         val vm = HomeViewModel(repository { _, _ ->
             loads++
@@ -253,12 +281,12 @@ class HomeViewModelTest {
     }
 
     private class FakeSaveRepository(
-        var choicesResult: List<com.hhst.youtubelite.saves.domain.SaveChoice> = listOf(
-            com.hhst.youtubelite.saves.domain.SaveChoice("WL", "Watch later", false),
+        var choicesResult: List<SaveChoice> = listOf(
+            SaveChoice("WL", "Watch later", false),
         ),
         var choicesError: Exception? = null,
         var writeError: Exception? = null,
-    ) : com.hhst.youtubelite.saves.domain.SaveRepository {
+    ) : SaveRepository {
         val writes = ArrayList<Triple<String, String, Boolean>>()
         var watchLaterCalls = 0
         override suspend fun choices(videoId: String) = choicesError?.let { throw it } ?: choicesResult
@@ -270,9 +298,9 @@ class HomeViewModelTest {
             writeError?.let { throw it }
             watchLaterCalls++
         }
-        override suspend fun create(title: String, description: String, videoId: String): com.hhst.youtubelite.saves.domain.SaveChoice {
+        override suspend fun create(title: String, description: String, videoId: String): SaveChoice {
             writeError?.let { throw it }
-            return com.hhst.youtubelite.saves.domain.SaveChoice("PLnew", title, true)
+            return SaveChoice("PLnew", title, true)
         }
         override suspend fun savePlaylistToLibrary(playlistId: String) {
             writeError?.let { throw it }
@@ -298,7 +326,7 @@ class HomeViewModelTest {
     }
 
     @Test fun failedChoicesOfferRetryAndKeepTheSheetOpen() = runTest {
-        val saves = FakeSaveRepository(choicesError = java.io.IOException("offline"))
+        val saves = FakeSaveRepository(choicesError = IOException("offline"))
         val vm = liveSaveViewModel(saves)
         vm.onAction(HomeAction.OpenMenu("bunny"))
         vm.onAction(HomeAction.MenuSelected(FeedMenuAction.SaveToPlaylist))
@@ -314,7 +342,7 @@ class HomeViewModelTest {
     }
 
     @Test fun guestSaveClosesTheSheetAndRequestsSignIn() = runTest {
-        val saves = FakeSaveRepository(choicesError = com.hhst.youtubelite.watch.domain.SignInRequiredException())
+        val saves = FakeSaveRepository(choicesError = SignInRequiredException())
         val vm = liveSaveViewModel(saves)
         vm.onAction(HomeAction.OpenMenu("bunny"))
         vm.onAction(HomeAction.MenuSelected(FeedMenuAction.SaveToPlaylist))
@@ -361,7 +389,7 @@ class HomeViewModelTest {
             override suspend fun loadHome(filter: String, continuation: String?) = HomePage(listOf(
                 FeedItem.Video("a", "A", "Blender", "1 view", "a", "1:00", "blender", notInterestedToken = "token-a", feedbackGeneration = 1),
             ))
-            override suspend fun feedback(video: FeedItem.Video, action: FeedMenuAction) { throw java.io.IOException("offline") }
+            override suspend fun feedback(video: FeedItem.Video, action: FeedMenuAction) { throw IOException("offline") }
         }
         val vm = HomeViewModel(repo, SavedStateHandle(), saveRepository = FakeSaveRepository())
         vm.updateSession(true, 1)
@@ -387,7 +415,7 @@ class HomeViewModelTest {
     }
 
     @Test fun repeatedFeedbackClicksSendOneRequestAndStaleResultsNeverLand() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         var calls = 0
         val repo = object : HomeRepository {
             override suspend fun loadHome(filter: String, continuation: String?) = HomePage(listOf(
@@ -537,7 +565,7 @@ class HomeViewModelTest {
         assertEquals(HomeOverlay.Save("bunny"), vm.uiState.value.overlay)
         assertNull(withTimeoutOrNull(1) { vm.navigationRequests.first() })
         vm.onAction(HomeAction.SaveDestinationSelected(
-            com.hhst.youtubelite.saves.domain.SaveDestination.Playlist("LL", "Liked videos")))
+            SaveDestination.Playlist("LL", "Liked videos")))
         assertEquals(HomeNavigationRequest.SaveToPlaylist("bunny", "LL", "Liked videos"), vm.navigationRequests.first())
         assertEquals(HomeOverlay.None, vm.uiState.value.overlay)
         vm.onAction(HomeAction.OpenMenu("bunny"))
@@ -609,9 +637,9 @@ class HomeViewModelTest {
             if (challenged) FixtureHomeRepository.samplePage()
             else {
                 challenged = true
-                throw com.hhst.youtubelite.data.media.MediaException(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                        com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION,
+                throw MediaException(
+                    RequestError(
+                        RequestFailure.VERIFICATION,
                         "traffic_challenge", 302, detail = "https://www.google.com/sorry/index?q=x"))
             }
         }, SavedStateHandle(), loadOnStart = true)
@@ -627,9 +655,9 @@ class HomeViewModelTest {
 
     @Test fun ordinaryFailuresNeverReportVerification() = runTest {
         val vm = HomeViewModel(repository { _, _ ->
-            throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.HTTP, "http_429", 429))
+            throw MediaException(
+                RequestError(
+                    RequestFailure.HTTP, "http_429", 429))
         }, SavedStateHandle(), loadOnStart = true)
         advanceUntilIdle()
         assertEquals(HomeContent.Failed, vm.uiState.value.content)
@@ -640,9 +668,9 @@ class HomeViewModelTest {
         var calls = 0
         val url = "https://www.google.com/sorry/index?q=old-account"
         val vm = HomeViewModel(repository { _, _ ->
-            if (++calls == 1) throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION, "traffic_challenge", detail = url))
+            if (++calls == 1) throw MediaException(
+                RequestError(
+                    RequestFailure.VERIFICATION, "traffic_challenge", detail = url))
             FixtureHomeRepository.samplePage()
         }, SavedStateHandle(), loadOnStart = true)
         vm.updateSession(true, 1)
@@ -657,16 +685,20 @@ class HomeViewModelTest {
     }
 
     @Test fun asynchronousSnapshotPaintsWhileAutomaticLoadIsPending() = runTest {
-        val directory = java.nio.file.Files.createTempDirectory("home-seed").toFile()
-        val store = com.hhst.youtubelite.core.ContentSnapshots(directory)
+        val directory = Files.createTempDirectory("home-seed").toFile()
+        val store = ContentSnapshots(directory)
         val row = FeedItem.Video("cached", "Cached", "Author", "1K views", "bunny", "1:00", "blender")
-        store.write("home", "visitor", "All", listOf(row), FeedItem.Video::class.java)
-        val response = kotlinx.coroutines.CompletableDeferred<HomePage>()
+        val snapshotIdentity = HomeSnapshotIdentity("visitor")
+        store.write(HomeSnapshotIdentity.KIND, "visitor", snapshotIdentity.query("All"), listOf<FeedItem>(row), FeedItem::class.java)
+        val response = CompletableDeferred<HomePage>()
         try {
             val vm = HomeViewModel(repository { _, _ -> response.await() }, SavedStateHandle(), loadOnStart = true,
                 snapshots = store, seedDispatcher = StandardTestDispatcher(testScheduler))
             runCurrent()
-            assertEquals(listOf(row), (vm.uiState.value.content as HomeContent.Feed).page.items)
+            val cached = vm.uiState.value.content as HomeContent.Feed
+            assertEquals(listOf("cached"), cached.page.items.map { it.id })
+            assertTrue(cached.refreshing)
+            assertNull(cached.page.nextKey)
             response.complete(HomePage(emptyList()))
             advanceUntilIdle()
             assertTrue(vm.uiState.value.content is HomeContent.Empty)

@@ -1,22 +1,23 @@
 package com.hhst.youtubelite.data.media
 
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
-import com.liskovsoft.youtubeapi.videoinfo.V2.Account
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
 import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
-import com.liskovsoft.youtubeapi.videoinfo.V2.SignInClient
-import com.liskovsoft.youtubeapi.videoinfo.V2.WatchHistory
+import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import okhttp3.ResponseBody.Companion.toResponseBody
 
 class WatchTimeReporterTest {
 
@@ -34,9 +35,7 @@ class WatchTimeReporterTest {
         hangRequests = false
         fakeNow.set(0)
         MediaSession.initialize(MemoryAuthStore())
-        MediaSession.completeSignIn(SignInClient("id", "secret", "device"),
-            AccessToken("access", "refresh", 4_000_000_000_000),
-            listOf(Account("owner", "Owner", null, null, selected = true, disabled = false, pageId = null)))
+        signInTestAccount()
         requests.clear()
     }
 
@@ -46,10 +45,10 @@ class WatchTimeReporterTest {
     }
 
     private fun reporter(loadAccountTracking: (String, RequestContext, HttpClient) -> PlayerTracking = { _, _, _ -> tracking }): WatchTimeReporter {
-        val client = MediaClient(okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+        val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             requests.add(HttpRequest(chain.request().method, chain.request().url.toString()))
             if (hangRequests) Thread.sleep(2_000)
-            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(if (failRequests) 500 else 200).message("X").body("".toResponseBody()).build()
         }.build(), { MediaSession.snapshot() })
         return WatchTimeReporter(client, CoroutineScope(Dispatchers.Default), now = fakeNow::get,
@@ -59,7 +58,7 @@ class WatchTimeReporterTest {
     private fun awaitRequests(count: Int) {
         val deadline = System.currentTimeMillis() + 5_000
         while (requests.size < count && System.currentTimeMillis() < deadline) Thread.sleep(20)
-        kotlinx.coroutines.runBlocking { activeReporter?.awaitPendingReport() }
+        runBlocking { activeReporter?.awaitPendingReport() }
         assertEquals(count, requests.size)
     }
 
@@ -76,7 +75,7 @@ class WatchTimeReporterTest {
         awaitRequests(2)
     }
 
-    @Test fun aFailedTailRetriesAfterSwitchingToAnotherVideo() = kotlinx.coroutines.runBlocking {
+    @Test fun aFailedTailRetriesAfterSwitchingToAnotherVideo() = runBlocking {
         val reporter = reporter()
         reporter.watch("first", tracking)
         reporter.tick(0, 30_000, true)
@@ -217,7 +216,7 @@ class WatchTimeReporterTest {
         reporter.stop()
     }
 
-    @Test fun anonymousSuccessSignalsARefreshOnlyAfterAWatchedInterval() = kotlinx.coroutines.runBlocking {
+    @Test fun anonymousSuccessSignalsARefreshOnlyAfterAWatchedInterval() = runBlocking {
         MediaSession.initialize(MemoryAuthStore()) { false }
         MediaSession.rememberVisitor("visitor", MediaSession.snapshot().generation)
         val reporter = reporter()
@@ -233,7 +232,7 @@ class WatchTimeReporterTest {
         reporter.stop()
     }
 
-    @Test fun seekDuringBackoffReanchorsWithoutResettingTheRetryDeadline() = kotlinx.coroutines.runBlocking {
+    @Test fun seekDuringBackoffReanchorsWithoutResettingTheRetryDeadline() = runBlocking {
         val reporter = reporter()
         reporter.watch("video", tracking)
         reporter.tick(0, 200_000, true, discontinuityEpoch = 0)
@@ -256,7 +255,7 @@ class WatchTimeReporterTest {
         assertTrue(requests.last().url.contains("et=90.0"))
     }
 
-    @Test fun seekingBeforePlaybackDoesNotCreateAView() = kotlinx.coroutines.runBlocking {
+    @Test fun seekingBeforePlaybackDoesNotCreateAView() = runBlocking {
         val reporter = reporter()
         reporter.watch("video", tracking)
         reporter.tick(80_000, 200_000, false, discontinuityEpoch = 1)
@@ -268,7 +267,7 @@ class WatchTimeReporterTest {
         assertTrue(requests.last().url.contains("cmt=81.0"))
     }
 
-    @Test fun anotherVideosSeekDoesNotMoveTheActiveWatchAnchor() = kotlinx.coroutines.runBlocking {
+    @Test fun anotherVideosSeekDoesNotMoveTheActiveWatchAnchor() = runBlocking {
         val reporter = reporter()
         reporter.watch("video", tracking)
         reporter.tick(5_000, 200_000, true)
@@ -303,7 +302,7 @@ class WatchTimeReporterTest {
         assertEquals(0, requests.size)
     }
 
-    @Test fun signedInPlaybackResolvesAccountTrackingOnceInsteadOfUsingAnonymousEndpoints() = kotlinx.coroutines.runBlocking {
+    @Test fun signedInPlaybackResolvesAccountTrackingOnceInsteadOfUsingAnonymousEndpoints() = runBlocking {
         var resolutions = 0
         val accountTracking = PlayerTracking(tracking.playbackUrl + "&source=account", tracking.watchTimeUrl + "&source=account")
         val reporter = reporter { _, context, _ ->
@@ -322,8 +321,8 @@ class WatchTimeReporterTest {
         assertTrue(requests.all { it.url.contains("source=account") && it.url.contains("ver=2") })
     }
 
-    @Test fun aFailedAccountTrackingReadDoesNotFallBackToAnonymousEndpoints() = kotlinx.coroutines.runBlocking {
-        val reporter = reporter { _, _, _ -> throw java.io.IOException("offline") }
+    @Test fun aFailedAccountTrackingReadDoesNotFallBackToAnonymousEndpoints() = runBlocking {
+        val reporter = reporter { _, _, _ -> throw IOException("offline") }
         reporter.watch("video", tracking)
         reporter.tick(0, 100_000, true)
         reporter.awaitPendingReport()
@@ -337,7 +336,7 @@ class WatchTimeReporterTest {
         Thread.sleep(300)
         assertTrue(requests.isEmpty())
     }
-    @Test fun switchingVideosFlushesTheObservedShortTailWithItsOwnNonce() = kotlinx.coroutines.runBlocking {
+    @Test fun switchingVideosFlushesTheObservedShortTailWithItsOwnNonce() = runBlocking {
         val reporter = reporter()
         reporter.watch("first", tracking)
         reporter.tick(0, 30_000, true)
@@ -355,7 +354,7 @@ class WatchTimeReporterTest {
         assertNotEquals(nonce(first.first().url), nonce(requests.single { it.url.contains("docid=second") }.url))
     }
 
-    @Test fun pausingFlushesTheTailWithoutRepeatingIt() = kotlinx.coroutines.runBlocking {
+    @Test fun pausingFlushesTheTailWithoutRepeatingIt() = runBlocking {
         val reporter = reporter()
         reporter.watch("video", tracking)
         reporter.tick(0, 30_000, true)
@@ -369,7 +368,7 @@ class WatchTimeReporterTest {
         assertTrue(requests.last().url.contains("et=2.5"))
     }
 
-    @Test fun shortIntervalsOnBothSidesOfASeekNeverIncludeTheSkippedSpan() = kotlinx.coroutines.runBlocking {
+    @Test fun shortIntervalsOnBothSidesOfASeekNeverIncludeTheSkippedSpan() = runBlocking {
         val reporter = reporter()
         reporter.watch("video", tracking)
         reporter.tick(0, 100_000, true, discontinuityEpoch = 0)
@@ -385,7 +384,7 @@ class WatchTimeReporterTest {
         assertTrue(intervals[1].url.contains("st=50.0") && intervals[1].url.contains("et=54.0"))
     }
 
-    @Test fun anEndedShortReportsItsLastInterval() = kotlinx.coroutines.runBlocking {
+    @Test fun anEndedShortReportsItsLastInterval() = runBlocking {
         val reporter = reporter()
         reporter.watch("video", tracking)
         reporter.tick(0, 5_000, true)

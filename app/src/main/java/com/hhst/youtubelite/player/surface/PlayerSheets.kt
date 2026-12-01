@@ -1,27 +1,25 @@
 package com.hhst.youtubelite.player.surface
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBarsPadding
-import com.hhst.youtubelite.ui.components.watchSheetHeight
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -30,28 +28,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hhst.youtubelite.R
-import com.hhst.youtubelite.ui.theme.SettingsTokens
 import com.hhst.youtubelite.downloader.ui.DownloadEntries
 import com.hhst.youtubelite.downloader.ui.DownloadUi
 import com.hhst.youtubelite.extractor.VideoId
 import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.player.QueueItem
 import com.hhst.youtubelite.player.engine.LoopMode
-import com.hhst.youtubelite.ui.components.audioTrackLabel
+import com.hhst.youtubelite.player.engine.PlaybackDiagnostics
 import com.hhst.youtubelite.ui.components.AppSheetHandle
+import com.hhst.youtubelite.ui.components.audioTrackLabel
+import com.hhst.youtubelite.ui.components.watchSheetHeight
+import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.rememberHapticAction
 import com.hhst.youtubelite.ui.theme.AppStyle
+import com.hhst.youtubelite.ui.theme.SettingsTokens
 
+import kotlinx.coroutines.flow.StateFlow
 sealed interface PlayerSheet {
     data object More : PlayerSheet
     data object SubtitleStyle : PlayerSheet
@@ -69,17 +71,14 @@ sealed interface PlayerDialog {
     data object Captions : PlayerDialog
     data object Info : PlayerDialog
     data object Cast : PlayerDialog
+    data object SleepTimer : PlayerDialog
 }
 
-/** Anchored popup menus opened directly from the chrome. */
 sealed interface PlayerAnchorMenu {
     data object Subtitles : PlayerAnchorMenu
 }
 
-/**
- * Typed dropdown row: [value] is handed back on pick (null for "Auto"/default);
- * [label] is displayed; [enabled] = false renders a non-clickable row.
- */
+/** A null value selects Auto or the default. */
 internal class OptionRow<T>(
     val value: T?,
     val label: String,
@@ -139,6 +138,11 @@ fun PlayerSheetHost(
                     }
                     onDismiss()
                 },
+                onSleepTimer = {
+                    onDismiss()
+                    onOpenDialog(PlayerDialog.SleepTimer)
+                },
+                sleepTimerDetail = formatSleepTimerBadge(state),
             )
             PlayerSheet.SubtitleStyle -> SubtitleStyleEditor(
                 style = state.subtitleStyle,
@@ -149,9 +153,10 @@ fun PlayerSheetHost(
             )
             PlayerSheet.Queue -> QueueSheet(
                 items = state.queueItems,
-                currentId = state.videoId,
+                currentId = state.queueEntryId,
                 loopMode = state.loopMode,
-                onItem = { callbacks.onQueueItem(it); onDismiss() },
+                isPlaying = state.isPlaying,
+                onItem = { callbacks.onQueueEntry(it); onDismiss() },
                 onClear = callbacks::onQueueClear,
                 onRemove = callbacks::onQueueRemove,
                 onLoop = { onOpenDialog(PlayerDialog.EndBehavior) },
@@ -164,6 +169,8 @@ fun PlayerSheetHost(
                 onDownloadItem = { item ->
                     DownloadEntries.single(item)?.let { DownloadEntries.show(context, it) }
                 },
+                title = stringResource(R.string.queue),
+                onClearRecommendations = callbacks::onQueueClearRecommendations,
             )
             PlayerSheet.Chapters -> ChaptersSheet(
                 chapters = state.chapters,
@@ -181,6 +188,9 @@ fun PlayerSheetHost(
                     callbacks.onHint(jumpedTemplate.format(label))
                 },
                 onDismiss = onDismiss,
+                loopedChapterIndex = state.loopedChapterIndex,
+                onLoopChapter = callbacks::onLoopChapter,
+                onShareChapter = callbacks::onShareAt,
             )
         }
     }
@@ -201,9 +211,9 @@ internal fun PlayerModalSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        modifier = Modifier.testTag("player-modal-sheet"),
+        modifier = Modifier.statusBarsPadding().testTag("player-modal-sheet"),
         sheetState = sheetState,
-        sheetMaxWidth = androidx.compose.ui.unit.Dp.Unspecified,
+        sheetMaxWidth = Dp.Unspecified,
         containerColor = AppStyle.Panel,
         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -228,6 +238,7 @@ fun PlayerDialogHost(
     onDismiss: () -> Unit,
     onCopyHint: (String) -> Unit = {},
     onRefreshCastState: () -> Unit = {},
+    diagnosticsFlow: StateFlow<PlaybackDiagnostics>? = null,
 ) {
     if (dialog == null) return
     when (dialog) {
@@ -298,6 +309,7 @@ fun PlayerDialogHost(
             state = state,
             onDismiss = onDismiss,
             onCopyHint = onCopyHint,
+            diagnosticsFlow = diagnosticsFlow,
         )
         PlayerDialog.Cast -> CastDialog(
             state = state,
@@ -309,6 +321,114 @@ fun PlayerDialogHost(
             onDiscovery = callbacks::onCastDiscovery,
             onDismiss = onDismiss,
         )
+        PlayerDialog.SleepTimer -> SleepTimerDialog(
+            state = state,
+            onMinutes = callbacks::onSleepTimerMinutes,
+            onExtend = callbacks::onSleepTimerExtend,
+            onEndOfTrack = callbacks::onSleepTimerEndOfTrack,
+            onCancel = callbacks::onSleepTimerCancel,
+            onDismiss = onDismiss,
+            fullscreen = state.fullscreen && !state.mini,
+        )
+    }
+}
+
+@Composable
+internal fun formatSleepTimerBadge(state: PlayerUiState): String? = when {
+    state.sleepTimerEndOfTrack -> stringResource(R.string.sleep_timer_end_of_track)
+    else -> state.sleepTimerRemainingMs?.takeIf { it > 0L }?.let { ms ->
+        val totalSec = (ms + 999L) / 1000L
+        "%d:%02d".format(totalSec / 60, totalSec % 60)
+    }
+}
+
+@Composable
+internal fun SleepTimerDialog(
+    state: PlayerUiState,
+    onMinutes: (Int) -> Unit,
+    onExtend: (Int) -> Unit,
+    onEndOfTrack: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    fullscreen: Boolean = false,
+) {
+    val haptic = rememberHapticAction()
+    val badge = formatSleepTimerBadge(state)
+    PlayerModalDialog(onDismiss, fullscreen, tag = "player-dialog-sleep-timer") {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.sleep_timer),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (badge != null) {
+                    Text(
+                        text = badge,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            @Composable
+            fun optionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(selected = selected, role = Role.RadioButton) {
+                            haptic()
+                            onClick()
+                            onDismiss()
+                        }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
+                        modifier = Modifier.weight(1f),
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.size(12.dp))
+                    if (selected) {
+                        Icon(
+                            painterResource(R.drawable.ic_check),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        Spacer(Modifier.size(24.dp))
+                    }
+                }
+            }
+            optionRow(stringResource(R.string.sleep_timer_off), !state.sleepTimerActive) {
+                onCancel()
+            }
+            listOf(15, 30, 45, 60).forEach { minutes ->
+                optionRow(stringResource(R.string.sleep_timer_minutes, minutes), false) {
+                    onMinutes(minutes)
+                }
+            }
+            optionRow(stringResource(R.string.sleep_timer_end_of_track), state.sleepTimerEndOfTrack) {
+                onEndOfTrack()
+            }
+            if (state.sleepTimerRemainingMs != null && state.sleepTimerRemainingMs > 0L) {
+                HorizontalDivider(
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f),
+                )
+                optionRow(stringResource(R.string.sleep_timer_extend), false) {
+                    onExtend(5)
+                }
+            }
+        }
     }
 }
 
@@ -329,28 +449,36 @@ private fun MoreSheet(
     onDownload: () -> Unit,
     onShare: () -> Unit,
     onQueueAdd: () -> Unit,
+    onSleepTimer: () -> Unit,
+    sleepTimerDetail: String?,
 ) {
     Column(
         Modifier
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp),
     ) {
-        onQuality?.let { MoreRow(R.drawable.ic_quality, stringResource(R.string.player_info_quality), it) }
-        onSpeed?.let { MoreRow(R.drawable.ic_playback_speed, stringResource(R.string.info_playback_speed), it) }
-        MoreRow(R.drawable.ic_track, stringResource(R.string.audio_track), onAudio)
-        MoreRow(R.drawable.ic_subtitles_on, stringResource(R.string.subtitle_style), onSubtitleStyle)
-        MoreRow(R.drawable.ic_resize, stringResource(R.string.resize_mode), onResize)
+        onQuality?.let { MoreRow(R.drawable.ic_quality, stringResource(R.string.player_info_quality), onClick = it) }
+        onSpeed?.let { MoreRow(R.drawable.ic_playback_speed, stringResource(R.string.info_playback_speed), onClick = it) }
+        MoreRow(
+            appIcon = AppIcon.Clock,
+            label = stringResource(R.string.sleep_timer),
+            detail = sleepTimerDetail,
+            onClick = onSleepTimer,
+        )
+        MoreRow(R.drawable.ic_track, stringResource(R.string.audio_track), onClick = onAudio)
+        MoreRow(R.drawable.ic_subtitles_on, stringResource(R.string.subtitle_style), onClick = onSubtitleStyle)
+        MoreRow(R.drawable.ic_resize, stringResource(R.string.resize_mode), onClick = onResize)
         MoreDivider()
-        onQueue?.let { MoreRow(R.drawable.ic_queue, stringResource(R.string.queue), it) }
-        MoreRow(R.drawable.ic_queue_add, stringResource(R.string.add_to_queue), onQueueAdd)
-        onLoop?.let { MoreRow(PlayerUi.loopIcon(loopMode), stringResource(PlayerUi.loopLabelRes(loopMode)), it) }
+        onQueue?.let { MoreRow(R.drawable.ic_queue, stringResource(R.string.queue), onClick = it) }
+        MoreRow(R.drawable.ic_queue_add, stringResource(R.string.add_to_queue), onClick = onQueueAdd)
+        onLoop?.let { MoreRow(PlayerUi.loopIcon(loopMode), stringResource(PlayerUi.loopLabelRes(loopMode)), onClick = it) }
         MoreDivider()
-        MoreRow(R.drawable.ic_cast, stringResource(R.string.cast), onCast)
-        if (showPip) MoreRow(R.drawable.ic_pip, stringResource(R.string.pip), onPip)
-        MoreRow(R.drawable.ic_download, stringResource(R.string.download), onDownload)
-        MoreRow(R.drawable.ic_share, stringResource(R.string.share), onShare)
+        MoreRow(R.drawable.ic_cast, stringResource(R.string.cast), onClick = onCast)
+        if (showPip) MoreRow(R.drawable.ic_pip, stringResource(R.string.pip), onClick = onPip)
+        MoreRow(R.drawable.ic_download, stringResource(R.string.download), onClick = onDownload)
+        MoreRow(R.drawable.ic_share, stringResource(R.string.share), onClick = onShare)
         MoreDivider()
-        MoreRow(R.drawable.ic_info, stringResource(R.string.info), onInfo)
+        MoreRow(R.drawable.ic_info, stringResource(R.string.info), onClick = onInfo)
     }
 }
 
@@ -360,87 +488,14 @@ private fun MoreDivider() {
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
 }
 
-/**
- * Subpage of [PlayerSheet.More]: one header (back + title + close) and a radio list.
- * Replaces More rows in the same sheet instance so no popup stacks over an open sheet.
- */
 @Composable
-private fun <T> OptionSheet(
-    title: String,
-    tag: String,
-    onBack: () -> Unit,
-    onClose: () -> Unit,
-    rows: List<OptionRow<T>>,
-    selected: T?,
-    onPick: (T?) -> Unit,
+private fun MoreRow(
+    icon: Int? = null,
+    label: String,
+    appIcon: AppIcon? = null,
+    detail: String? = null,
+    onClick: () -> Unit,
 ) {
-    BackHandler { onBack() }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp).testTag(tag),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PlayerIconButton(
-            icon = R.drawable.ic_arrow_back,
-            contentDescription = stringResource(R.string.a11y_back),
-            onClick = onBack,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.testTag("player-sheet-back"),
-        )
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-            fontSize = SettingsTokens.TitleSize.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        PlayerIconButton(
-            icon = R.drawable.ic_close,
-            contentDescription = stringResource(R.string.close),
-            onClick = onClose,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.testTag("player-sheet-close"),
-        )
-    }
-    Column(
-        Modifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
-    ) {
-        for (row in rows) {
-            val isSelected = row.value == selected
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = SettingsTokens.RowHeight)
-                    .clickable(enabled = row.enabled, role = Role.Button) { onPick(row.value) }
-                    .padding(start = 24.dp, end = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = row.label,
-                    modifier = Modifier.weight(1f),
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                    color = when {
-                        !row.enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                if (isSelected) Icon(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MoreRow(icon: Int, label: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -449,14 +504,24 @@ private fun MoreRow(icon: Int, label: String, onClick: () -> Unit) {
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .padding(end = 16.dp)
-                .size(24.dp),
-        )
+        if (appIcon != null) {
+            AppIcon(
+                icon = appIcon,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .padding(end = 16.dp)
+                    .size(24.dp),
+            )
+        } else if (icon != null) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .padding(end = 16.dp)
+                    .size(24.dp),
+            )
+        }
         Text(
             text = label,
             fontSize = 16.sp,
@@ -464,5 +529,12 @@ private fun MoreRow(icon: Int, label: String, onClick: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

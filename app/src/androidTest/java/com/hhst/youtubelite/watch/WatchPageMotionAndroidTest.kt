@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -21,11 +23,12 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import org.junit.Assert
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
-import kotlin.math.roundToInt
 
 class WatchPageMotionAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -59,9 +62,45 @@ class WatchPageMotionAndroidTest {
         assertPixel(100, 30, Color.Green)
         assertPixel(190, 150, Color.Green)
         assertPixel(100, 280, Color.Green)
+        compose.runOnIdle { progress = 0.9f }
+        assertPixel(10, 10, Color.Blue)
+        assertPixel(10, 250, Color.Green)
         compose.runOnIdle { progress = 1f }
         assertPixel(1, 1, Color.Blue)
         assertPixel(199, 299, Color.Blue)
+    }
+
+    @Test fun fullscreenExpansionReversalAndCancellationKeepTheUncoveredPageIntact() {
+        var fullscreen by mutableFloatStateOf(0f)
+        var density = 1f
+        compose.setContent {
+            density = LocalDensity.current.density
+            Box(Modifier.size(200.dp, 300.dp).background(Color.Black).testTag("fullscreen-backdrop")) {
+                Box(Modifier.fillMaxSize()
+                    .watchPageContent(fullscreenProgress = { fullscreen }) { 1f }
+                    .background(Color.Blue))
+                Box(Modifier.fillMaxWidth().height((60f + 240f * fullscreen).dp).background(Color.Red))
+            }
+        }
+        fun assertUncoveredPage() {
+            val pixels = compose.onNodeWithTag("fullscreen-backdrop").captureToImage().toPixelMap()
+            assertEquals("The live picture remains opaque", Color.Red,
+                pixels[(100f * density).roundToInt(), (20f * density).roundToInt()])
+            assertEquals("Fullscreen progress $fullscreen must not sweep a black curtain over the page", Color.Blue,
+                pixels[(100f * density).roundToInt(), (290f * density).roundToInt()])
+        }
+        assertUncoveredPage()
+        for (progress in listOf(.1f, .25f, .6f, .85f, .6f, .25f, .1f, 0f)) {
+            compose.runOnIdle { fullscreen = progress }
+            assertUncoveredPage()
+        }
+        compose.runOnIdle { fullscreen = 1f }
+        val full = compose.onNodeWithTag("fullscreen-backdrop").captureToImage().toPixelMap()
+        assertEquals(Color.Red, full[full.width / 2, full.height - 2])
+        for (progress in listOf(.85f, .6f, .25f, 0f)) {
+            compose.runOnIdle { fullscreen = progress }
+            assertUncoveredPage()
+        }
     }
 
     @Test fun motionNeverChangesThePlayerSlotLayout() {
@@ -105,7 +144,7 @@ class WatchPageMotionAndroidTest {
         var previous = 0.95f
         for (collapse in listOf(0f, 0.1f, 0.25f, 0.5f, 1f)) {
             val progress = watchPageProgress(0.95f, collapse)
-            org.junit.Assert.assertTrue(progress <= previous)
+            Assert.assertTrue(progress <= previous)
             previous = progress
         }
     }

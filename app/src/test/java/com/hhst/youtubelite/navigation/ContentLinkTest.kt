@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContentLinkTest {
+    @Test fun musicLinksPreserveTheirDestinationAndPosition() {
+        assertEquals(ContentLink.Music(videoId = "aqz-KE-bpKQ", playlistId = "PLtest", seconds = 32),
+            ContentLink.parse("https://music.youtube.com/watch?v=aqz-KE-bpKQ&list=PLtest&t=32"))
+        assertEquals(ContentLink.Music(browseId = "MPREb_album"), ContentLink.parse("https://music.youtube.com/browse/MPREb_album"))
+        assertEquals(ContentLink.Music(browseId = "VLPLtest"), ContentLink.parse("https://music.youtube.com/playlist?list=PLtest"))
+    }
     @Test fun routesContentWithoutLosingIdentity() {
         assertEquals(ContentLink.Video("aqz-KE-bpKQ", 32), ContentLink.parse("https://youtu.be/aqz-KE-bpKQ?t=32"))
         assertEquals(ContentLink.Playlist("PLtest"), ContentLink.parse("https://m.youtube.com/playlist?list=PLtest"))

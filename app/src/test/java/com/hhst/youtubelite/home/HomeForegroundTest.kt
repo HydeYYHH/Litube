@@ -2,11 +2,13 @@ package com.hhst.youtubelite.home
 
 import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.home.data.FixtureHomeRepository
-import com.hhst.youtubelite.home.domain.HomeRepository
 import com.hhst.youtubelite.home.domain.HomeAction
 import com.hhst.youtubelite.home.domain.HomeContent
 import com.hhst.youtubelite.home.domain.HomePage
+import com.hhst.youtubelite.home.domain.HomeRepository
 import com.hhst.youtubelite.home.presentation.HomeViewModel
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -111,7 +113,7 @@ class HomeForegroundTest {
     }
 
     @Test fun aFailedHomeKeepsItsOwnRetryPath() = runTest {
-        val vm = HomeViewModel(repository { _, _ -> loads++; throw java.io.IOException("offline") },
+        val vm = HomeViewModel(repository { _, _ -> loads++; throw IOException("offline") },
             SavedStateHandle(), reportSignal = { signal }, now = { nowMs })
         loadFeed(vm)
         advanceUntilIdle()
@@ -124,7 +126,7 @@ class HomeForegroundTest {
 
     @Test fun anActiveRefreshBlocksAnother() = runTest {
         var gated = false
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         val vm = HomeViewModel(repository { _, _ ->
             loads++
             if (gated) gate.await()

@@ -2,6 +2,7 @@ package com.hhst.youtubelite.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,12 +53,18 @@ class WebViewTimerOccupancyTest {
     fun withOwner_releasesOnException() {
         val clock = RecordingWebViewTimerClock()
         val occ = WebViewTimerOccupancy(clock)
-        try {
-            occ.withOwner(WebViewTimerOwner.POTOKEN) { error("boom") }
-        } catch (_: IllegalStateException) {
+        val failure = IllegalStateException("evaluation failed")
+        val thrown = runCatching { occ.withOwner(WebViewTimerOwner.POTOKEN) { throw failure } }.exceptionOrNull()
+        assertSame("The caller must receive the original failure", failure, thrown)
+        assertTrue(occ.isPaused)
+        assertEquals(0, occ.totalHolders)
+        occ.withOwner(WebViewTimerOwner.EJS) {
+            assertFalse(occ.isPaused)
+            assertEquals(1, occ.totalHolders)
         }
         assertTrue(occ.isPaused)
         assertEquals(0, occ.totalHolders)
+        assertEquals(listOf("pause", "resume", "pause"), clock.events)
     }
 
     @Test

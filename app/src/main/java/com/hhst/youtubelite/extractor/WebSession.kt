@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.extractor
 
 import kotlinx.serialization.json.JsonObject
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 
 enum class WebAccount { ANONYMOUS, AUTHENTICATED, PREMIUM }
 
@@ -9,10 +10,7 @@ fun interface SessionCredentials {
     fun cookies(origin: String): String
 }
 
-/**
- * Immutable identity snapshot of one YouTube web configuration; copies keep a
- * handed-out session unaffected by later captures.
- */
+/** Immutable identity snapshot of one YouTube web configuration; copies keep a handed-out session unaffected by later captures. */
 class YoutubeWebSession(
     val key: String,
     val account: WebAccount,
@@ -26,8 +24,16 @@ class YoutubeWebSession(
     val playerUrl: String?,
     val configurationSource: String,
     configuration: JsonObject,
+    internal val requestContext: RequestContext?,
     private val credentials: SessionCredentials,
 ) {
+    constructor(key: String, account: WebAccount, accountIndex: Int, delegatedId: String?,
+                userSessionId: String?, dataSyncId: String?, visitorData: String?, userAgent: String,
+                networkGeneration: Long, playerUrl: String?, configurationSource: String,
+                configuration: JsonObject, credentials: SessionCredentials) : this(
+        key, account, accountIndex, delegatedId, userSessionId, dataSyncId, visitorData, userAgent,
+        networkGeneration, playerUrl, configurationSource, configuration, null, credentials)
+
     /** Internal snapshot marker; native sessions have no browser document yet. */
     internal val nativeBootstrap: Boolean = configurationSource == "native-session"
 

@@ -21,7 +21,7 @@ data class PlaybackFailureReport(val id: String, val videoId: String?, val summa
             timestamp: Long = System.currentTimeMillis(),
         ): PlaybackFailureReport {
             val id = UUID.randomUUID().toString()
-            val report = buildString {
+            val reportText = buildString {
                 appendLine("Litube playback report")
                 appendLine("Report: $id")
                 val time = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
@@ -54,7 +54,7 @@ data class PlaybackFailureReport(val id: String, val videoId: String?, val summa
                     it.error?.causes?.take(4)?.forEach { cause -> appendLine("  ${cause.type} ${cause.code.orEmpty()}") }
                 }
             }.let { if (it.length <= MAX_LENGTH) it else it.take(MAX_LENGTH - 24) + "\n[report truncated]\n" }
-            return PlaybackFailureReport(id, context?.videoId, summary, report)
+            return PlaybackFailureReport(id, context?.videoId, summary, reportText)
         }
     }
 }

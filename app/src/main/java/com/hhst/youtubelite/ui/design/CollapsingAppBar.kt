@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -35,7 +34,7 @@ class AppBarCollapseState {
             val target = if (hidden > height / 2f) height else 0f
             if (enabled && hidden != target) {
                 if (animateMotion) animate(hidden, target, animationSpec = spring(stiffness = 650f, dampingRatio = 1f)) {
-                    value, _ -> hidden = value.coerceIn(0f, height)
+                    value, _ -> hidden = if (enabled) value.coerceIn(0f, height) else 0f
                 } else hidden = target
             }
             return Velocity.Zero
@@ -57,7 +56,7 @@ fun rememberAppBarCollapseState(key: Any? = Unit, enabled: Boolean = true): AppB
 
 @Composable
 fun CollapsingAppBar(state: AppBarCollapseState, content: @Composable () -> Unit) {
-    Box(Modifier.clipToBounds().layout { measurable, constraints ->
+    Box(rememberFloatingWindowChrome(top = true).clipToBounds().layout { measurable, constraints ->
         val bar = measurable.measure(constraints.copy(minHeight = 0))
         state.height = bar.height.toFloat()
         val visible = (bar.height - state.hidden).roundToInt().coerceIn(0, bar.height)

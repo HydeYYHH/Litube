@@ -1,13 +1,16 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.extractor
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.hhst.youtubelite.player.datasource.VodManifestCache
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.IOException
 
 class VodManifestCacheAndroidTest {
     @Test fun completeReadsReuseOnlyMatchingSessionAndUnexpiredManifest() {
@@ -19,14 +22,14 @@ class VodManifestCacheAndroidTest {
         fun factory(scope: String = "account-one") = cache.factory(scope, 1_000_000, { current }, upstream)
         val spec = DataSpec.Builder().setUri("https://manifest.googlevideo.com/fixture.m3u8").build()
         fun read(source: DataSource.Factory): String {
-            val data = source.createDataSource()
+            val dataSource = source.createDataSource()
             try {
-                data.open(spec)
-                val bytes = java.io.ByteArrayOutputStream()
+                dataSource.open(spec)
+                val bytes = ByteArrayOutputStream()
                 val chunk = ByteArray(4)
-                while (true) { val count = data.read(chunk, 0, chunk.size); if (count < 0) break; bytes.write(chunk, 0, count) }
+                while (true) { val count = dataSource.read(chunk, 0, chunk.size); if (count < 0) break; bytes.write(chunk, 0, count) }
                 return bytes.toString("UTF-8")
-            } finally { data.close() }
+            } finally { dataSource.close() }
         }
         assertEquals("#EXTM3U\nfixture", read(factory()))
         assertEquals("#EXTM3U\nfixture", read(factory()))
@@ -74,7 +77,7 @@ class VodManifestCacheAndroidTest {
             val source=factory.createDataSource()
             try {
                 source.open(DataSpec.Builder().setUri("https://manifest.googlevideo.com/$path.m3u8").build())
-                val actual=java.io.ByteArrayOutputStream()
+                val actual=ByteArrayOutputStream()
                 val buffer=ByteArray(8192)
                 while(true) {
                     val count=source.read(buffer,0,buffer.size)

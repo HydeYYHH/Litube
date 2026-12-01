@@ -15,14 +15,7 @@ import com.hhst.youtubelite.downloader.io.DownloadPublishedUris
 import com.hhst.youtubelite.downloader.core.DownloadPublisher
 import java.io.File
 
-/**
- * Room vs system jobs vs temp files vs publish records.
- *
- * - submitted-but-unscheduled (QUEUED + pending, no system job) is repaired
- * - scheduled-but-missing-system-job is repaired unless waiting-system / force-stop
- * - an already-active system job is attached (restore), never double-enqueued
- * - WAITING_SYSTEM is not treated as user-resume
- */
+/** Reconciles Room vs system jobs vs temp files vs publish records: requeues unscheduled work, attaches active jobs (never double-enqueues), WAITING_SYSTEM is not user-resume. */
 class DownloadStartupReconciler(
     private val repository: DownloadRepository,
     private val coordinator: DownloadCoordinator,
@@ -79,8 +72,7 @@ class DownloadStartupReconciler(
             out
         }
         pending.forEach { (taskId, kind, request) ->
-            // Read the generation before publishing so a concurrent user
-            // action can never make the old operation adopt a new one.
+            // Read generation before publishing so a concurrent user action can't adopt a new one.
             val gen = repository.transact { getTask(taskId)?.executionGeneration } ?: return@forEach
             when (val result = publisher.publish(request)) {
                 is PublishResult.Published -> {

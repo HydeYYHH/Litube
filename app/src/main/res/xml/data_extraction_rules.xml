@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Excludes the download database, temp dir, playback/PoToken cache and sealed
-  credential store (media-auth) from cloud backup and device transfer.
-  See DownloadBackupExcludes.
+  Excludes download DB/temp, playback/PoToken cache and sealed credential store
+  (media-auth) from cloud backup and device transfer. See DownloadBackupExcludes.
 -->
 <data-extraction-rules>
     <cloud-backup>
@@ -12,6 +11,9 @@
         <exclude domain="file" path="download" />
         <exclude domain="root" path="no_backup" />
         <exclude domain="root" path="no_backup/player" />
+        <exclude domain="database" path="media-cache.db" />
+        <exclude domain="database" path="media-cache.db-wal" />
+        <exclude domain="database" path="media-cache.db-shm" />
         <exclude domain="sharedpref" path="media-auth.xml" />
         <exclude domain="sharedpref" path="media-cache.xml" />
     </cloud-backup>
@@ -22,6 +24,9 @@
         <exclude domain="file" path="download" />
         <exclude domain="root" path="no_backup" />
         <exclude domain="root" path="no_backup/player" />
+        <exclude domain="database" path="media-cache.db" />
+        <exclude domain="database" path="media-cache.db-wal" />
+        <exclude domain="database" path="media-cache.db-shm" />
         <exclude domain="sharedpref" path="media-auth.xml" />
         <exclude domain="sharedpref" path="media-cache.xml" />
     </device-transfer>

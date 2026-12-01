@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.ui.design
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
@@ -52,3 +53,18 @@ val DarkAppPalette = AppPalette(
 )
 
 val LocalAppColors = staticCompositionLocalOf { LightAppPalette }
+
+internal fun appPalette(scheme: ColorScheme, dark: Boolean, dynamic: Boolean): AppPalette = AppPalette(
+    background = scheme.background,
+    ink = scheme.onBackground,
+    secondary = scheme.onSurfaceVariant,
+    surface = scheme.surfaceContainer,
+    ghost = scheme.surfaceContainerHighest,
+    border = scheme.outlineVariant.copy(alpha = .6f),
+    navigationDivider = scheme.outlineVariant,
+    scrim = Color.Black.copy(alpha = if (dark) .5f else .3f),
+    menuScrim = Color.Black.copy(alpha = if (dark) .7f else .6f),
+    stateLayer = scheme.onSurface.copy(alpha = .08f),
+    red = if (dynamic) scheme.primary else DarkAppPalette.red,
+    link = if (dynamic) scheme.primary else if (dark) DarkAppPalette.link else LightAppPalette.link,
+)

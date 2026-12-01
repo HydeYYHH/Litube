@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yinnho.upnpcast.DLNACast
+import java.net.Proxy
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -27,13 +28,12 @@ class DlnaSoftwareRendererAndroidTest {
         val engine = RealDlnaEngine(context)
         val holdMs = arguments.getString("dlnaHoldMs")?.toLongOrNull()?.coerceIn(0, 15_000) ?: 0
         val device = DLNACast.Device(location.toString(), "Independent DLNA renderer", location.host, true)
-        // An emulator cannot receive LAN connections directly. A desktop adb forward may expose
-        // the real Android media proxy to Kodi without changing production networking behavior.
+        // An emulator cannot receive LAN connections directly; a desktop adb forward may expose the real Android media proxy to Kodi without changing production networking behavior.
         val proxyEndpoint = arguments.getString("dlnaProxyEndpoint")?.toHttpUrl()
         val proxy = proxyEndpoint?.let {
             val length = requireNotNull(arguments.getString("dlnaMediaBytes")?.toLongOrNull())
             require(length > 0)
-            LocalStreamProxy(context, OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build(),
+            LocalStreamProxy(context, OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build(),
                 port = arguments.getString("dlnaProxyListenPort")?.toIntOrNull() ?: 18080,
                 advertisedHost = "127.0.0.1").apply {
                 configure(null, "Litube DLNA Kodi test", null, requireNotNull(media), "video/mp4",

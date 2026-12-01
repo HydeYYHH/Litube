@@ -1,17 +1,32 @@
 package com.hhst.youtubelite.shorts
 
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.home.domain.FeedMenuAction
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveRepository
+import com.hhst.youtubelite.shorts.data.FixtureShortsRepository
 import com.hhst.youtubelite.shorts.data.ShortsRepository
 import com.hhst.youtubelite.shorts.data.ShortsScenario
-import com.hhst.youtubelite.shorts.data.FixtureShortsRepository
 import com.hhst.youtubelite.shorts.domain.*
 import com.hhst.youtubelite.shorts.presentation.ShortsViewModel
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
+import com.hhst.youtubelite.watch.domain.VideoActions
+import com.hhst.youtubelite.watch.domain.VideoRating
+import java.io.IOException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -19,11 +34,12 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ShortsViewModelTest {
+    private val models = mutableListOf<ShortsViewModel>()
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
-    @After fun cleanup() { Dispatchers.resetMain() }
+    @After fun cleanup() { models.forEach { it.viewModelScope.cancel() }; Dispatchers.resetMain() }
 
     @Test fun loadsTheSharedShortsFixture() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         val content = vm.uiState.value.content as ShortsContent.Ready
         assertEquals(8, content.page.items.size)
@@ -31,7 +47,7 @@ class ShortsViewModelTest {
     }
 
     @Test fun playbackEndAdvancesOnlyTheCurrentItemAndWaitsForPanelsToClose() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, "short-1")
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, "short-1").also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.OpenComments("short-1"))
         vm.onPlaybackEnded("short-1")
@@ -47,13 +63,13 @@ class ShortsViewModelTest {
     }
 
     @Test fun playbackEndWaitsForPaginationAndDoesNotOverrideASwipe() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<ShortsPage>()
+        val gate = CompletableDeferred<ShortsPage>()
         val samples = FixtureShortsRepository.sample()
         var requests = 0
         val vm = ShortsViewModel(object : ShortsRepository {
             override suspend fun shorts() = ShortsPage(samples.take(2), "next")
             override suspend fun shortsNext(cursor: String): ShortsPage { requests++; return gate.await() }
-        }, SavedStateHandle(), ShortsScenario.Content, "short-2")
+        }, SavedStateHandle(), ShortsScenario.Content, "short-2").also(models::add)
         advanceUntilIdle()
         vm.onPlaybackEnded("short-2")
         runCurrent()
@@ -70,8 +86,45 @@ class ShortsViewModelTest {
         assertEquals("short-1", vm.uiState.value.currentItemId)
     }
 
+    @Test fun aCancelledContinuationClearsItsSpinnerAndCanBeRetried() = runTest {
+        val samples = FixtureShortsRepository.sample()
+        var requests = 0
+        val vm = ShortsViewModel(object : ShortsRepository {
+            override suspend fun shorts() = ShortsPage(samples.take(1), "next")
+            override suspend fun shortsNext(cursor: String): ShortsPage {
+                if (++requests == 1) throw CancellationException("Reader changed")
+                return ShortsPage(samples.drop(1))
+            }
+        }, SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
+        advanceUntilIdle()
+        vm.onAction(ShortsAction.LoadMore)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.appendLoading)
+        assertTrue(vm.uiState.value.appendFailed)
+        vm.onAction(ShortsAction.RetryMore)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.appendLoading)
+        assertFalse(vm.uiState.value.appendFailed)
+        assertEquals(samples.size, (vm.uiState.value.content as ShortsContent.Ready).page.items.size)
+    }
+
+    @Test fun aCancelledOpeningShowsRetryInsteadOfLeavingThePageLoading() = runTest {
+        var openings = 0
+        val vm = ShortsViewModel(object : ShortsRepository {
+            override suspend fun shorts(): ShortsPage {
+                if (++openings == 1) throw CancellationException("Reader changed")
+                return ShortsPage(FixtureShortsRepository.sample())
+            }
+        }, SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
+        advanceUntilIdle()
+        assertEquals(ShortsContent.Failed, vm.uiState.value.content)
+        vm.onAction(ShortsAction.Retry)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.content is ShortsContent.Ready)
+    }
+
     @Test fun likeAndDislikeStayTypedRateRequestsWithoutStateChange() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         val requests = mutableListOf<ShortsNavigationRequest>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.navigationRequests.collect { requests += it } }
@@ -84,7 +137,7 @@ class ShortsViewModelTest {
     }
 
     @Test fun commentsOverlayOpensAndClosesWithoutNavigation() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.OpenComments("short-2"))
         assertEquals(ShortsOverlay.Comments("short-2"), vm.uiState.value.overlay)
@@ -97,7 +150,7 @@ class ShortsViewModelTest {
     }
 
     @Test fun menuEmitsTheTypedActionAndCloses() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         val requests = mutableListOf<ShortsNavigationRequest>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.navigationRequests.collect { requests += it } }
@@ -109,7 +162,7 @@ class ShortsViewModelTest {
     }
 
     @Test fun saveToPlaylistNeedsASaveRepositoryAndRoutesThroughTheSharedSheet() = runTest {
-        val withoutSaves = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null)
+        val withoutSaves = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         assertNull(withoutSaves.saveSheet)
         withoutSaves.onAction(ShortsAction.OpenSaveToPlaylist("short-5"))
@@ -117,7 +170,7 @@ class ShortsViewModelTest {
         assertNull(withoutSaves.saveSheet?.state?.value)
 
         val saves = RecordingSaves()
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, saves = saves)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, saves = saves).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.OpenSaveToPlaylist("short-5"))
         advanceUntilIdle()
@@ -126,16 +179,16 @@ class ShortsViewModelTest {
     }
 
     /** Records the choices read; the sheet's own write paths are covered by the saves suite. */
-    private class RecordingSaves : com.hhst.youtubelite.saves.domain.SaveRepository {
+    private class RecordingSaves : SaveRepository {
         val choicesFor = mutableListOf<String>()
-        override suspend fun choices(videoId: String): List<com.hhst.youtubelite.saves.domain.SaveChoice> {
+        override suspend fun choices(videoId: String): List<SaveChoice> {
             choicesFor += videoId
-            return listOf(com.hhst.youtubelite.saves.domain.SaveChoice("pl-1", "Playlist one", false))
+            return listOf(SaveChoice("pl-1", "Playlist one", false))
         }
         override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) {}
         override suspend fun saveWatchLater(videoId: String) {}
         override suspend fun create(title: String, description: String, videoId: String) =
-            com.hhst.youtubelite.saves.domain.SaveChoice("pl-new", title, true)
+            SaveChoice("pl-new", title, true)
         override suspend fun savePlaylistToLibrary(playlistId: String) {}
     }
 
@@ -143,10 +196,10 @@ class ShortsViewModelTest {
         var fail = true
         val vm = ShortsViewModel(object : ShortsRepository {
             override suspend fun shorts(): ShortsPage {
-                if (fail) throw java.io.IOException("offline")
+                if (fail) throw IOException("offline")
                 return ShortsPage(FixtureShortsRepository.sample())
             }
-        }, SavedStateHandle(), ShortsScenario.Content, null)
+        }, SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.content is ShortsContent.Failed)
         fail = false
@@ -156,24 +209,24 @@ class ShortsViewModelTest {
     }
 
     @Test fun startItemIdOpensThePagerOnThatShort() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, "short-5")
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, "short-5").also(models::add)
         advanceUntilIdle()
         assertEquals("short-5", vm.uiState.value.startItemId)
     }
 
     @Test fun currentItemAndCommentTargetSurviveRecreation() = runTest {
         val handle = SavedStateHandle()
-        val vm = ShortsViewModel(FixtureShortsRepository(), handle, ShortsScenario.Content, "short-2")
+        val vm = ShortsViewModel(FixtureShortsRepository(), handle, ShortsScenario.Content, "short-2").also(models::add)
         vm.onAction(ShortsAction.SelectItem("short-5"))
         vm.onAction(ShortsAction.OpenComments("short-5"))
-        val restored = ShortsViewModel(FixtureShortsRepository(), handle, ShortsScenario.Content, "short-2")
+        val restored = ShortsViewModel(FixtureShortsRepository(), handle, ShortsScenario.Content, "short-2").also(models::add)
         advanceUntilIdle()
         assertEquals("short-5", restored.uiState.value.currentItemId)
         assertEquals(ShortsOverlay.Comments("short-5"), restored.uiState.value.overlay)
     }
 
     @Test fun emptyPageHasAnExplicitStateAndChannelItemsKeepTheirIds() = runTest {
-        val vm = ShortsViewModel(FixtureShortsRepository(ShortsScenario.Empty), SavedStateHandle(), ShortsScenario.Empty, null)
+        val vm = ShortsViewModel(FixtureShortsRepository(ShortsScenario.Empty), SavedStateHandle(), ShortsScenario.Empty, null).also(models::add)
         advanceUntilIdle()
         assertEquals(ShortsContent.Empty, vm.uiState.value.content)
         val items = FixtureShortsRepository(channelId = "studio").shorts().items
@@ -191,7 +244,7 @@ class ShortsViewModelTest {
                 if (++calls == 1) error("offline")
                 return ShortsPage(listOf(samples[0], samples[1], samples[1]), "next")
             }
-        }, SavedStateHandle(), ShortsScenario.Content, null)
+        }, SavedStateHandle(), ShortsScenario.Content, null).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.LoadMore)
         advanceUntilIdle()
@@ -221,7 +274,7 @@ class ShortsViewModelTest {
                 return ShortDetail(ShortItem(itemId, "T", "Author", channel, "", "", "", ""),
                     subscribed = itemId == "short-1")
             }
-        }, SavedStateHandle(), ShortsScenario.Content, null, videoActions = NoopActions())
+        }, SavedStateHandle(), ShortsScenario.Content, null, videoActions = NoopActions()).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.SelectItem("short-1"))
         advanceUntilIdle()
@@ -232,10 +285,10 @@ class ShortsViewModelTest {
     }
 
     @Test fun subscribeShowsPendingUntilTheServerConfirms() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val actions = object : com.hhst.youtubelite.watch.domain.VideoActions {
+        val gate = CompletableDeferred<Unit>()
+        val actions = object : VideoActions {
             val calls = mutableListOf<Pair<String, Boolean>>()
-            override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating, previous: com.hhst.youtubelite.watch.domain.VideoRating) {}
+            override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) {}
             override suspend fun subscribe(channelId: String, subscribed: Boolean) {
                 calls += channelId to subscribed
                 gate.await()
@@ -243,7 +296,7 @@ class ShortsViewModelTest {
         }
         val vm = ShortsViewModel(object : ShortsRepository {
             override suspend fun shorts() = ShortsPage(listOf(ShortItem("short-1", "T", "Author", "ch-1", "", "", "", "")))
-        }, SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions)
+        }, SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.Subscribe("ch-1"))
         runCurrent()
@@ -258,15 +311,15 @@ class ShortsViewModelTest {
     }
 
     @Test fun pendingRatingsAreVisiblePerVideoAndDoNotBlockSubscriptions() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         val ratings = mutableListOf<String>()
         var subscriptions = 0
-        val actions = object : com.hhst.youtubelite.watch.domain.VideoActions {
-            override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating,
-                previous: com.hhst.youtubelite.watch.domain.VideoRating) { ratings += videoId; gate.await() }
+        val actions = object : VideoActions {
+            override suspend fun rate(videoId: String, rating: VideoRating,
+                previous: VideoRating) { ratings += videoId; gate.await() }
             override suspend fun subscribe(channelId: String, subscribed: Boolean) { subscriptions++ }
         }
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.Like("short-1"))
         assertEquals(setOf("short-1"), vm.uiState.value.ratingsPending)
@@ -276,26 +329,53 @@ class ShortsViewModelTest {
         runCurrent()
         assertEquals(listOf("short-1", "short-2"), ratings)
         assertEquals(1, subscriptions)
-        assertTrue(vm.uiState.value.ratings.isEmpty())
+        // Optimistic UI reflects the toggles immediately while writes are in flight.
+        assertEquals(VideoRating.Like, vm.uiState.value.ratings["short-1"])
+        assertEquals(VideoRating.Like, vm.uiState.value.ratings["short-2"])
         gate.complete(Unit)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.ratingsPending.isEmpty())
-        assertEquals(com.hhst.youtubelite.watch.domain.VideoRating.Like, vm.uiState.value.ratings["short-1"])
-        assertEquals(com.hhst.youtubelite.watch.domain.VideoRating.Like, vm.uiState.value.ratings["short-2"])
+        assertEquals(VideoRating.Like, vm.uiState.value.ratings["short-1"])
+        assertEquals(VideoRating.Like, vm.uiState.value.ratings["short-2"])
+    }
+
+    @Test fun failedOptimisticRatingAndSubscriptionRollBackToPreviousState() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val actions = object : VideoActions {
+            override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) {
+                gate.await(); throw IOException("network error")
+            }
+            override suspend fun subscribe(channelId: String, subscribed: Boolean) {
+                gate.await(); throw IOException("network error")
+            }
+        }
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions).also(models::add)
+        advanceUntilIdle()
+        vm.onAction(ShortsAction.Like("short-1"))
+        vm.onAction(ShortsAction.Subscribe("ch-1"))
+        runCurrent()
+        assertEquals(VideoRating.Like, vm.uiState.value.ratings["short-1"])
+        assertEquals(true, vm.uiState.value.subscriptions["ch-1"])
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.ratings["short-1"])
+        assertNull(vm.uiState.value.subscriptions["ch-1"])
+        assertTrue(vm.uiState.value.ratingsPending.isEmpty())
+        assertTrue(vm.uiState.value.subscriptionsPending.isEmpty())
     }
 
     @Test fun accountSwitchClearsPendingRatingsWithoutPublishingOldResults() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val actions = object : com.hhst.youtubelite.watch.domain.VideoActions {
-            override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating,
-                previous: com.hhst.youtubelite.watch.domain.VideoRating) { gate.await() }
+        val gate = CompletableDeferred<Unit>()
+        val actions = object : VideoActions {
+            override suspend fun rate(videoId: String, rating: VideoRating,
+                previous: VideoRating) { gate.await() }
             override suspend fun subscribe(channelId: String, subscribed: Boolean) {}
         }
-        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions)
+        val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions).also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.Dislike("short-1"))
         runCurrent()
-        vm.updateSession(com.hhst.youtubelite.data.media.MediaSession.snapshot().generation + 1)
+        vm.updateSession(MediaSession.snapshot().generation + 1)
         gate.complete(Unit)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.ratingsPending.isEmpty())
@@ -304,30 +384,30 @@ class ShortsViewModelTest {
 
     @Test fun accountSwitchDiscardsLateRatingFailuresFromThePreviousSession() = runTest {
         for (failure in listOf(
-            com.hhst.youtubelite.watch.domain.SignInRequiredException(),
-            com.hhst.youtubelite.watch.domain.UnconfirmedActionException(),
-            java.io.IOException("late transport failure"),
+            SignInRequiredException(),
+            UnconfirmedActionException(),
+            IOException("late transport failure"),
         )) {
-            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val notices = mutableListOf<com.hhst.youtubelite.core.AppNotice>()
-            val actions = object : com.hhst.youtubelite.watch.domain.VideoActions {
-                override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating,
-                    previous: com.hhst.youtubelite.watch.domain.VideoRating) {
+            val gate = CompletableDeferred<Unit>()
+            val notices = mutableListOf<AppNotice>()
+            val actions = object : VideoActions {
+                override suspend fun rate(videoId: String, rating: VideoRating,
+                    previous: VideoRating) {
                     // A transport's cleanup/readback can fail after cancellation was requested.
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    withContext(NonCancellable) {
                         gate.await()
                         throw failure
                     }
                 }
                 override suspend fun subscribe(channelId: String, subscribed: Boolean) {}
             }
-            val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions)
+            val vm = ShortsViewModel(FixtureShortsRepository(), SavedStateHandle(), ShortsScenario.Content, null, videoActions = actions).also(models::add)
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.actionNotices.collect { notices += it } }
             advanceUntilIdle()
             vm.onAction(ShortsAction.Like("short-1"))
             runCurrent()
 
-            vm.updateSession(com.hhst.youtubelite.data.media.MediaSession.snapshot().generation + 1)
+            vm.updateSession(MediaSession.snapshot().generation + 1)
             gate.complete(Unit)
             advanceUntilIdle()
 
@@ -337,8 +417,8 @@ class ShortsViewModelTest {
         }
     }
 
-    private class NoopActions : com.hhst.youtubelite.watch.domain.VideoActions {
-        override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating, previous: com.hhst.youtubelite.watch.domain.VideoRating) {}
+    private class NoopActions : VideoActions {
+        override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) {}
         override suspend fun subscribe(channelId: String, subscribed: Boolean) {}
     }
 

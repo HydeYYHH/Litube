@@ -1,13 +1,15 @@
 package com.hhst.youtubelite.extractor
 
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.concurrent.TimeUnit
+import org.koin.core.context.GlobalContext
 
 class SessionCaptureAndroidTest {
     @Test fun captureAndValidityUseTheSameIdentityStamp() {
@@ -24,9 +26,9 @@ class SessionCaptureAndroidTest {
         assertEquals(session.key, sessions.captureCached()?.key)
     }
     @Test fun metadataCacheCannotCrossCapturedIdentities() {
-        val sessions = org.koin.core.context.GlobalContext.get().get<YoutubeSessionProvider>()
+        val sessions = GlobalContext.get().get<YoutubeSessionProvider>()
         fun session(key: String) = YoutubeWebSession(key, WebAccount.ANONYMOUS, 0, null, null, null, null,
-            "fixture", 0, null, "fixture", kotlinx.serialization.json.JsonObject(emptyMap())) { "" }
+            "fixture", 0, null, "fixture", JsonObject(emptyMap())) { "" }
         assertNotEquals(sessions.accountScope(session("first")), sessions.accountScope(session("second")))
     }
 

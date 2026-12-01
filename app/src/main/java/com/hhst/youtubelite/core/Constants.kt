@@ -1,14 +1,8 @@
 package com.hhst.youtubelite.core
 
 object Constants {
-    const val HOME_URL = "https://m.youtube.com"
     const val YOUTUBE_DOMAIN = "youtube.com"
-    /**
-     * The WebView engine's own User-Agent, captured at app start. A hardcoded
-     * one contradicts the engine's real Client Hints and TLS fingerprint, and
-     * googlevideo reads the mismatch as a low-trust client, cutting playback
-     * sessions short.
-     */
+    /** Live WebView UA captured at start; a hardcoded one breaks Client Hints/TLS and cuts googlevideo sessions. */
     @Volatile var genuineUserAgent: String = ""
 
     /** Last resort before [App.onCreate] has run; practically unused. */

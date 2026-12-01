@@ -3,12 +3,15 @@ package com.hhst.youtubelite.data.media
 import android.os.Build
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.account.restoreAcceptanceProbeSession
 import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.core.YoutubeThumbnail
+import com.hhst.youtubelite.home.domain.FeedItem
+import com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadChannel
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadHome
-import com.liskovsoft.youtubeapi.videoinfo.V2.HomeSection
-import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import java.net.URI
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -19,10 +22,10 @@ import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
-import org.junit.Test
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Read-only, opt-in measurements through the app's actual directory and bitmap loader. */
 class AvatarChainAndroidTest {
@@ -40,37 +43,45 @@ class AvatarChainAndroidTest {
         "UCddiUEpeqJcYeBxX1IVBKvQ", // The Verge
     )
 
-    @Test fun measureRealHomeMenuAvatarChain() = runBlocking<Unit>(Dispatchers.IO) {
+    @Test fun measureRealPreparedHomeAvatars() = runBlocking<Unit>(Dispatchers.IO) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("network") == "1" && args.getString("avatarProbe") == "1")
-        val client = MediaClient(GlobalContext.get().get<OkHttpClient>()) { RequestContext() }
-        val rows = JSONArray()
-        val report = JSONObject().put("readOnly", true).put("profile", "anonymous").put("measurements", rows)
+        restoreAcceptanceProbeSession()
+        val client = MediaClient(GlobalContext.get().get<OkHttpClient>(), MediaSession::freshContext)
         val directory = MediaAvatarDirectory(client)
+        val rows = JSONArray()
+        val report = JSONObject().put("readOnly", true).put("measurements", rows)
         try {
-            val cards = client.read { context, http -> loadHome(HomeSection.MUSIC, context, http = http).requireValue() }
-                .items.filter { it.kind == "video" && it.menuEndpoint != null }.take(3)
-            report.put("sampledCards", cards.size)
-            for (card in cards) {
-                val at = SystemClock.elapsedRealtime()
-                val id = directory.channel(card.id, card.menuEndpoint!!)
-                val avatar = id?.let { directory.avatar(it) }
-                val image = avatar?.let { YoutubeThumbnail.await(it, 128) }
-                rows.put(JSONObject().put("video", card.id).put("channelResolved", id != null)
-                    .put("matchesInlineChannel", id != null && id == card.channelId)
-                    .put("avatarResolved", avatar != null).put("decoded", image != null)
-                    .put("elapsedMs", SystemClock.elapsedRealtime() - at))
+            val repository = MediaHomeRepository(client)
+            for (section in listOf("All", "Music")) {
+                val cards = repository.loadHome(section).items.filterIsInstance<FeedItem.Video>().take(6)
+                assertTrue("No video sample for $section", cards.isNotEmpty())
+                for ((index, card) in cards.withIndex()) {
+                    val started = SystemClock.elapsedRealtime()
+                    val channel = card.channelId.takeIf(String::isNotBlank)
+                        ?: card.menuEndpoint?.let { endpoint ->
+                            directory.channel(card.id, MenuEndpoint(endpoint.panelId, endpoint.params))
+                        }
+                    val avatar = card.avatar?.takeIf(String::isNotBlank) ?: channel?.let { directory.avatar(it) }
+                    val decoded = avatar?.let { YoutubeThumbnail.await(it, 128) }
+                    rows.put(JSONObject().put("section", section).put("position", index)
+                        .put("inlineChannel", card.channelId.isNotBlank()).put("lookup", card.menuEndpoint != null)
+                        .put("channelResolved", channel != null).put("avatarResolved", avatar != null)
+                        .put("allowed", avatar?.let(YoutubeThumbnail::isAllowed) == true)
+                        .put("decoded", decoded != null).put("elapsedMs", SystemClock.elapsedRealtime() - started))
+                }
             }
-        } catch (e: MediaException) { report.put("error", e.failure.code) }
-        finally {
+            assertTrue("Avatar did not reach the decoder", (0 until rows.length()).all { rows.getJSONObject(it).getBoolean("decoded") })
+        } finally {
             directory.dispose()
-            DeviceEvidence.writeJson("avatar-home-menu.json", report.toString(2))
+            DeviceEvidence.writeJson("avatar-prepared-home.json", report.toString(2))
         }
     }
 
     @Test fun measureRealAvatarChain() = runBlocking(Dispatchers.IO) {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("network") == "1" && args.getString("avatarProbe") == "1")
+        restoreAcceptanceProbeSession()
         val rows = JSONArray()
         val report = JSONObject().put("device", Build.MODEL).put("readOnly", true)
             .put("profile", if (MediaSession.snapshot().signedIn) "signed_in" else "anonymous")
@@ -78,8 +89,8 @@ class AvatarChainAndroidTest {
         val active = AtomicInteger()
         val peak = AtomicInteger()
         val calls = AtomicInteger()
-        val statuses = java.util.Collections.synchronizedList(mutableListOf<Int>())
-        val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val statuses = Collections.synchronizedList(mutableListOf<Int>())
+        val failures = Collections.synchronizedList(mutableListOf<String>())
         val base = GlobalContext.get().get<OkHttpClient>()
         val http = base.newBuilder().cache(null).addInterceptor { chain ->
             calls.incrementAndGet()
@@ -107,7 +118,7 @@ class AvatarChainAndroidTest {
                             if (url != null) synchronized(known) { known[id] = url }
                             JSONObject().put("channel", id).put("resolved", url != null)
                                 .put("allowed", url?.let(YoutubeThumbnail::isAllowed) ?: false)
-                                .put("host", url?.let { java.net.URI(it).host } ?: JSONObject.NULL)
+                                .put("host", url?.let { URI(it).host } ?: JSONObject.NULL)
                                 .put("elapsedMs", SystemClock.elapsedRealtime() - at)
                         } }.awaitAll()
                     }

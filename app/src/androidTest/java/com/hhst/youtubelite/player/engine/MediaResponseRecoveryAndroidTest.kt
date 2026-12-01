@@ -1,14 +1,16 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.engine
 
 import android.os.SystemClock
+import android.view.SurfaceView
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
-import kotlinx.serialization.json.JsonObject
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
@@ -16,10 +18,16 @@ import com.hhst.youtubelite.extractor.*
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
+import java.io.EOFException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -30,8 +38,6 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
 
 class MediaResponseRecoveryAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)
@@ -82,7 +88,7 @@ class MediaResponseRecoveryAndroidTest {
                             .setHeader("Content-Range", "bytes $from-$to/${bytes.size}")
                             .setBody(Buffer().write(bytes, from, to - from + 1))
                             // Let the video TLS failure select HLS before this independent audio load completes.
-                            .setHeadersDelay(1, java.util.concurrent.TimeUnit.SECONDS)
+                            .setHeadersDelay(1, TimeUnit.SECONDS)
                     }
                     else -> MockResponse().setHeader("Content-Type", "application/vnd.apple.mpegurl").setBody("""
                         #EXTM3U
@@ -164,7 +170,7 @@ class MediaResponseRecoveryAndroidTest {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             if (transport && chain.request().url.encodedPath == "/refused.mp4") {
                 rejected.incrementAndGet()
-                throw javax.net.ssl.SSLHandshakeException("connection closed").apply { initCause(java.io.EOFException("connection closed")) }
+                throw SSLHandshakeException("connection closed").apply { initCause(EOFException("connection closed")) }
             }
             chain.proceed(chain.request())
         }.build()
@@ -172,11 +178,11 @@ class MediaResponseRecoveryAndroidTest {
         val previous = listOf(PreferenceKeys.SKIP_SPONSORS, PreferenceKeys.SKIP_SELF_PROMO,
             PreferenceKeys.SKIP_POI_HIGHLIGHT).associateWith(prefs::isEnabled)
         var player: ExoPlayer? = null
-        var surface: android.view.SurfaceView? = null
+        var surface: SurfaceView? = null
         try {
             previous.keys.forEach { prefs.setEnabled(it, false) }
             if (transport) activity.scenario.onActivity { host ->
-                surface = android.view.SurfaceView(host).also(host::setContentView)
+                surface = SurfaceView(host).also(host::setContentView)
             }
             instrumentation.runOnMainSync {
                 val cache = MemoryJsonCache().apply {
@@ -204,7 +210,8 @@ class MediaResponseRecoveryAndroidTest {
             }
             assertTrue("Recovery did not settle: ${engine.snapshot.value}", settled)
             assertEquals("Transport fallback must reuse the issued manifest", if (captions || transport) 0 else 1, refreshes.get())
-            assertEquals(if (persistent) 2 else 1, rejected.get())
+            // A closed TLS handshake gets one bounded transport retry before the existing HLS manifest is selected; neither attempt refreshes extraction.
+            assertEquals(if (persistent || transport) 2 else 1, rejected.get())
             assertEquals(if (captions || transport) 0 else if (persistent) 2 else 1, feedback.size)
             instrumentation.runOnMainSync {
                 if (persistent) {

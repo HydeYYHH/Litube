@@ -2,15 +2,16 @@ package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.core.JsonCache
 import com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.concurrent.atomic.AtomicInteger
 
 class MediaAvatarPersistenceTest {
     private class Disk : JsonCache {
@@ -23,7 +24,7 @@ class MediaAvatarPersistenceTest {
     private fun client(calls: AtomicInteger, body: String = "{}", status: Int = 503) =
         MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
             calls.incrementAndGet()
-            Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                 .code(status).message("Reply").body(body.toResponseBody()).build()
         }.build())
 

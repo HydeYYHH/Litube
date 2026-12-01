@@ -3,7 +3,7 @@ name: Android
 on:
   pull_request:
   push:
-    branches: [master, v4]
+    branches: [master, ytm]
     tags: ['v*']
   workflow_dispatch:
 
@@ -136,6 +136,8 @@ jobs:
               local package="$1" classes="$2" label="$3" runner="${4:-com.hhst.youtubelite.ContentTestRunner}"
               adb shell am force-stop "$package" || return
               adb shell am instrument -w -r -e class "$classes" "$package.test/$runner" | tee "device-results/$label.txt" || return
+              grep -Eq '^INSTRUMENTATION_CODE: -1[[:space:]]*$' "device-results/$label.txt" || return
+              ! grep -Eq '^INSTRUMENTATION_STATUS_CODE: -(3|4)[[:space:]]*$' "device-results/$label.txt" || return
               grep -Eq '^OK \([1-9][0-9]* tests?\)' "device-results/$label.txt"
             }
             classes=(

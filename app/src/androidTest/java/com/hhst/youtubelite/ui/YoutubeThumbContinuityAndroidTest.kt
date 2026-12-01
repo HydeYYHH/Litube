@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.ui
 
 import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -65,33 +66,33 @@ class YoutubeThumbContinuityAndroidTest {
     @Test fun cachedImagesRenderImmediatelyAndNewSourcesNeverKeepOldPixels() {
         val first = "https://example.invalid/continuity/first.png"
         val second = "https://example.invalid/continuity/second.png"
-        seed(first, android.graphics.Color.RED)
-        seed(second, android.graphics.Color.BLUE)
+        seed(first, AndroidColor.RED)
+        seed(second, AndroidColor.BLUE)
         var url by mutableStateOf(first)
         compose.setContent {
             YoutubeThumb(url, Modifier.size(128.dp).testTag("thumbnail"), placeholderColor = Color.Black)
         }
         compose.mainClock.advanceTimeByFrame()
-        assertCenter(android.graphics.Color.RED)
+        assertCenter(AndroidColor.RED)
 
         compose.runOnIdle { url = second }
         compose.mainClock.advanceTimeByFrame()
-        assertCenter(android.graphics.Color.BLUE)
+        assertCenter(AndroidColor.BLUE)
 
         compose.runOnIdle { url = "https://example.invalid/continuity/not-cached.png" }
         compose.mainClock.advanceTimeByFrame()
-        assertCenter(android.graphics.Color.BLACK)
+        assertCenter(AndroidColor.BLACK)
     }
 
     @Test fun clearingTheCacheAndResizingKeepTheVisibleImageThroughEveryFrame() {
         val url = "https://example.invalid/continuity/resize.png"
-        seed(url, android.graphics.Color.RED)
+        seed(url, AndroidColor.RED)
         var size by mutableIntStateOf(128)
         compose.setContent {
             YoutubeThumb(url, Modifier.size(size.dp).testTag("thumbnail"), placeholderColor = Color.Black)
         }
         compose.mainClock.advanceTimeByFrame()
-        assertCenter(android.graphics.Color.RED)
+        assertCenter(AndroidColor.RED)
 
         compose.runOnIdle {
             YoutubeThumbnail.clearMemory()
@@ -99,7 +100,7 @@ class YoutubeThumbContinuityAndroidTest {
         }
         repeat(8) {
             compose.mainClock.advanceTimeByFrame()
-            assertCenter(android.graphics.Color.RED)
+            assertCenter(AndroidColor.RED)
         }
     }
 }

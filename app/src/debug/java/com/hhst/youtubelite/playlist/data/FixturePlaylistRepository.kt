@@ -1,12 +1,13 @@
 package com.hhst.youtubelite.playlist.data
 
 import com.hhst.youtubelite.playlist.domain.*
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 class FixturePlaylistRepository(private val scenario: PlaylistScenario = PlaylistScenario.Content) : PlaylistRepository {
     override suspend fun playlist(id: String): PlaylistPage? {
         delay(140)
-        if (scenario == PlaylistScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == PlaylistScenario.Error) throw IOException("Local error scenario")
         if (scenario == PlaylistScenario.Unavailable) return null
         val summary = personalLists().firstOrNull { it.id == id } ?: summaries().firstOrNull { it.id == id } ?: return null
         return PlaylistPage(if (scenario == PlaylistScenario.Empty) summary.copy(videoCount = 0) else summary, "Watch the open movies made with Blender!",

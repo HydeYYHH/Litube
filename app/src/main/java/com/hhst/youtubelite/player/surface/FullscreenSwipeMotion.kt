@@ -7,6 +7,7 @@ import kotlin.math.sqrt
 
 /** Finger recognition stays raw; only the picture's response is damped. */
 internal object FullscreenSwipeMotion {
+    private const val DRAG_RESPONSE = .6f
     /** Entry must fit inside the embedded picture, even on a tall phone. */
     fun entryThreshold(playerHeight: Float, density: Float): Float =
         (playerHeight * .24f).coerceIn(32f * density, 56f * density)
@@ -18,10 +19,9 @@ internal object FullscreenSwipeMotion {
     }
 
     fun progress(distance: Float, travel: Float, density: Float): Float {
-        val fraction = GestureResistance.distance(distance.coerceAtLeast(0f), density) / travel.coerceAtLeast(1f)
-        // The initial soft take-up stays smooth, then each additional finger
-        // movement produces less picture travel. Never hit a rigid edge.
-        return fraction / (1f + fraction)
+        val fraction = .65f * GestureResistance.distance(distance.coerceAtLeast(0f), density) / travel.coerceAtLeast(1f)
+        // Soft take-up then diminishing travel; never hit a rigid edge.
+        return DRAG_RESPONSE * fraction / (1f + fraction)
     }
 
     fun progressVelocity(distance: Float, velocity: Float, travel: Float, density: Float): Float {
@@ -30,17 +30,17 @@ internal object FullscreenSwipeMotion {
             (2f * step) * velocity
     }
 
-    /** A player swipe magnifies only the picture, with feedback sized to its frame. */
+    /** Make the entry magnification readable without moving the player's controls. */
     fun pictureZoom(distance: Float, playerHeight: Float, density: Float): Float =
-        .5f * progress(distance, maxOf(playerHeight * .5f, entryThreshold(playerHeight, density) * 1.5f), density)
+        .85f * progress(distance, maxOf(playerHeight * .35f, entryThreshold(playerHeight, density) * 1.25f), density)
 
     fun pictureZoomVelocity(distance: Float, velocity: Float, playerHeight: Float, density: Float): Float =
-        .5f * progressVelocity(distance, velocity, maxOf(playerHeight * .5f, entryThreshold(playerHeight, density) * 1.5f), density)
+        .85f * progressVelocity(distance, velocity, maxOf(playerHeight * .35f, entryThreshold(playerHeight, density) * 1.25f), density)
 
     /** A bounded rubber band moves the unscaled picture within the fixed player. */
     fun pictureTranslation(distance: Float, density: Float): Float {
-        val extent = 120f * density
-        return extent * progress(distance, extent, density)
+        val extent = 240f * density
+        return extent * progress(distance, extent * .65f, density)
     }
 
     fun pictureTranslationVelocity(distance: Float, velocity: Float, density: Float): Float {
@@ -57,7 +57,7 @@ internal object FullscreenSwipeMotion {
     }
 
     fun settleDuration(remaining: Float): Int =
-        (120f + 120f * sqrt(abs(remaining).coerceIn(0f, 1f))).roundToInt()
+        (140f + 140f * sqrt(abs(remaining).coerceIn(0f, 1f))).roundToInt()
 
     fun settleSlope(velocity: Float, remaining: Float, durationMs: Int): Float =
         if (abs(remaining) < .0001f) 0f else (velocity / remaining * durationMs / 1000f).coerceIn(-1f, 3f)

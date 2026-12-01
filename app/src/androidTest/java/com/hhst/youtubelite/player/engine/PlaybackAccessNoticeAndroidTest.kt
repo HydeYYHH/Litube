@@ -3,6 +3,7 @@ package com.hhst.youtubelite.player.engine
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.extractor.*
 import com.liskovsoft.youtubeapi.videoinfo.V2.*
 import kotlinx.coroutines.CoroutineScope
@@ -10,8 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.*
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 
 class PlaybackAccessNoticeAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -35,7 +36,7 @@ class PlaybackAccessNoticeAndroidTest {
                 }
                 fixture.await { fixture.engine.snapshot.value.error != null }
                 val state = fixture.engine.snapshot.value
-                assertEquals(fixture.app.getString(com.hhst.youtubelite.R.string.player_verification_required), state.error)
+                assertEquals(fixture.app.getString(R.string.player_verification_required), state.error)
                 assertNull(state.notice)
                 assertFalse(state.isBuffering)
                 assertFalse(state.prepared)

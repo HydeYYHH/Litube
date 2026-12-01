@@ -38,12 +38,7 @@ private fun linkText(value: String): String {
     return result
 }
 
-/**
- * Splits a description into clickable and plain runs the way the web renders
- * them: full URLs and bare www hosts become links, `h:mm:ss` and `m:ss` tokens
- * become chapter timestamps, everything else stays text. A URL always wins over
- * a timestamp it contains; out-of-range times stay plain text.
- */
+/** Splits a description into clickable and plain runs the way the web renders them: full URLs and bare www hosts become links, `h:mm:ss`/`m:ss` tokens become chapter timestamps; a URL always wins over a timestamp it contains, out-of-range times stay plain text. */
 internal fun parseDescription(text: String): List<DescriptionSegment> {
     if (text.isEmpty()) return emptyList()
     val segments = mutableListOf<DescriptionSegment>()
@@ -74,11 +69,7 @@ internal fun parseDescription(text: String): List<DescriptionSegment> {
     return segments
 }
 
-/**
- * `m:ss` keeps minute counts past 59 (long videos use `75:30`); the `h:mm:ss`
- * form requires minutes and seconds in range. Every field is at most two digits,
- * so the total can never overflow.
- */
+/** `m:ss` keeps minute counts past 59 (long videos use `75:30`); the `h:mm:ss` form requires minutes and seconds in range, and every field is at most two digits so the total cannot overflow. */
 internal fun timestampSeconds(value: String): Long? {
     if (!Regex("""\d{1,2}:\d{1,2}(?::\d{1,2})?""").matches(value)) return null
     val parts = value.split(':').map { it.toLongOrNull() ?: return null }

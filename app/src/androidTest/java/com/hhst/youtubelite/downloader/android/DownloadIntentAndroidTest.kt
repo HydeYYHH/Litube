@@ -1,12 +1,15 @@
 package com.hhst.youtubelite.downloader.android
 
+import android.app.Activity
 import android.app.Instrumentation
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.core.PipAutoEnter
 import com.hhst.youtubelite.downloader.core.DownloadShareOnce
 import com.hhst.youtubelite.downloader.core.DownloadShareParser
@@ -24,7 +27,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import com.hhst.youtubelite.core.DeviceEvidence
 
 @RunWith(AndroidJUnit4::class)
 class DownloadIntentAndroidTest {
@@ -44,7 +46,7 @@ class DownloadIntentAndroidTest {
 
     @Test
     fun downloadActivity_batchExtraAndPipSuppress() {
-        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
         val intent = DownloadActivity.intent(ctx, batchId = "batch-device")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ActivityScenario.launch<DownloadActivity>(intent).use { scenario ->
@@ -63,9 +65,9 @@ class DownloadIntentAndroidTest {
 
     @Test
     fun notificationTrampoline_viewOpensDownloadActivityWithBatchId() {
-        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
         val monitor = instrumentation.addMonitor(DownloadActivity::class.java.name, null, false)
-        var launched: android.app.Activity? = null
+        var launched: Activity? = null
         try {
             ctx.startActivity(
                 DownloadActionActivity.intent(ctx, DownloadActions.VIEW, "batch-notify")
@@ -86,7 +88,7 @@ class DownloadIntentAndroidTest {
 
     @Test
     fun shareColdStart_opensSheetAndDuplicateIsConsumed() {
-        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
         DownloadShareOnce.reset()
         val url = "https://youtu.be/dQw4w9wgGcQ"
         val first = DownloadShareParser.parse(Intent.ACTION_SEND, url, null)
@@ -96,7 +98,7 @@ class DownloadIntentAndroidTest {
         DownloadShareOnce.reset()
 
         val sheetMonitor = instrumentation.addMonitor(DownloadSheetActivity::class.java.name, null, false)
-        var sheet: android.app.Activity? = null
+        var sheet: Activity? = null
         try {
             ctx.startActivity(
                 Intent(ctx, DownloadShareActivity::class.java)
@@ -111,8 +113,6 @@ class DownloadIntentAndroidTest {
                 "dQw4w9wgGcQ",
                 sheet!!.intent.getStringExtra(DownloadUi.EXTRA_VIDEO_ID),
             )
-            DeviceEvidence.captureScene("share-cold-start")
-
             ctx.startActivity(
                 Intent(ctx, DownloadShareActivity::class.java)
                     .setAction(Intent.ACTION_SEND)
@@ -126,6 +126,8 @@ class DownloadIntentAndroidTest {
                 1,
                 sheetMonitor.hits,
             )
+            // Capture after the duplicate: screenshot IO must not consume the bounded delivery window.
+            DeviceEvidence.captureScene("share-cold-start")
         } finally {
             runCatching { sheet?.finish() }
             instrumentation.removeMonitor(sheetMonitor)
@@ -134,9 +136,9 @@ class DownloadIntentAndroidTest {
 
     @Test
     fun sheetActivity_suppressesPipWhileInFront() {
-        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
         val monitor = instrumentation.addMonitor(DownloadSheetActivity::class.java.name, null, false)
-        var launched: android.app.Activity? = null
+        var launched: Activity? = null
         try {
             ctx.startActivity(
                 DownloadSheetActivity.singleIntent(

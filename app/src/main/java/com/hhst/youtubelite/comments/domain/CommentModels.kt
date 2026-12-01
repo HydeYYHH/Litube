@@ -19,6 +19,8 @@ data class CommentThread(
     val repliesFailed: Boolean = false,
     val runs: List<CommentTextRun> = emptyList(),
     val rating: VideoRating = VideoRating.None,
+    val canLoadReplies: Boolean = replyKey != null,
+    val translation: CommentTranslation? = null,
 )
 
 data class CommentAuthor(val displayName: String, val handle: String, val artwork: String)
@@ -33,6 +35,15 @@ data class CommentReply(
     val ownedByViewer: Boolean = false,
     val runs: List<CommentTextRun> = emptyList(),
     val rating: VideoRating = VideoRating.None,
+    val translation: CommentTranslation? = null,
+)
+
+data class CommentTranslation(
+    val language: String,
+    val text: String? = null,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val showing: Boolean = false,
 )
 
 data class CommentsPage(
@@ -52,6 +63,9 @@ sealed interface CommentTarget {
 }
 
 interface CommentsRepository {
+    val supportsTranslation: Boolean get() = false
+    suspend fun translate(target: CommentTarget, commentId: String, body: String, language: String): String =
+        throw UnsupportedOperationException("comment_translation_unavailable")
     /** One replies page for [thread]; [cursor] is null for the first page, the thread's `repliesNextCursor` afterwards. */
     suspend fun repliesPage(target: CommentTarget, thread: CommentThread, cursor: String?): RepliesPage =
         RepliesPage(if (cursor == null) thread.replies else emptyList(), null)
@@ -88,6 +102,7 @@ data class CommentsUiState(
     val pendingAction: CommentNavigationRequest? = null,
     val target: CommentTarget = CommentTarget.Video(videoId),
     val supportedMenuActions: Set<CommentMenuAction> = CommentMenuAction.entries.toSet(),
+    val translationAvailable: Boolean = false,
 )
 
 /** One overlay at a time; menus keep the panel, its expansion set and its scroll position alive underneath. */
@@ -120,8 +135,7 @@ enum class CommentMenuAction(val label: String, val ownerOnly: Boolean = false) 
 }
 
 /**
- * Typed boundaries for interactions this screen does not implement. The host records
- * them; nothing is simulated as a successful write.
+ * Typed boundaries for interactions this screen does not implement; the host records them, nothing is simulated as a successful write.
  */
 sealed interface CommentNavigationRequest {
     val target: CommentTarget? get() = null
@@ -188,84 +202,72 @@ sealed interface CommentAction {
     data class DislikeReply(val commentId: String, val replyId: String) : CommentAction
     data class ReportReply(val commentId: String, val replyId: String) : CommentAction
     data class OpenReplyMenu(val commentId: String, val replyId: String) : CommentAction
+    data class Translate(val threadId: String, val commentId: String = threadId, val language: String) : CommentAction
 }
 
 object CommentsLayout {
-    const val SheetRadius = 12f
-    const val HandleStripHeight = 12f
-    const val HandleWidth = 40f
-    const val HandleHeight = 4f
+    const val SHEET_RADIUS = 12f
+    const val HANDLE_STRIP_HEIGHT = 12f
+    const val HANDLE_WIDTH = 40f
+    const val HANDLE_HEIGHT = 4f
 
-    const val HeaderTopGap = 12f
-    const val HeaderHeight = 65f
-    const val HeaderPaddingStart = 12f
-    const val TitleCountGap = 8f
+    const val HEADER_TOP_GAP = 12f
+    const val HEADER_HEIGHT = 65f
+    const val HEADER_PADDING_START = 12f
 
-    const val TitleSizeNarrow = 18f
-    const val TitleLineNarrow = 26f
-    const val TitleSizeWide = 20f
-    const val TitleLineWide = 28f
-    const val CountSize = 14f
-    const val CountLine = 18f
+    const val TITLE_SIZE_NARROW = 18f
+    const val TITLE_LINE_NARROW = 26f
+    const val TITLE_SIZE_WIDE = 20f
+    const val TITLE_LINE_WIDE = 28f
 
-    const val CloseTarget = 48f
-    const val CloseIcon = 24f
-    const val CloseEndInset = 8f
+    const val CLOSE_TARGET = 48f
+    const val CLOSE_END_INSET = 8f
 
-    const val DividerAlpha = 0.2f
+    const val DIVIDER_ALPHA = 0.2f
 
-    const val SimpleboxHeight = 88f
-    const val AvatarLarge = 48f
-    const val AvatarGap = 8f
-    const val InputHeight = 56f
-    const val InputRadius = 12f
-    const val InputEndInset = 12f
-    const val InputTextInset = 10f
+    const val SIMPLEBOX_HEIGHT = 88f
+    const val AVATAR_LARGE = 48f
+    const val AVATAR_GAP = 8f
+    const val INPUT_HEIGHT = 56f
+    const val INPUT_RADIUS = 12f
+    const val INPUT_END_INSET = 12f
+    const val INPUT_TEXT_INSET = 10f
 
-    const val CommentStartInset = 12f
-    const val CommentEndInset = 12f
-    const val ThreadTopPad = 16f
-    const val AuthorTopPad = 4f
-    const val AuthorSize = 12f
-    const val AuthorLine = 14f
-    const val AgeSize = 13f
-    const val AgeLine = 15f
-    const val AuthorBodyGap = 5f
-    const val BodySize = 14f
-    const val BodyLine = 17.5f
-    const val BodyActionsGap = 10f
+    const val COMMENT_START_INSET = 12f
+    const val THREAD_TOP_PAD = 16f
+    const val AUTHOR_TOP_PAD = 4f
+    const val AUTHOR_SIZE = 12f
+    const val AUTHOR_LINE = 14f
+    const val AGE_SIZE = 13f
+    const val AGE_LINE = 15f
+    const val AUTHOR_BODY_GAP = 5f
+    const val BODY_SIZE = 14f
+    const val BODY_LINE = 17.5f
 
-    const val ActionRowHeight = 40f
-    const val ActionIcon = 16f
-    const val ActionCountSize = 11f
-    const val ActionCountGap = 4f
-    const val ActionGroupGap = 11f
-    const val ActionReplyGap = 16f
-    const val ActionRowOffset = 1f
-    const val KebabTarget = 40f
-    const val KebabIcon = 24f
-    const val KebabEndInset = 20f
+    const val ACTION_ROW_HEIGHT = 40f
+    const val ACTION_ICON = 16f
+    const val ACTION_COUNT_SIZE = 11f
+    const val KEBAB_TARGET = 40f
+    const val KEBAB_ICON = 24f
 
-    const val ReplyToggleHeight = 40f
-    const val ReplyToggleStart = 62f
-    const val ReplyToggleTopGap = 16f
-    const val ThreadBottomGap = 16f
-    const val ReplyAvatar = 26f
-    const val ReplyContentStart = 96f
-    const val ReplyBodyWidth = 274f
-    const val ReplyRowGap = 8f
+    const val REPLY_TOGGLE_HEIGHT = 40f
+    const val REPLY_TOGGLE_START = 62f
+    const val REPLY_TOGGLE_TOP_GAP = 16f
+    const val THREAD_BOTTOM_GAP = 16f
+    const val REPLY_AVATAR = 26f
+    const val REPLY_ROW_GAP = 8f
 
     /** Below this panel width the header uses the 18px title; the 500px rail uses 20px. */
-    const val WideTitleWidth = 480f
+    const val WIDE_TITLE_WIDTH = 480f
 
-    const val MinPanelHeight = 240f
+    const val MIN_PANEL_HEIGHT = 240f
 
     fun titleSize(panelWidth: Float, docked: Boolean = false): Float =
-        if (docked || panelWidth >= WideTitleWidth) TitleSizeWide else TitleSizeNarrow
+        if (docked || panelWidth >= WIDE_TITLE_WIDTH) TITLE_SIZE_WIDE else TITLE_SIZE_NARROW
 
     fun titleLine(panelWidth: Float, docked: Boolean = false): Float =
-        if (docked || panelWidth >= WideTitleWidth) TitleLineWide else TitleLineNarrow
+        if (docked || panelWidth >= WIDE_TITLE_WIDTH) TITLE_LINE_WIDE else TITLE_LINE_NARROW
 
     fun sheetTop(topBar: Float, playerHeight: Float, windowHeight: Float): Float =
-        minOf(topBar + playerHeight, (windowHeight - MinPanelHeight).coerceAtLeast(0f))
+        minOf(topBar + playerHeight, (windowHeight - MIN_PANEL_HEIGHT).coerceAtLeast(0f))
 }

@@ -1,57 +1,60 @@
 package com.hhst.youtubelite.ui.extension
 
-import android.widget.Toast
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.launch
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
-import com.hhst.youtubelite.ui.components.AppAlertDialog as AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
-import com.hhst.youtubelite.ui.components.AppTopAppBar as TopAppBar
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.diagnostics.DiagnosticOperation
+import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
 import com.hhst.youtubelite.downloader.core.DownloadPrefs
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.SettingsBackup
 import com.hhst.youtubelite.extension.SettingsBackupData
+import com.hhst.youtubelite.ui.components.AppAlertDialog as AlertDialog
+import com.hhst.youtubelite.ui.components.AppTextButton as TextButton
 import com.hhst.youtubelite.ui.components.ConstrainedPage
-import com.hhst.youtubelite.ui.theme.SettingsTokens
-import com.hhst.youtubelite.ui.theme.settingsAppBarHeight
+import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.AppIconButton
+import com.hhst.youtubelite.ui.design.AppText
+import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.appStateLayer
+import com.hhst.youtubelite.ui.design.rememberAppInteractions
+import com.hhst.youtubelite.ui.design.rememberHapticAction
+import com.hhst.youtubelite.ui.showMessage
+import com.hhst.youtubelite.ui.theme.AppStyle
+import java.io.InputStreamReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
-import com.hhst.youtubelite.diagnostics.AppLog
-import com.hhst.youtubelite.diagnostics.DiagnosticOperation
-import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsDataScreen(
     onClose: () -> Unit,
@@ -60,7 +63,7 @@ fun SettingsDataScreen(
     onReloadPages: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     var pendingImport by remember { mutableStateOf<SettingsBackupData?>(null) }
     var importDone by remember { mutableStateOf(false) }
     val fileOperations = remember { arrayOfNulls<DiagnosticOperation>(2) }
@@ -76,7 +79,7 @@ fun SettingsDataScreen(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val written = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val written = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use {
                         it.write(SettingsBackup.export(manager, downloadPrefs).toByteArray())
@@ -85,31 +88,31 @@ fun SettingsDataScreen(
             }
             operation?.finish(if (written) DiagnosticOutcome.SUCCESS else DiagnosticOutcome.FAILURE,
                 if (written) "settings_saved" else "file_write_failed")
-            Toast.makeText(
-                context,
-                if (written) R.string.settings_export_done else R.string.settings_export_failed,
-                Toast.LENGTH_SHORT,
-            ).show()
+            context.showMessage(if (written) R.string.settings_export_done else R.string.settings_export_failed)
         }
     }
 
     /** Reads at most [maxChars]; null when oversized or unreadable. */
-    suspend fun readBoundedText(context: android.content.Context, uri: android.net.Uri,
-        maxChars: Int = 512 * 1024): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
+    suspend fun readBoundedText(context: Context, uri: Uri,
+        maxChars: Int = 512 * 1024): String? = withContext(Dispatchers.IO) {
+        try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 val out = StringBuilder()
-                val reader = java.io.InputStreamReader(stream, Charsets.UTF_8)
+                val reader = InputStreamReader(stream, Charsets.UTF_8)
                 val buf = CharArray(8192)
                 while (true) {
                     val n = reader.read(buf)
                     if (n < 0) break
                     out.append(buf, 0, n)
-                    if (out.length > maxChars) return@runCatching null
+                    if (out.length > maxChars) return@withContext null
                 }
                 out.toString()
             }
-        }.getOrNull()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -127,41 +130,35 @@ fun SettingsDataScreen(
                 if (backup == null) "settings_read_failed" else "settings_read",
                 fields = mapOf("bytes" to (json?.length ?: -1)))
             if (backup == null) {
-                Toast.makeText(context, R.string.settings_import_failed, Toast.LENGTH_SHORT).show()
+                context.showMessage(R.string.settings_import_failed)
             } else {
                 pendingImport = backup
             }
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_backup_restore), style = MaterialTheme.typography.titleLarge) },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_arrow_back),
-                            contentDescription = stringResource(R.string.navigate_back),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                    actionIconContentColor = MaterialTheme.colorScheme.onSurface,
-                ),
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(DesignTokens.Background),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(DesignTokens.TopBarHeight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppIconButton(AppIcon.Back, stringResource(R.string.navigate_back), onClick = onClose)
+            AppText(
+                stringResource(R.string.settings_backup_restore),
+                Modifier.padding(end = 16.dp),
+                size = 20,
+                line = 28,
+                weight = FontWeight.Bold,
+                maxLines = 1,
             )
-        },
-    ) { padding ->
-        ConstrainedPage(Modifier.padding(padding), maxWidth = 720.dp) {
+        }
+        ConstrainedPage(Modifier.weight(1f), maxWidth = 720.dp) {
             Column(Modifier.fillMaxSize()) {
                 ActionRow(
-                    icon = R.drawable.ic_share,
                     title = R.string.settings_export,
                     summary = R.string.settings_export_summary,
                     onClick = {
@@ -171,7 +168,6 @@ fun SettingsDataScreen(
                     },
                 )
                 ActionRow(
-                    icon = R.drawable.ic_download,
                     title = R.string.settings_import,
                     summary = R.string.settings_import_summary,
                     onClick = {
@@ -188,11 +184,11 @@ fun SettingsDataScreen(
         val scheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { pendingImport = null },
-            containerColor = com.hhst.youtubelite.ui.theme.AppStyle.Panel,
+            containerColor = AppStyle.Panel,
             titleContentColor = scheme.onSurface,
             textContentColor = scheme.onSurfaceVariant,
-            title = { Text(stringResource(R.string.settings_import_confirm_title)) },
-            text = { Text(stringResource(R.string.settings_import_confirm_message)) },
+            title = { AppText(stringResource(R.string.settings_import_confirm_title), size = 18, line = 24, weight = FontWeight.Medium) },
+            text = { AppText(stringResource(R.string.settings_import_confirm_message), size = 14, line = 20, color = DesignTokens.Secondary) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -201,12 +197,12 @@ fun SettingsDataScreen(
                         importDone = true
                     },
                 ) {
-                    Text(text = stringResource(R.string.confirm), color = scheme.primary)
+                    AppText(text = stringResource(R.string.confirm), weight = FontWeight.SemiBold, color = DesignTokens.Ink)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingImport = null }) {
-                    Text(text = stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
+                    AppText(text = stringResource(R.string.cancel), color = DesignTokens.Secondary)
                 }
             },
         )
@@ -215,16 +211,16 @@ fun SettingsDataScreen(
     if (importDone) {
         AlertDialog(
             onDismissRequest = { importDone = false },
-            title = { Text(stringResource(R.string.settings_import_done)) },
-            text = { Text(stringResource(R.string.settings_import_reload_message)) },
+            title = { AppText(stringResource(R.string.settings_import_done), size = 18, line = 24, weight = FontWeight.Medium) },
+            text = { AppText(stringResource(R.string.settings_import_reload_message), size = 14, line = 20, color = DesignTokens.Secondary) },
             confirmButton = {
                 TextButton(onClick = { importDone = false; onReloadPages() }) {
-                    Text(stringResource(R.string.settings_reload_now))
+                    AppText(stringResource(R.string.settings_reload_now), weight = FontWeight.SemiBold, color = DesignTokens.Ink)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { importDone = false }) {
-                    Text(stringResource(R.string.settings_reload_later))
+                    AppText(stringResource(R.string.settings_reload_later), color = DesignTokens.Secondary)
                 }
             },
         )
@@ -233,41 +229,38 @@ fun SettingsDataScreen(
 
 @Composable
 private fun ActionRow(
-    icon: Int,
     title: Int,
     summary: Int,
     onClick: () -> Unit,
 ) {
+    val interactions = rememberAppInteractions()
+    val haptic = rememberHapticAction()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = SettingsTokens.RowHeight)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(
-                start = SettingsTokens.PageInset,
-                end = SettingsTokens.PageInset,
-                top = SettingsTokens.RowPadding,
-                bottom = SettingsTokens.RowPadding,
-            ),
+            .heightIn(min = 60.dp)
+            .appStateLayer(interactions, 0.dp)
+            .hoverable(interactions)
+            .clickable(interactionSource = interactions, indication = null, role = Role.Button) {
+                haptic()
+                onClick()
+            }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(SettingsTokens.IconSlot), contentAlignment = Alignment.Center) { Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(SettingsTokens.IconSize),
-        ) }
-        Spacer(Modifier.width(SettingsTokens.LabelGap))
         Column(Modifier.weight(1f)) {
-            Text(
+            AppText(
                 text = stringResource(title),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                size = 16,
+                line = 22,
+                color = DesignTokens.Ink,
             )
-            Text(
+            AppText(
                 text = stringResource(summary),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 3.dp),
+                size = 14,
+                line = 20,
+                color = DesignTokens.Secondary,
             )
         }
     }

@@ -32,3 +32,12 @@ dependencyResolutionManagement {
 
 rootProject.name = "litube"
 include(":app")
+
+// Explicit opt-in for developing the standalone core alongside the app.
+providers.gradleProperty("mscProjectDir").orNull?.let { source ->
+    includeBuild(source) {
+        dependencySubstitution {
+            substitute(module("com.github.HydeYYHH:MediaServiceCore")).using(project(":common"))
+        }
+    }
+}

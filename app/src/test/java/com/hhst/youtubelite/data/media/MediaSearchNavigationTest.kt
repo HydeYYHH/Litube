@@ -5,10 +5,12 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
-import okhttp3.OkHttpClient
-import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -23,16 +25,16 @@ class MediaSearchNavigationTest {
         val authorizations = mutableListOf<String?>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
             val param = Json.parseToJsonElement(body).jsonObject["params"]?.jsonPrimitive?.contentOrNull
-            params += param
+            params += readableSearchFixture(param)
             authorizations += request.header("Authorization")
             val rejected = rejectFirst.also { rejectFirst = false }
-            Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(if (rejected) 403 else 200).message("fixture")
-                .body((if (rejected) "{}" else document(param, selectedDateMissing, omitDateGroup)).toResponseBody("application/json".toMediaType())).build()
+                .body((if (rejected) "{}" else catalogSearchFixture(document(param, selectedDateMissing, omitDateGroup))).toResponseBody("application/json".toMediaType())).build()
         }.build()
-        val repository = MediaSearchRepository(MediaClient(http) { context }) { now }
+        val repository = MediaSearchRepository(MediaClient(http) { context }, now = { now }, session = CatalogTestSession { context })
     }
 
     @Test fun changingOneFilterUsesItsCurrentCumulativeEndpointAndPreservesTheOtherGroup() = runBlocking {
@@ -50,16 +52,16 @@ class MediaSearchNavigationTest {
         val f = Fixture()
         val todayChannels = SearchFilters(SearchResultType.Channels, SearchUploadDate.Today)
         f.repository.search("q", todayChannels)
-        assertEquals(listOf(null, "Today|", "Today|Channel"), f.params)
+        assertEquals(listOf(null, "|Channel", "Today|Channel"), f.params)
         f.repository.search("q", SearchFilters(SearchResultType.Playlists, SearchUploadDate.ThisWeek))
-        assertEquals(listOf(null, "This week|", "This week|Playlist"), f.params.takeLast(3))
+        assertEquals(listOf(null, "|Playlist", "This week|Playlist"), f.params.takeLast(3))
         f.repository.search("q", SearchFilters(type = SearchResultType.Playlists))
         assertEquals(listOf(null, "|Playlist"), f.params.takeLast(2))
         f.repository.search("q", SearchFilters())
         assertNull(f.params.last())
     }
 
-    @Test fun anUnprovenRetainedSelectionCannotReuseThePanel() = runBlocking {
+    @Test fun cumulativeEndpointStatePreservesSelectionEvenWhenPresentationOmitsTheSelectedFlag() = runBlocking {
         val f = Fixture().apply { selectedDateMissing = true }
         val today = SearchFilters(uploaded = SearchUploadDate.Today)
         f.repository.search("q", today)
@@ -67,18 +69,18 @@ class MediaSearchNavigationTest {
         assertEquals(listOf(null, "Today|", "Today|Channel"), f.params.takeLast(3))
     }
 
-    @Test fun aMissingRetainedGroupCannotProveThatTheDefaultSelectionIsPreserved() = runBlocking {
+    @Test fun cumulativeEndpointStateDoesNotNeedAnUnchangedDefaultGroupToBePresent() = runBlocking {
         val f = Fixture().apply { omitDateGroup = true }
         f.repository.search("q", SearchFilters())
         f.repository.search("q", SearchFilters(type = SearchResultType.Playlists))
-        assertEquals(listOf(null, null, "|Playlist"), f.params)
+        assertEquals(listOf(null, "|Playlist"), f.params)
     }
 
     @Test fun queryExpiryAndEveryRequestIdentityDimensionPreventPanelReuse() = runBlocking {
-        val initial = RequestContext(accountId = "account", accessToken = "token", visitor = "visitor", generation = 7)
+        val initial = catalogAccountContext(7).copy(visitor = "visitor")
         val changed = listOf(
             initial.copy(accountId = "other"), initial.copy(onBehalfOfUser = "channel"), initial.copy(generation = 8),
-            initial.copy(accessToken = null), initial.copy(visitor = "other"), initial.copy(language = "zh"), initial.copy(region = "CN"),
+            initial.copy(webSession = null), initial.copy(visitor = "other"), initial.copy(language = "zh"), initial.copy(region = "CN"),
         )
         for (context in changed) {
             val f = Fixture(initial)
@@ -105,35 +107,31 @@ class MediaSearchNavigationTest {
         assertEquals(listOf(null, null, "|Playlist"), f.params)
         f.now += 60_001
         f.repository.search("other", SearchFilters(uploaded = SearchUploadDate.Today, type = SearchResultType.Playlists))
-        assertEquals(listOf(null, "Today|", "Today|Playlist"), f.params.takeLast(3))
+        assertEquals(listOf(null, "|Playlist", "Today|Playlist"), f.params.takeLast(3))
     }
 
-    @Test fun oauthTokenRotationPreservesTheSameProfileButAnAnonymousAuthFallbackDoesNot() = runBlocking {
-        val f = Fixture(RequestContext(accountId = "account", accessToken = "old", visitor = "visitor"))
+    @Test fun renewedCookiesInvalidateNavigationAndAuthFailuresNeverChangeTheRequestedIdentity() = runBlocking {
+        val f = Fixture(catalogAccountContext(7).copy(visitor = "visitor"))
         f.repository.search("q", SearchFilters())
-        f.context = f.context.copy(accessToken = "fresh")
+        f.context = f.context.copy(webSession = WebSession("SAPISID=renewed"), generation = 8)
         f.repository.search("q", SearchFilters(type = SearchResultType.Playlists))
-        assertEquals(listOf(null, "|Playlist"), f.params)
-        assertEquals("Bearer fresh", f.authorizations.last())
-        val fallback = Fixture(f.context).apply { rejectFirst = true }
-        fallback.repository.search("q", SearchFilters())
-        fallback.repository.search("q", SearchFilters(type = SearchResultType.Playlists))
-        assertEquals(listOf(null, null, null, "|Playlist"), fallback.params)
-        assertNull(fallback.authorizations[1])
-        val intermediate = Fixture(f.context).apply { rejectFirst = true }
-        val today = SearchFilters(uploaded = SearchUploadDate.Today)
-        intermediate.repository.search("q", today)
-        intermediate.repository.search("q", today.copy(type = SearchResultType.Channels))
-        assertEquals(listOf(null, null, "Today|", null, "Today|", "Today|Channel"), intermediate.params)
+        assertEquals(listOf(null, null, "|Playlist"), f.params)
+        assertTrue(f.authorizations.last()!!.startsWith("SAPISIDHASH "))
+        val rejected = Fixture(f.context).apply { rejectFirst = true }
+        assertTrue(runCatching { rejected.repository.search("q", SearchFilters()) }.exceptionOrNull() is MediaException)
+        assertEquals(1, rejected.params.size)
+        assertTrue(rejected.authorizations.single()!!.startsWith("SAPISIDHASH "))
+        rejected.repository.search("q", SearchFilters(type = SearchResultType.Playlists))
+        assertEquals(listOf(null, null, "|Playlist"), rejected.params)
     }
 
     companion object {
         private fun document(params: String?, selectedDateMissing: Boolean, omitDateGroup: Boolean): String {
-            val date = params?.substringBefore('|').orEmpty()
-            val type = params?.substringAfter('|').orEmpty()
+            val date = readableSearchFixture(params)?.substringBefore('|').orEmpty()
+            val type = readableSearchFixture(params)?.substringAfter('|').orEmpty()
             fun option(label: String, value: String, selected: Boolean) = """{"searchFilterRenderer":{
                 "label":{"simpleText":"$label"},"status":"${if (selected) "FILTER_STATUS_SELECTED" else "FILTER_STATUS_OFF"}",
-                "navigationEndpoint":{"searchEndpoint":{"params":"$value"}}}}"""
+                "navigationEndpoint":{"searchEndpoint":{"params":"${searchFixtureParams(value.substringBefore('|'), value.substringAfter('|'))}"}}}}"""
             val types = listOf("Channel", "Playlist", "Shorts").joinToString(",") { option(it, "$date|$it", type == it) }
             val dates = listOf("Today", "This week", "This month", "This year").joinToString(",") {
                 option(it, "$it|$type", date == it && !selectedDateMissing)

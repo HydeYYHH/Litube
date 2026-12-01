@@ -5,10 +5,7 @@ import com.hhst.youtubelite.diagnostics.DiagnosticCoroutineContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * Shared [Extractor] access for downloads. [catalog] joins the in-flight parse
- * (same `/player` as playback). [refresh] uses [Extractor.awaitFreshMedia] so a
- * 403 retry does not cancel/replace playback's in-flight slot or write stream
- * URLs into the playback cache. Cancelling the caller cancels only the wait.
+ * Shared [Extractor] access for downloads: [catalog] joins the in-flight parse; [refresh] uses awaitFreshMedia so a 403 retry never cancels/replaces playback's slot or writes its cache. Cancelling the caller cancels only the wait.
  */
 class SharedExtractorCatalogSource(
     private val extractor: Extractor,

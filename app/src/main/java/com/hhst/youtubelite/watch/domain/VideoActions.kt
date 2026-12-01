@@ -2,8 +2,7 @@ package com.hhst.youtubelite.watch.domain
 
 enum class VideoRating { None, Like, Dislike }
 
-// Domain control-flow exceptions, not transport: they must not be caught by
-// transport-level IOException handling (read normalization, retry, recovery).
+// Domain control-flow exceptions, not transport: they must not be caught by transport-level IOException handling.
 class SignInRequiredException : RuntimeException("sign_in_required")
 class UnconfirmedActionException(
     val httpStatus: Int? = null,

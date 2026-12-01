@@ -1,13 +1,15 @@
 package com.hhst.youtubelite.search.data
 
+import com.hhst.youtubelite.playlist.data.FixturePlaylistRepository
 import com.hhst.youtubelite.search.domain.*
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 /** All artwork and metadata are packaged locally. This class has no network dependency. */
 class FixtureSearchRepository(private val scenario: SearchScenario = SearchScenario.Results) : SearchRepository {
     override suspend fun search(query: String, filters: SearchFilters): SearchPage {
         delay(140)
-        if (scenario == SearchScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == SearchScenario.Error) throw IOException("Local error scenario")
         if (scenario == SearchScenario.Empty) return SearchPage(query, emptyList())
         val results = sampleResults().filter { result ->
             val days = result.uploadedDays ?: return@filter filters.uploaded == SearchUploadDate.Anytime
@@ -15,7 +17,7 @@ class FixtureSearchRepository(private val scenario: SearchScenario = SearchScena
             days <= limit
         }
         val playlists = if (filters.type == SearchResultType.Playlists)
-            com.hhst.youtubelite.playlist.data.FixturePlaylistRepository.summaries().filter { summary ->
+            FixturePlaylistRepository.summaries().filter { summary ->
                 val limit = filters.uploaded.maxAgeDays ?: return@filter true
                 val days = summary.updatedDays ?: return@filter false
                 days <= limit

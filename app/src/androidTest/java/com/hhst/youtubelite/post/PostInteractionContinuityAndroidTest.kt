@@ -64,7 +64,7 @@ class PostInteractionContinuityAndroidTest {
             val state by vm.uiState.collectAsState()
             PostDetailScreen(state, vm::onAction, {})
         }
-        compose.onNodeWithTag("post-detail-like").performScrollTo()
+        compose.onNodeWithTag("post-detail-list").performScrollToNode(hasTestTag("post-detail-like"))
         val before = compose.onNodeWithTag("post-detail-feedback").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithTag("post-detail-like").performClick()
         compose.onNode(hasTestTag("write-progress") and hasAnyAncestor(hasTestTag("post-detail-like")), useUnmergedTree = true).assertIsDisplayed()

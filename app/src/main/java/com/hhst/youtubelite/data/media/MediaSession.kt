@@ -1,40 +1,39 @@
 package com.hhst.youtubelite.data.media
 
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
+import android.content.Context
+import com.hhst.youtubelite.core.CredentialCipher
+import com.liskovsoft.youtubeapi.videoinfo.V2.ActionAttestationProvider
 import com.liskovsoft.youtubeapi.videoinfo.V2.Account
 import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccountToken
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
-import com.liskovsoft.youtubeapi.videoinfo.V2.SignInClient
-import java.net.URLDecoder
-import java.net.URLEncoder
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestException
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import com.liskovsoft.youtubeapi.videoinfo.V2.VisitorSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.loadVisitorSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.transportError
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
-/** Persistent auth fields backing [MediaSession]. Encrypted prefs in production, memory in tests. */
+/** Persistent credentials are encrypted by the Android host; tests use memory storage. */
 interface AuthStore {
     fun read(key: String): String?
     fun write(key: String, value: String?)
 }
 
-/**
- * Credential storage over SharedPreferences with every value sealed by
- * [com.hhst.youtubelite.core.CredentialCipher] (AndroidKeyStore AES-GCM).
- */
-class PreferencesAuthStore(context: android.content.Context) : AuthStore {
-    private val prefs = context.getSharedPreferences("media-auth", android.content.Context.MODE_PRIVATE)
-
-    override fun read(key: String): String? =
-        prefs.getString(key, null)?.let(com.hhst.youtubelite.core.CredentialCipher::decrypt)
-
+class PreferencesAuthStore(context: Context) : AuthStore {
+    private val prefs = context.getSharedPreferences("media-auth", Context.MODE_PRIVATE)
+    override fun read(key: String): String? = prefs.getString(key, null)?.let(CredentialCipher::decrypt)
     override fun write(key: String, value: String?) {
         if (value == null) {
+            if (!prefs.contains(key)) return
             check(prefs.edit().remove(key).commit()) { "auth_write_failed" }
-            return
-        }
-        // Identical values (e.g. an unchanged access token across refreshes)
-        // must not rewrite the same credential on every request.
-        if (read(key) == value) return
-        check(prefs.edit().putString(key, com.hhst.youtubelite.core.CredentialCipher.encrypt(value)).commit()) {
-            "auth_write_failed"
+        } else if (read(key) != value) {
+            check(prefs.edit().putString(key, CredentialCipher.encrypt(value)).commit()) { "auth_write_failed" }
         }
     }
 }
@@ -47,286 +46,345 @@ class MemoryAuthStore : AuthStore {
     }
 }
 
-/** Credential-free session state observed by UI and owner-scoped local stores. */
 data class MediaSessionIdentity(val generation: Long, val signedIn: Boolean)
 
-/**
- * A persisted refresh token yields access tokens
- * through [AccountToken]; [AccountSession] carries the account list and bumps the generation
- * on every identity change so in-flight reads from the previous identity are discarded.
- * Never persist or log access tokens beyond the auth keys below, and never log tokens at all.
- */
+sealed interface AccountRestoration {
+    data object Idle : AccountRestoration
+    data object Pending : AccountRestoration
+    data object Running : AccountRestoration
+    data class Failed(val failure: RequestError) : AccountRestoration {
+        val canRetry: Boolean get() = failure.kind != RequestFailure.AUTH && failure.kind != RequestFailure.INVALID
+    }
+}
+
+/** Validated account and device profiles. Request snapshots never perform credential IO. */
 object MediaSession {
-    internal const val KEY_CLIENT_ID = "auth:client_id"
-    internal const val KEY_CLIENT_SECRET = "auth:client_secret"
-    internal const val KEY_DEVICE_ID = "auth:device_id"
-    internal const val KEY_REFRESH_TOKEN = "auth:refresh_token"
-    internal const val KEY_ACCESS_TOKEN = "auth:access_token"
-    internal const val KEY_ACCESS_EXPIRES = "auth:access_expires"
+    internal const val KEY_WEB_COOKIES = "auth:web_cookies"
+    internal const val KEY_ACCOUNT_INDEX = "auth:account_index"
     internal const val KEY_ACCOUNT_ID = "auth:account_id"
-    internal const val KEY_ACCOUNTS = "auth:accounts"
+    internal const val KEY_ACCOUNT_PAGE_ID = "auth:account_page_id"
+    internal const val KEY_ACCOUNT_PHOTO = "auth:account_photo"
     internal const val KEY_VISITOR = "visitor:identity"
     internal const val KEY_VISITOR_COOKIE = "visitor:cookie"
     internal const val KEY_VISITOR_PAIR = "visitor:pair"
-    /** Persisted "On this device" switch: the whole app runs anonymous; credentials stay. */
     internal const val KEY_ANONYMOUS_MODE = "auth:anonymous_mode"
-
+    private val legacyKeys = listOf("auth:client_id", "auth:client_secret", "auth:device_id",
+        "auth:refresh_token", "auth:access_token", "auth:access_expires", "auth:accounts", "chat:web_session")
     private val lock = Any()
+    private val restoreLock = Any()
     private var store: AuthStore? = null
-    private var session = AccountSession()
-    private var token: AccountToken? = null
-    /** Access fields confirmed written to this store; guarded by [lock]. */
-    private var persistedAccess: AccessToken? = null
-    private var client: SignInClient? = null
-    private var visitor: String? = null
-    private var visitorCookie: String? = null
-    private var visitorPairVerified = false
+    private var authenticated = AccountSession()
+    private var guest = AccountSession()
+    private var pendingRestore: WebSession? = null
+    private var restoreSelection: String? = null
+    private var optimisticActive = false
+    @Volatile private var cachedPhoto: String? = null
+    private var restoreAttempted = false
     private var anonymousMode = false
-    /** Extra generation offset from anonymous-mode flips; the derived generation never collides. */
-    private var identityEpoch = 0L
+    private var visitorPairVerified = false
+    private var operation = 0L
     private var privateMode: () -> Boolean = { false }
-    private val _changes = kotlinx.coroutines.flow.MutableStateFlow(MediaSessionIdentity(0L, false))
-    val changes: kotlinx.coroutines.flow.StateFlow<MediaSessionIdentity> = _changes
+    private var language = "en"
+    private var region = "US"
+    private val _changes = MutableStateFlow(MediaSessionIdentity(0, false))
+    val changes: StateFlow<MediaSessionIdentity> = _changes
+    private val _account = MutableStateFlow<Account?>(null)
+    val account: StateFlow<Account?> = _account
+    private val _restoration = MutableStateFlow<AccountRestoration>(AccountRestoration.Idle)
+    val restoration: StateFlow<AccountRestoration> = _restoration
 
-    private fun changed() {
-        val current = snapshot()
-        _changes.value = MediaSessionIdentity(current.generation, current.signedIn)
-    }
+    /** Startup only reads host storage. A worker explicitly calls [restore] to validate cookies. */
+    fun initialize(store: AuthStore, privateMode: () -> Boolean = { false }) =        initialize(store, null, optimisticRestore = false, privateMode = privateMode)
 
-    /** Test hook: the default [AccountToken] refreshes over the network. */
-    internal var tokenFactory: (AccessToken, SignInClient) -> AccountToken = { initial, signInClient ->
-        AccountToken(initial, signInClient)
-    }
+    fun initialize(store: AuthStore, actionAttestationProvider: ActionAttestationProvider?,
+        privateMode: () -> Boolean = { false }) =
+        initialize(store, actionAttestationProvider, optimisticRestore = false, privateMode = privateMode)
 
-    /** Rebuilds the session from the store; safe to call again (tests reset state this way). */
-    fun initialize(store: AuthStore, privateMode: () -> Boolean = { false }) {
-        synchronized(lock) {
-            this.store = store
-            persistedAccess = null
-            this.privateMode = privateMode
-            visitor = store.read(KEY_VISITOR)?.takeIf { it.isNotBlank() }
-            visitorCookie = store.read(KEY_VISITOR_COOKIE)?.takeIf { it.isNotBlank() }
-            visitorPairVerified = visitor?.let { id -> visitorCookie?.let { cookie ->
-                store.read(KEY_VISITOR_PAIR) == visitorPairDigest(id, cookie)
-            } } == true
-            if (visitorCookie != null && !visitorPairVerified) {
-                visitor = null
-                store.write(KEY_VISITOR, null)
-            }
-            anonymousMode = store.read(KEY_ANONYMOUS_MODE) == "1"
-            session = AccountSession()
-            token = null
-            client = null
-            val refresh = store.read(KEY_REFRESH_TOKEN)?.takeIf { it.isNotBlank() } ?: run {
-                changed()
-                return
-            }
-            val id = store.read(KEY_CLIENT_ID)
-            val secret = store.read(KEY_CLIENT_SECRET)
-            val device = store.read(KEY_DEVICE_ID)
-            if (id.isNullOrBlank() || secret.isNullOrBlank() || device.isNullOrBlank()) {
-                wipeLocked()
-                changed()
-                return
-            }
-            val signInClient = SignInClient(id, secret, device)
-            val restored = AccessToken(store.read(KEY_ACCESS_TOKEN).orEmpty(), refresh,
-                store.read(KEY_ACCESS_EXPIRES)?.toLongOrNull() ?: 0L)
-            client = signInClient
-            token = tokenFactory(restored, signInClient)
-            session.replace(restored, decodeAccounts(store.read(KEY_ACCOUNTS).orEmpty(), store.read(KEY_ACCOUNT_ID)))
-            changed()
+    fun initialize(store: AuthStore, actionAttestationProvider: ActionAttestationProvider?,
+        optimisticRestore: Boolean, privateMode: () -> Boolean = { false }) = synchronized(lock) {
+        val generation = nextGeneration(snapshot().generation)
+        authenticated.invalidate(generation)
+        guest.invalidate(generation)
+        operation++
+        this.store = store
+        this.privateMode = privateMode
+        legacyKeys.forEach { store.write(it, null) }
+        anonymousMode = store.read(KEY_ANONYMOUS_MODE) == "1"
+        val visitor = store.read(KEY_VISITOR)?.takeIf(String::isNotBlank)
+        val cookie = store.read(KEY_VISITOR_COOKIE).orEmpty()
+        val validatedCookie = runCatching { VisitorSession(cookie, visitor ?: "pending").cookies }.getOrNull().orEmpty()
+        visitorPairVerified = visitor != null && validatedCookie.isNotEmpty() &&
+            store.read(KEY_VISITOR_PAIR) == visitorPairDigest(visitor, validatedCookie)
+        val profile = visitor?.takeIf { visitorPairVerified || cookie.isEmpty() }?.let { value ->
+            runCatching { VisitorSession(validatedCookie, value) }.getOrNull()
         }
+        guest = AccountSession((profile?.requestContext(generation = generation)
+            ?: RequestContext(visitorCookie = validatedCookie.takeIf(String::isNotEmpty), generation = generation))
+            .copy(language = language, region = region, actionAttestationProvider = actionAttestationProvider))
+        authenticated = AccountSession(RequestContext(language = language, region = region, generation = generation,
+            actionAttestationProvider = actionAttestationProvider))
+        restoreSelection = store.read(KEY_ACCOUNT_ID)
+        val savedPageId = store.read(KEY_ACCOUNT_PAGE_ID)?.takeIf(String::isNotBlank)
+        cachedPhoto = store.read(KEY_ACCOUNT_PHOTO)?.takeIf(String::isNotBlank)
+        pendingRestore = store.read(KEY_WEB_COOKIES)?.let { cookies ->
+            runCatching { WebSession(cookies, store.read(KEY_ACCOUNT_INDEX)?.toIntOrNull() ?: 0) }
+                .getOrNull()?.takeIf { it.signedIn }
+        }
+        optimisticActive = false
+        val savedSession = pendingRestore
+        val savedAccountId = restoreSelection?.takeIf(String::isNotBlank)
+        if (optimisticRestore && !anonymousMode && savedSession != null && savedAccountId != null) {
+            authenticated.installOptimistic(savedSession, savedAccountId, savedPageId)
+            optimisticActive = true
+        }
+        restoreAttempted = false
+        _restoration.value = if (pendingRestore == null) AccountRestoration.Idle else AccountRestoration.Pending
+        changed()
     }
 
-    /** Main-thread safe: the cached context, possibly holding a stale access token.
-     *  The persisted anonymous mode forces the whole app (Home, Watch, library) onto
-     *  the device identity while the signed-in account stays selectable. */
-    fun snapshot(): RequestContext = synchronized(lock) { session.snapshot().let {
-        val base = when {
-            anonymousMode -> it.anonymous().copy(visitor = visitor, visitorCookie = visitorCookie)
-            it.signedIn -> it
-            else -> it.copy(visitor = visitor, visitorCookie = visitorCookie)
-        }
-        base.copy(generation = base.generation + identityEpoch)
-    } }
+    fun coreSession(): AccountSession = synchronized(lock) { activeLocked() }
+    fun snapshot(): RequestContext = synchronized(lock) { activeLocked().snapshot() }
+    fun freshContext(): RequestContext = snapshot()
     fun privateBrowsing(): Boolean = privateMode()
+    fun signedIn(): Boolean = snapshot().signedIn
 
+    fun hasPendingSignIn(): Boolean = synchronized(lock) {
+        !optimisticActive && !anonymousMode && pendingRestore != null &&
+            (_restoration.value == AccountRestoration.Pending || _restoration.value == AccountRestoration.Running)
+    }
+
+    fun optimisticSignedIn(): Boolean = signedIn() || hasPendingSignIn()
+
+    fun cachedAvatar(): String? = synchronized(lock) {
+        _account.value?.photo?.takeIf(String::isNotBlank)
+            ?: cachedPhoto?.takeIf { hasPendingSignIn() || optimisticActive }
+    }
+
+    fun expectedAccountId(): String? = synchronized(lock) {
+        snapshot().accountId ?: restoreSelection?.takeIf { hasPendingSignIn() }
+    }
+    fun updateLocale(language: String, region: String): Boolean = synchronized(lock) {
+        val before = activeLocked().snapshot()
+        val current = activeLocked().updateLocale(language, region)
+        authenticated.updateLocale(current.language, current.region)
+        guest.updateLocale(current.language, current.region)
+        this.language = current.language
+        this.region = current.region
+        if (before.generation == current.generation) return false
+        changed()
+        true
+    }
     fun anonymousMode(): Boolean = synchronized(lock) { anonymousMode }
+    fun accounts(): List<Account> = synchronized(lock) { authenticated.accounts() }
+    fun selectedAccount(): Account? = synchronized(lock) {
+        val selected = authenticated.snapshot().accountId
+        authenticated.accounts().firstOrNull { it.id == selected }
+    }
 
-    /**
-     * Switches the whole app between the device identity and the signed-in account.
-     * Bumps the generation, so in-flight account reads abort with "session_changed"
-     * and caches keyed by identity stop matching. Returns true when the mode changed.
-     */
+    /** Validate persisted cookies once per startup; callers can explicitly retry after a failure. */
+    fun restore(http: HttpClient, retry: Boolean = false): RequestContext = synchronized(restoreLock) restore@{
+        val (saved, wasOptimistic) = synchronized(lock) saved@{
+            if (restoreAttempted && (!retry || _restoration.value == AccountRestoration.Idle)) return@saved null to false
+            if ((_restoration.value as? AccountRestoration.Failed)?.canRetry == false) return@saved null to false
+            restoreAttempted = true
+            pendingRestore?.also { _restoration.value = AccountRestoration.Running } to optimisticActive
+        }
+        if (saved == null) return@restore snapshot()
+        install(saved, http, restoring = true, updating = wasOptimistic)
+    }
+
+    /** The browser supplies cookies; MSC verifies both the available and active server identities. */
+    fun completeSignIn(session: WebSession, http: HttpClient): List<Account> {        install(session, http, restoring = false)
+        return accounts()
+    }
+
+    fun updateWebSession(session: WebSession, http: HttpClient): RequestContext =
+        install(session, http, restoring = false, updating = true)
+
+    private fun install(web: WebSession, http: HttpClient, restoring: Boolean, updating: Boolean = false): RequestContext {
+        val (target, ticket, previous) = synchronized(lock) { Triple(authenticated, ++operation, activeLocked()) }
+        val previousGeneration = previous.snapshot().generation
+        val validated = try {
+            val result = if (updating) target.update(web, http) else target.install(web, http)
+            result.requireValue()
+        } catch (error: Exception) {
+            val cancelled = error is CancellationException ||
+                (error as? RequestException)?.failure?.kind == RequestFailure.CANCELLED
+            if (restoring) synchronized(lock) {
+                if (operation == ticket && authenticated === target) {
+                    if (cancelled) {
+                        restoreAttempted = false
+                        _restoration.value = AccountRestoration.Pending
+                    } else {
+                        val failure = (error as? RequestException)?.failure ?: transportError(error)
+                        if (optimisticActive && (failure.kind == RequestFailure.AUTH || failure.kind == RequestFailure.INVALID)) {
+                            optimisticActive = false
+                            authenticated.clear()
+                            guest.invalidate(nextGeneration(maxOf(previousGeneration, authenticated.snapshot().generation)))
+                            changed()
+                        }
+                        _restoration.value = AccountRestoration.Failed(failure)
+                    }
+                }
+            }
+            if (cancelled && error !is CancellationException)
+                throw CancellationException("Session changed").also { it.initCause(error) }
+            throw error
+        }
+        return synchronized(lock) {
+            if (operation != ticket || authenticated !== target || target.snapshot().generation != validated.generation)
+                throw CancellationException("Session changed")
+            if (restoring) restoreSelection?.let { target.select(it) }
+            if (!restoring && anonymousMode) {
+                anonymousMode = false
+                store?.write(KEY_ANONYMOUS_MODE, null)
+            }
+            val active = activeLocked()
+            if (previous !== active) {
+                val floor = nextGeneration(previousGeneration)
+                previous.invalidate(floor)
+                active.invalidate(floor)
+            } else if (active !== guest && active.snapshot().generation <= guest.snapshot().generation) {
+                guest.invalidate()
+                active.invalidate(nextGeneration(guest.snapshot().generation))
+            }
+            store?.write(KEY_WEB_COOKIES, web.cookies)
+            store?.write(KEY_ACCOUNT_INDEX, web.accountIndex.toString())
+            store?.write(KEY_ACCOUNT_ID, target.snapshot().accountId)
+            store?.write(KEY_ACCOUNT_PAGE_ID, target.snapshot().onBehalfOfUser)
+            val activePhoto = authenticated.accounts().firstOrNull { it.id == target.snapshot().accountId }
+                ?.photo?.takeIf(String::isNotBlank)
+            cachedPhoto = activePhoto
+            store?.write(KEY_ACCOUNT_PHOTO, activePhoto)
+            pendingRestore = web
+            restoreSelection = target.snapshot().accountId
+            optimisticActive = false
+            restoreAttempted = true
+            _restoration.value = AccountRestoration.Idle
+            changed()
+            snapshot()
+        }
+    }
+
     fun setAnonymousMode(enabled: Boolean): Boolean = synchronized(lock) {
         if (anonymousMode == enabled) return false
+        val old = activeLocked()
+        operation++
+        _restoration.value = AccountRestoration.Idle
         anonymousMode = enabled
-        identityEpoch += 1
+        val floor = nextGeneration(old.snapshot().generation)
+        old.invalidate(floor)
+        val active = activeLocked()
+        if (old !== active) active.invalidate(floor)
+        if (old !== authenticated && active !== authenticated) authenticated.invalidate(floor)
         store?.write(KEY_ANONYMOUS_MODE, if (enabled) "1" else null)
         changed()
         true
     }
 
-    internal fun <T> withAnonymousSession(generation: Long, block: () -> T): T = synchronized(lock) {
-        val current = snapshot()
-        if (current.signedIn || current.generation != generation) throw kotlinx.coroutines.CancellationException("Session changed")
-        block()
-    }
-
-    /** Device-store access for the explicit device library source: guarded against identity
-     * changes only, so a signed-in user may still read and write on-device collections. */
-    internal fun <T> withUnchangedSession(generation: Long, block: () -> T): T = synchronized(lock) {
-        if (snapshot().generation != generation) throw kotlinx.coroutines.CancellationException("Session changed")
-        block()
-    }
-
-    fun rememberVisitor(value: String?, generation: Long) = synchronized(lock) {
-        if (value.isNullOrBlank() || value.length > 4096 || snapshot().generation != generation ||
-            snapshot().signedIn || visitor != null || visitorCookie != null && !visitorPairVerified) return@synchronized
-        visitor = value
-        store?.write(KEY_VISITOR, value)
-    }
-
-    internal fun rememberVisitorIdentity(value: String?, cookie: String, generation: Long) = synchronized(lock) {
-        val current = snapshot()
-        if (current.signedIn || current.generation != generation || value.isNullOrBlank() || value.length > 4096 ||
-            cookie.length > 4096 || cookie.any { it == '\r' || it == '\n' } || visitorPairVerified) return@synchronized
-        store?.write(KEY_VISITOR, value)
-        store?.write(KEY_VISITOR_COOKIE, cookie)
-        store?.write(KEY_VISITOR_PAIR, visitorPairDigest(value, cookie))
-        visitor = value
-        visitorCookie = cookie
-        visitorPairVerified = true
-    }
-    internal fun anonymousHomeIdentityVerified(context: RequestContext): Boolean = synchronized(lock) {
-        visitorPairVerified && !context.signedIn && context.visitor == visitor && context.visitorCookie == visitorCookie
-    }
-    private fun visitorPairDigest(visitor: String, cookie: String): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest("$visitor\u0000$cookie".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
-    fun signedIn(): Boolean = snapshot().signedIn
-    fun accounts(): List<Account> = session.accounts()
-    fun signInClient(): SignInClient? = synchronized(lock) { client }
-    fun selectedAccount(): Account? {
-        val current = snapshot().accountId
-        return accounts().firstOrNull { it.id == current } ?: accounts().firstOrNull { it.selected }
-    }
-
-    /**
-     * Worker threads only ([MediaClient] resolves its context inside its pool): overlays a
-     * transparently refreshed access token. A refresh is not an identity change, so the
-     * generation never moves and in-flight reads stay valid.
-     */
-    fun freshContext(): RequestContext {
-        val (current, active, anonymous) = synchronized(lock) { Triple(snapshot(), token, anonymousMode) }
-        active ?: return current
-        // The anonymous switch keeps credentials stored but must never attach them.
-        if (anonymous) return current
-        val fresh = active.token().requireValue()
-        return synchronized(lock) {
-            if (token !== active || snapshot().generation != current.generation) {
-                throw MediaException(com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.AUTH, "session_changed"))
-            }
-            store?.let { target ->
-                // Even an unchanged write decrypts the stored value to compare it.
-                // Publish the pair only after both writes succeed so failures retry.
-                if (persistedAccess?.accessToken != fresh.accessToken || persistedAccess?.expiresAtMs != fresh.expiresAtMs) {
-                    target.write(KEY_ACCESS_TOKEN, fresh.accessToken)
-                    target.write(KEY_ACCESS_EXPIRES, fresh.expiresAtMs.toString())
-                    persistedAccess = fresh
-                }
-            }
-            session.updateAccessToken(fresh.accessToken)
-            // Recovering a missing token changes signed-in presentation and local
-            // ownership, while ordinary token rotation leaves this value equal.
-            changed()
-            current.copy(accessToken = fresh.accessToken)
+    fun selectAccount(id: String): Boolean = synchronized(lock) {
+        val old = activeLocked()
+        val previousGeneration = old.snapshot().generation
+        if (!authenticated.select(id)) return false
+        operation++
+        _restoration.value = AccountRestoration.Idle
+        anonymousMode = false
+        if (old !== authenticated) {
+            old.invalidate()
+            authenticated.invalidate(nextGeneration(previousGeneration))
         }
-    }
-
-    fun completeSignIn(client: SignInClient, token: AccessToken, accounts: List<Account>) {
-        synchronized(lock) {
-            persistedAccess = null
-            this.client = client
-            this.token = tokenFactory(token, client)
-            // Signing in always ends the "On this device" switch: the account is the identity.
-            if (anonymousMode) {
-                anonymousMode = false
-                store?.write(KEY_ANONYMOUS_MODE, null)
-            }
-            session.replace(token, accounts)
-            // Device-flow accounts sometimes arrive with no selection flag: anchor the first enabled one.
-            if (session.snapshot().accountId == null) accounts.firstOrNull { !it.disabled }?.let { session.select(it.id) }
-            changed()
-            val selected = session.snapshot().accountId
-            store?.let { s ->
-                s.write(KEY_CLIENT_ID, client.clientId)
-                s.write(KEY_CLIENT_SECRET, client.clientSecret)
-                s.write(KEY_DEVICE_ID, client.deviceId)
-                s.write(KEY_REFRESH_TOKEN, token.refreshToken)
-                s.write(KEY_ACCESS_TOKEN, token.accessToken)
-                s.write(KEY_ACCESS_EXPIRES, token.expiresAtMs.toString())
-                s.write(KEY_ACCOUNT_ID, selected)
-                s.write(KEY_ACCOUNTS, encodeAccounts(accounts.map { it.copy(selected = it.id == selected) }))
-                persistedAccess = token
-            }
-        }
+        store?.write(KEY_ANONYMOUS_MODE, null)
+        store?.write(KEY_ACCOUNT_ID, authenticated.snapshot().accountId)
+        store?.write(KEY_ACCOUNT_PAGE_ID, authenticated.snapshot().onBehalfOfUser)
+        val activePhoto = authenticated.accounts().firstOrNull { it.id == authenticated.snapshot().accountId }
+            ?.photo?.takeIf(String::isNotBlank)
+        cachedPhoto = activePhoto
+        store?.write(KEY_ACCOUNT_PHOTO, activePhoto)
+        changed()
+        true
     }
 
     fun updateAccounts(accounts: List<Account>, expectedGeneration: Long): Boolean = synchronized(lock) {
-        if (snapshot().generation != expectedGeneration || !session.updateAccounts(accounts)) return false
-        store?.write(KEY_ACCOUNT_ID, session.snapshot().accountId)
-        store?.write(KEY_ACCOUNTS, encodeAccounts(session.accounts()))
+        if (snapshot().generation != expectedGeneration || !authenticated.updateAccounts(accounts)) return false
+        val activePhoto = authenticated.accounts().firstOrNull { it.id == authenticated.snapshot().accountId }
+            ?.photo?.takeIf(String::isNotBlank)
+        cachedPhoto = activePhoto
+        store?.write(KEY_ACCOUNT_PHOTO, activePhoto)
         changed()
         true
     }
 
-    fun selectAccount(id: String): Boolean = synchronized(lock) {
-        if (!session.select(id)) return false
-        if (anonymousMode) {
-            anonymousMode = false
-            identityEpoch += 1
-            store?.write(KEY_ANONYMOUS_MODE, null)
-        }
-        store?.write(KEY_ACCOUNT_ID, session.snapshot().accountId)
-        store?.write(KEY_ACCOUNTS, encodeAccounts(session.accounts()))
+    fun signOut() = synchronized(lock) {
+        val previous = snapshot().generation
+        operation++
+        authenticated.clear()
+        guest.invalidate(nextGeneration(maxOf(previous, authenticated.snapshot().generation)))
+        pendingRestore = null
+        _restoration.value = AccountRestoration.Idle
+        restoreSelection = null
+        optimisticActive = false
+        cachedPhoto = null
+        restoreAttempted = true
+        anonymousMode = false
+        listOf(KEY_WEB_COOKIES, KEY_ACCOUNT_INDEX, KEY_ACCOUNT_ID, KEY_ACCOUNT_PAGE_ID, KEY_ACCOUNT_PHOTO, KEY_ANONYMOUS_MODE).plus(legacyKeys)
+            .forEach { store?.write(it, null) }
+        changed()
+    }
+
+    fun installVisitor(visitor: VisitorSession, expectedGeneration: Long): Boolean = synchronized(lock) {
+        val current = snapshot()
+        if (current.signedIn || current.generation != expectedGeneration) return false
+        guest.installVisitor(visitor)
+        store?.write(KEY_VISITOR, visitor.visitorData)
+        store?.write(KEY_VISITOR_COOKIE, visitor.cookies)
+        visitorPairVerified = visitor.cookies.isNotEmpty()
+        store?.write(KEY_VISITOR_PAIR, if (visitorPairVerified) visitorPairDigest(visitor.visitorData, visitor.cookies) else null)
         changed()
         true
     }
 
-    fun signOut() {
+    /** Preparation returns a profile; the caller installs it after its current read has finished. */
+    internal fun prepareVisitor(context: RequestContext, http: HttpClient): VisitorSession? =
+        if (context.signedIn || anonymousHomeIdentityVerified(context)) null
+        else loadVisitorSession(context, http).requireValue()
+
+    fun rememberVisitor(value: String?, generation: Long) {
+        if (value.isNullOrBlank()) return
+        // Player visitor data alone still needs the anonymous document's cookie pair.
+        val visitor = runCatching { VisitorSession("", value) }.getOrNull() ?: return
         synchronized(lock) {
-            session.clear()
-            token = null
-            persistedAccess = null
-            client = null
-            wipeLocked()
-            changed()
+            if (guest.snapshot().visitor == null && guest.snapshot().visitorCookie.isNullOrEmpty()) installVisitor(visitor, generation)
         }
     }
 
-    /** Drops account state; the client credentials and device id identify the install, not the account. */
-    private fun wipeLocked() {
-        val s = store ?: return
-        listOf(KEY_REFRESH_TOKEN, KEY_ACCESS_TOKEN, KEY_ACCESS_EXPIRES, KEY_ACCOUNT_ID, KEY_ACCOUNTS,
-            com.hhst.youtubelite.watch.chat.ChatWebSessionStore.KEY)
-            .forEach { s.write(it, null) }
+    internal fun anonymousHomeIdentityVerified(context: RequestContext): Boolean = synchronized(lock) {
+        val current = guest.snapshot()
+        visitorPairVerified && !context.visitorCookie.isNullOrEmpty() && !context.visitor.isNullOrBlank() &&
+            !context.signedIn && context.generation == current.generation &&
+            context.visitor == current.visitor && context.visitorCookie == current.visitorCookie
     }
 
-    // URL-encoded fields never contain the space/newline separators, so the format stays parseable.
-    private fun encodeAccounts(accounts: List<Account>): String = accounts.joinToString("\n") { account ->
-        listOf(account.id, account.name.orEmpty(), account.email.orEmpty(), account.photo.orEmpty(),
-            account.pageId.orEmpty(), account.disabled.toString()).joinToString(" ") { URLEncoder.encode(it, Charsets.UTF_8) }
+    internal fun <T> withAnonymousSession(generation: Long, block: () -> T): T = synchronized(lock) {
+        if (snapshot().signedIn || snapshot().generation != generation) throw CancellationException("Session changed")
+        block()
     }
 
-    private fun decodeAccounts(body: String, selectedId: String?): List<Account> = body.lines().mapNotNull { line ->
-        if (line.isBlank()) return@mapNotNull null
-        val fields = runCatching { line.split(" ").map { URLDecoder.decode(it, Charsets.UTF_8) } }
-            .getOrNull() ?: return@mapNotNull null
-        if (fields.size !in 5..6 || fields[0].isBlank()) return@mapNotNull null
-        Account(fields[0], fields[1].ifBlank { null }, fields[2].ifBlank { null }, fields[3].ifBlank { null },
-            fields[0] == selectedId, fields.getOrNull(5) == "true", fields[4].ifBlank { null })
+    internal fun <T> withUnchangedSession(generation: Long, block: () -> T): T = synchronized(lock) {
+        if (snapshot().generation != generation) throw CancellationException("Session changed")
+        block()
     }
+
+    private fun activeLocked(): AccountSession = if (!anonymousMode && authenticated.snapshot().signedIn) authenticated else guest
+    private fun changed() {
+        val current = activeLocked().snapshot()
+        _account.value = if (current.signedIn) authenticated.accounts().firstOrNull { it.id == current.accountId } else null
+        _changes.value = MediaSessionIdentity(current.generation, current.signedIn)
+    }
+    private fun nextGeneration(value: Long): Long {
+        check(value < Long.MAX_VALUE) { "Session generation exhausted" }
+        return value + 1
+    }
+    private fun visitorPairDigest(visitor: String, cookie: String): String =
+        MessageDigest.getInstance("SHA-256").digest("$visitor\u0000$cookie".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
 }

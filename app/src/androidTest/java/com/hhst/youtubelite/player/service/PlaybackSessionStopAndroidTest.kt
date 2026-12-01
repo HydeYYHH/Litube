@@ -1,4 +1,4 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.service
 
@@ -6,16 +6,19 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.IBinder
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.util.concurrent.ListenableFuture
 import com.hhst.youtubelite.cast.CastController
 import com.hhst.youtubelite.cast.protocol.CastV2Session
@@ -234,8 +237,8 @@ class PlaybackSessionStopAndroidTest {
                     }
                     retained = wrapper
                 } finally { binding.close() }
-                val deadline = android.os.SystemClock.elapsedRealtime() + 5_000
-                while (!binding.destroyed && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(50)
+                val deadline = SystemClock.elapsedRealtime() + 5_000
+                while (!binding.destroyed && SystemClock.elapsedRealtime() < deadline) Thread.sleep(50)
                 assertTrue("The bound-only service must finish destruction", binding.destroyed)
                 instrumentation.runOnMainSync { retained.stop() }
                 awaitMainCommands()

@@ -1,32 +1,32 @@
 package com.hhst.youtubelite.subscriptions
 
-import com.hhst.youtubelite.ui.design.labelResource
-import com.hhst.youtubelite.R
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.ui.observeAccountChanges
-
 import android.content.Context
 import android.content.Intent
+import com.hhst.youtubelite.core.PageSnapshotIdentity
+import com.hhst.youtubelite.music.openMusic
 import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -37,72 +37,107 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.account.SignInFlow
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.TrafficVerificationActivity
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.home.domain.FeedMenuKind
+import com.hhst.youtubelite.home.presentation.LoadingSpinner
+import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
+import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
+import com.hhst.youtubelite.saves.presentation.SaveSheetLive
+import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
 import com.hhst.youtubelite.search.SearchResultsActivity
+import com.hhst.youtubelite.share.ShareGateway
 import com.hhst.youtubelite.data.media.ContentSource
 import com.hhst.youtubelite.subscriptions.data.SubscriptionsScenario
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsAction
+import com.hhst.youtubelite.subscriptions.domain.SubscriptionsContent
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsNavigationRequest
+
 import com.hhst.youtubelite.subscriptions.domain.SubscriptionsOverlay
 import com.hhst.youtubelite.subscriptions.presentation.SubscriptionsScreen
 import com.hhst.youtubelite.subscriptions.presentation.SubscriptionsViewModel
+import com.hhst.youtubelite.ui.ActivityMediaActionExecutor
+import com.hhst.youtubelite.ui.ContentActivity
+import com.hhst.youtubelite.ui.MediaActionItem
+import com.hhst.youtubelite.ui.MediaActionKind
 import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.RootExitBackHandler
 import com.hhst.youtubelite.ui.components.MainTabs
+import com.hhst.youtubelite.ui.components.rememberSearchRows
 import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.AppText
+import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
 import com.hhst.youtubelite.ui.design.MenuSheetItem
 import com.hhst.youtubelite.ui.design.SearchPanel
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.observeAccountChanges
+import com.hhst.youtubelite.ui.observeAccountRestoration
+import com.hhst.youtubelite.ui.observeLibraryChanges
+import com.hhst.youtubelite.ui.renderNotice
 import com.hhst.youtubelite.watch.WatchActivity
 import kotlinx.coroutines.launch
+import org.koin.java.KoinJavaComponent
 
-import com.hhst.youtubelite.ui.renderNotice
-
-class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
+class SubscriptionsActivity : ContentActivity() {
     lateinit var subscriptionsViewModel: SubscriptionsViewModel
         private set
     var lastNavigationRequest: SubscriptionsNavigationRequest? = null
         private set
 
-    val shareGateway: com.hhst.youtubelite.share.ShareGateway by lazy { com.hhst.youtubelite.share.ShareGateway(this) }
+    val shareGateway: ShareGateway by lazy { ShareGateway(this) }
 
     private val verificationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         // Cancelled verification keeps the banner; a completed one grants one retry.
         if (result.resultCode == RESULT_OK) subscriptionsViewModel.verificationCompleted(
-            result.data?.getStringExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE))
+            result.data?.getStringExtra(TrafficVerificationActivity.EXTRA_CHALLENGE))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
-        enableEdgeToEdge(SystemBarStyle.light(Color.WHITE, Color.WHITE), SystemBarStyle.light(Color.WHITE, Color.WHITE))
-        val signedIn = if (fixtures) intent.getBooleanExtra(EXTRA_SIGNED_IN, false) else com.hhst.youtubelite.data.media.MediaSession.signedIn()
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
+        enableThemedEdgeToEdge()
+        val signedIn = if (fixtures) intent.getBooleanExtra(EXTRA_SIGNED_IN, false) else MediaSession.optimisticSignedIn()
         val scenario = if (BuildConfig.DEBUG) SubscriptionsScenario.parse(intent.getStringExtra(EXTRA_SCENARIO)) else SubscriptionsScenario.Content
         subscriptionsViewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == SubscriptionsViewModel::class.java)
-                return SubscriptionsViewModel(if (fixtures) ContentSource.fixtureCatalog!!.subscriptions(scenario) else sources.subscriptions, extras.createSavedStateHandle(), scenario, signedIn,
-                    if (fixtures) null else sources.saves) as T
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.subscriptions(scenario) ?: sources.subscriptions()
+                return SubscriptionsViewModel(repository, extras.createSavedStateHandle(), scenario, signedIn,
+                    if (fixtures) null else sources.saves,
+                    snapshots = if (fixtures) null else sources.snapshots,
+                    snapshotIdentity = if (fixtures) { { null } } else PageSnapshotIdentity::current) as T
             }
         })[SubscriptionsViewModel::class.java]
-        if (!fixtures) observeAccountChanges(::syncSession)
+        if (!fixtures) {
+            observeAccountChanges(::syncSession)
+            observeAccountRestoration(::syncSession)
+        }
+        if (!fixtures) observeLibraryChanges { subscriptionsViewModel.onAction(SubscriptionsAction.Retry) }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 subscriptionsViewModel.navigationRequests.collect { request ->
                     lastNavigationRequest = request
                     when (request) {
-                        is SubscriptionsNavigationRequest.MenuAction -> if (request.action == com.hhst.youtubelite.home.domain.FeedMenuAction.Share) {
+                        is SubscriptionsNavigationRequest.Music -> openMusic(request.entry)
+                        is SubscriptionsNavigationRequest.MenuAction -> if (request.action == FeedMenuAction.Share) {
                             shareGateway.share(request.videoId)
-                        } else if (!fixtures && request.action in setOf(com.hhst.youtubelite.home.domain.FeedMenuAction.Queue, com.hhst.youtubelite.home.domain.FeedMenuAction.Download)) {
-                            val video = (subscriptionsViewModel.uiState.value.content as? com.hhst.youtubelite.subscriptions.domain.SubscriptionsContent.Feed)?.page?.items?.firstOrNull { it.id == request.videoId }
-                            com.hhst.youtubelite.ui.ActivityMediaActionExecutor(this@SubscriptionsActivity).execute(
-                                com.hhst.youtubelite.ui.MediaActionItem(request.videoId, video?.title.orEmpty(), video?.author.orEmpty(), video?.artwork.orEmpty()),
-                                if (request.action == com.hhst.youtubelite.home.domain.FeedMenuAction.Queue) com.hhst.youtubelite.ui.MediaActionKind.Queue else com.hhst.youtubelite.ui.MediaActionKind.Download)
+                        } else if (!fixtures && request.action in setOf(FeedMenuAction.Queue, FeedMenuAction.Download)) {
+                            val video = (subscriptionsViewModel.uiState.value.content as? SubscriptionsContent.Feed)?.page?.items?.firstOrNull { it.id == request.videoId }
+                            ActivityMediaActionExecutor(this@SubscriptionsActivity).execute(
+                                MediaActionItem(request.videoId, video?.title.orEmpty(), video?.author.orEmpty(), video?.artwork.orEmpty()),
+                                if (request.action == FeedMenuAction.Queue) MediaActionKind.Queue else MediaActionKind.Download)
                         }
 
                         is SubscriptionsNavigationRequest.Watch -> launchNavigation(WatchActivity.intent(this@SubscriptionsActivity, request.videoId))
@@ -110,11 +145,11 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
                         is SubscriptionsNavigationRequest.Search -> launchNavigation(SearchResultsActivity.intent(this@SubscriptionsActivity, request.query))
                         SubscriptionsNavigationRequest.VoiceSearch -> if (!fixtures) openVoiceSearch()
                         is SubscriptionsNavigationRequest.Destination -> openTab(request.tab)
-                        SubscriptionsNavigationRequest.SignIn -> com.hhst.youtubelite.account.SignInFlow.open(this@SubscriptionsActivity)
+                        SubscriptionsNavigationRequest.SignIn -> SignInFlow.open(this@SubscriptionsActivity)
                         SubscriptionsNavigationRequest.Manage -> subscriptionsViewModel.onAction(SubscriptionsAction.ShowChannels)
                         is SubscriptionsNavigationRequest.OpenVerification -> verificationLauncher.launch(
-                            android.content.Intent(this@SubscriptionsActivity, com.hhst.youtubelite.core.TrafficVerificationActivity::class.java)
-                                .putExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
+                            Intent(this@SubscriptionsActivity, TrafficVerificationActivity::class.java)
+                                .putExtra(TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
                         // No `else`: a new request type must fail to compile here.
                     }
                 }
@@ -129,8 +164,7 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
         }
         setAppContent {
             val state by subscriptionsViewModel.uiState.collectAsStateWithLifecycle()
-            com.hhst.youtubelite.ui.design.WriteProgressOverlay(subscriptionsViewModel.writes)
-            subscriptionsViewModel.saveSheet?.let { com.hhst.youtubelite.ui.design.WriteProgressOverlay(it.writes) }
+            val saveSheetState = subscriptionsViewModel.saveSheet?.state?.collectAsStateWithLifecycle()?.value
             val back: () -> Unit = {
                 when {
                     subscriptionsViewModel.saveSheet?.state?.value != null -> {
@@ -143,25 +177,27 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     else -> finish()
                 }
             }
-            BackHandler(onBack = back)
+            val subOverlay = saveSheetState != null || state.overlay != SubscriptionsOverlay.None ||
+                state.selectedChannel != null
+            BackHandler(enabled = subOverlay, onBack = back)
+            RootExitBackHandler(enabled = !subOverlay)
             SubscriptionsScreen(state, subscriptionsViewModel::onAction,
-                modifier = Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)
+                modifier = Modifier.fillMaxSize().background(DesignTokens.Background)
                     .windowInsetsPadding(WindowInsets.safeDrawing).imePadding())
             subscriptionsViewModel.saveSheet?.let { sheet ->
-                val sheetState by sheet.state.collectAsStateWithLifecycle()
-                sheetState?.let { current ->
-                    if (current.newPlaylist) com.hhst.youtubelite.saves.presentation.NewPlaylistSheet(
-                        draft = com.hhst.youtubelite.saves.domain.NewPlaylistDraft(current.title, current.description),
+                saveSheetState?.let { current ->
+                    if (current.newPlaylist) NewPlaylistSheet(
+                        draft = NewPlaylistDraft(current.title, current.description),
                         onDismiss = sheet::dismiss,
                         onDraftChange = { sheet.draftChanged(it.title, it.description) },
                         onSubmit = sheet::submitNewPlaylist,
                         pending = current.pending,
-                    ) else com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet(
+                    ) else SaveToPlaylistSheet(
                         playlists = emptyList(),
                         onDismiss = sheet::dismiss,
                         onSelect = {},
                         onNewPlaylist = sheet::openNewPlaylist,
-                        live = com.hhst.youtubelite.saves.presentation.SaveSheetLive(
+                        live = SaveSheetLive(
                             choices = current.choices,
                             failed = current.choicesFailed,
                             pending = current.pending,
@@ -173,7 +209,7 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
             }
             if (state.overlay == SubscriptionsOverlay.Search) {
                 val query = state.query.trim()
-                val rows = com.hhst.youtubelite.ui.components.rememberSearchRows(if (fixtures) null else sources.suggestions, query)
+                val rows = rememberSearchRows(if (fixtures) null else sources.suggestions, query)
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                     SearchPanel(
                         query = state.query,
@@ -188,10 +224,8 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
                 }
             }
             (state.overlay as? SubscriptionsOverlay.Menu)?.let { menu ->
-                // Production rows mirror the card's real capabilities: feedback rows appear
-                // only once its own (inline or get_panel) tokens were resolved; fixture
-                // menus keep the full typed row set.
-                val target = (state.content as? com.hhst.youtubelite.subscriptions.domain.SubscriptionsContent.Feed)
+                // Production rows mirror the card's real capabilities: feedback rows appear only once its own (inline or get_panel) tokens were resolved; fixture menus keep the full typed row set.
+                val target = (state.content as? SubscriptionsContent.Feed)
                     ?.page?.items?.firstOrNull { it.id == menu.videoId }
                 val menuActions = if (state.live) buildList {
                     addAll(listOf(FeedMenuAction.Queue, FeedMenuAction.Download, FeedMenuAction.WatchLater,
@@ -209,14 +243,14 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     },
                     paneTitle = stringResource(R.string.ui_video_actions),
                     header = if (state.menuLoading || state.menuFailed) ({
-                        Box(Modifier.fillMaxSize().height(48.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Box(Modifier.fillMaxSize().height(48.dp), contentAlignment = Alignment.Center) {
                             if (state.menuLoading) Box(Modifier.testTag("subscriptions-menu-loading")) {
-                                com.hhst.youtubelite.home.presentation.LoadingSpinner()
-                            } else com.hhst.youtubelite.ui.design.AppText(
-                                androidx.compose.ui.res.stringResource(com.hhst.youtubelite.R.string.retry),
+                                LoadingSpinner()
+                            } else AppText(
+                                stringResource(R.string.retry),
                                 size = 14, line = 20,
                                 modifier = Modifier.testTag("subscriptions-menu-retry")
-                                    .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                    .clickable(role = Role.Button) {
                                         subscriptionsViewModel.onAction(SubscriptionsAction.OpenMenu(menu.videoId))
                                     }.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
@@ -224,6 +258,8 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     }) else null,
                 )
             }
+            WriteProgressOverlay(subscriptionsViewModel.writes)
+            subscriptionsViewModel.saveSheet?.let { WriteProgressOverlay(it.writes) }
         }
     }
 
@@ -246,14 +282,16 @@ class SubscriptionsActivity : com.hhst.youtubelite.ui.ContentActivity() {
     override fun onResume() {
         super.onResume()
         syncSession()
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
+        if (!ContentRepositories.fixtures(intent)) {
             subscriptionsViewModel.onForeground()
         }
     }
 
     private fun syncSession() {
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
-            com.hhst.youtubelite.data.media.MediaSession.snapshot().let { subscriptionsViewModel.updateSession(it.signedIn, it.generation) }
+        if (!ContentRepositories.fixtures(intent)) {
+            MediaSession.snapshot().let {
+                subscriptionsViewModel.updateSession(it.signedIn || MediaSession.hasPendingSignIn(), it.generation)
+            }
         }
     }
 

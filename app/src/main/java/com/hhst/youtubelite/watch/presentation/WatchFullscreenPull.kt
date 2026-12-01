@@ -67,7 +67,7 @@ internal fun watchFullscreenPull(
                         val pressed = event.changes.count { it.pressed }
                         if (!pull.pressed && pressed == 1) {
                             val change = event.changes.first { it.pressed }
-                            val y = pull.layout?.localToWindow(change.position)?.y ?: 0f
+                            val y = pull.layout?.takeIf { it.isAttached }?.localToWindow(change.position)?.y ?: 0f
                             pull.eligible = bottom.value() > 0 && y >= bottom.value()
                             pull.distance = 0f
                             pull.active = false
@@ -100,6 +100,7 @@ internal fun watchFullscreenPull(
                 pull.active = false
                 pull.pressed = false
                 pull.eligible = false
+                pull.consumeFling = false
             }
         }
 }

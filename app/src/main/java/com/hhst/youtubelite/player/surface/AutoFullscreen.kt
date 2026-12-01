@@ -1,10 +1,9 @@
 package com.hhst.youtubelite.player.surface
 
 /**
- * Enter: watch visible, system auto-rotate on, physical landscape, and nothing
- * (mini / PiP / cast / lock / a fresh manual exit) holds the embedded player.
- * Exit: only the auto-entered session leaves on physical portrait — manual
- * fullscreen stays until the user leaves it.
+ * Enter: watch visible, system auto-rotate on, physical landscape, and nothing (mini / PiP / cast / lock /
+ * a fresh manual exit) holds the embedded player. Exit: only the auto-entered session leaves on physical
+ * portrait — manual fullscreen stays until the user leaves it.
  */
 object AutoFullscreen {
 
@@ -54,5 +53,7 @@ object AutoFullscreen {
         autoEntered: Boolean,
         locked: Boolean,
         physicalPortrait: Boolean,
-    ): Boolean = fullscreen && autoEntered && !locked && physicalPortrait
+        systemAutoRotate: Boolean = true,
+        watchVisible: Boolean = true,
+    ): Boolean = fullscreen && autoEntered && !locked && physicalPortrait && systemAutoRotate && watchVisible
 }

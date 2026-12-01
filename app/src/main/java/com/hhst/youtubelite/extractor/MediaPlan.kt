@@ -19,39 +19,38 @@ enum class StreamClient(
     val version: String,
     val fixedUserAgent: String?,
     val supportsCookies: Boolean,
-    val requiresGvs: Boolean,
 ) {
     VISIONOS(
         "VISIONOS", 101, "1.02",
         playerUserAgent(PlayerClient.VISIONOS),
-        false, false,
+        false,
     ),
-    WEB("WEB", 1, "2.20260708.00.00", null, true, true),
+    WEB("WEB", 1, "2.20260708.00.00", null, true),
     WEB_EMBED(
         "WEB_EMBEDDED_PLAYER", 56, "2.20260708.00.00",
         playerUserAgent(PlayerClient.WEB_EMBED),
-        true, false,
+        true,
     ),
     WEB_SAFARI(
         "WEB", 1, "2.20260708.00.00",
         playerUserAgent(PlayerClient.WEB_SAFARI),
-        true, true,
+        true,
     ),
     TV(
         "TVHTML5", 7, "5.20260707",
         playerUserAgent(PlayerClient.TV),
-        true, false,
+        true,
     ),
     /** Labels reel-floor muxed URLs minted under the ANDROID identity; never issues /player requests itself. */
     ANDROID_VR(
         "ANDROID", 3, "21.03.36",
         "com.google.android.youtube/21.03.36 (Linux; U; Android 16; US) gzip",
-        false, false,
+        false,
     ),
     TV_TIZEN(
         "TVHTML5", 7, "5.20260707",
         playerUserAgent(PlayerClient.TV_TIZEN),
-        true, false,
+        true,
     ),
     ;
     fun userAgent(session: YoutubeWebSession): String = fixedUserAgent ?: session.userAgent
@@ -79,6 +78,8 @@ class MediaRequestPlan(
     val resourceLength: Long = -1,
     val expiresAtMillis: Long = Long.MAX_VALUE,
     availableAfterMillis: Long = 0,
+    val chunkLimit: Long = DEFAULT_CHUNK_LIMIT,
+    val initialChunkLimit: Long = DEFAULT_INITIAL_CHUNK_LIMIT,
 ) {
     val availableAtNanos: Long = if (availableAfterMillis > 0)
         System.nanoTime() + availableAfterMillis.coerceAtMost(30_000) * 1_000_000 else 0
@@ -87,7 +88,14 @@ class MediaRequestPlan(
         "Origin" to "https://www.youtube.com",
         "Referer" to "https://www.youtube.com/",
     )
-    val chunkLimit: Long = 10L * 1024 * 1024
+
+    companion object {
+        const val DEFAULT_CHUNK_LIMIT = 6L * 1024 * 1024
+        const val STEADY_NORMAL_CHUNK_LIMIT = 4L * 1024 * 1024
+        const val DEFAULT_INITIAL_CHUNK_LIMIT = 512L * 1024
+        const val AUDIO_CHUNK_LIMIT = 1024L * 1024
+        const val AUDIO_INITIAL_CHUNK_LIMIT = 256L * 1024
+    }
 
     fun cookies(url: String): String {
         val uri = URI.create(url)

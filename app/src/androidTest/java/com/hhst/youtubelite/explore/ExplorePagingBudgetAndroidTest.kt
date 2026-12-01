@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModelStore
 import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.data.media.MediaExploreRepository
+import com.hhst.youtubelite.data.media.CatalogTestSession
+import com.hhst.youtubelite.data.media.catalogContinuationFixture
 import com.hhst.youtubelite.explore.data.ExploreScenario
 import com.hhst.youtubelite.explore.domain.*
 import com.hhst.youtubelite.home.domain.AppendState
@@ -21,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** App repository + core parser + ViewModel budgets over real loopback HTTP. */
 class ExplorePagingBudgetAndroidTest {
-    @Test fun emptyAndDuplicatePageAndShelfChainsStopAfterThreeNetworkReads() = runBlocking {
+    @Test fun emptyAndDuplicatePageChainsStopAfterThreeReadsAndUnownedShelvesNeverRead() = runBlocking {
         val evidence = mutableListOf<String>()
         for (shelf in listOf(false, true)) for (duplicate in listOf(false, true)) {
             MockWebServer().use { server ->
@@ -40,8 +42,9 @@ class ExplorePagingBudgetAndroidTest {
                         val contents = listOf(rows, cursor(key)).filter(String::isNotEmpty).joinToString(",")
                         val body = if (shelf && count == 0) """{"contents":[{"shelfRenderer":{
                             "title":{"simpleText":"Shelf"},"content":{"horizontalListRenderer":{"items":[$contents]}}}}]}"""
-                        else """{"contents":[$contents]}"""
-                        return MockResponse().setBody(body).setHeadersDelay(20, TimeUnit.MILLISECONDS)
+                        else """{"contents":{"richGridRenderer":{"contents":[$contents]}}}"""
+                        return MockResponse().setBody(if (continued) catalogContinuationFixture(body) else body)
+                            .setHeadersDelay(20, TimeUnit.MILLISECONDS)
                     }
                 }
                 server.start()
@@ -49,8 +52,9 @@ class ExplorePagingBudgetAndroidTest {
                     chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
                 }.build()
                 val store = ViewModelStore()
+                val context = RequestContext(visitor = "explore-fixture")
                 val vm = withContext(Dispatchers.Main) {
-                    ExploreViewModel(MediaExploreRepository(MediaClient(http) { RequestContext(visitor = "explore-fixture") }),
+                    ExploreViewModel(MediaExploreRepository(MediaClient(http) { context }, session = CatalogTestSession { context }),
                         ExploreScenario.Content).also { store.put("explore", it) }
                 }
                 suspend fun ready(): ExploreContent.Ready? = withContext(Dispatchers.Main) {
@@ -71,6 +75,16 @@ class ExplorePagingBudgetAndroidTest {
                 }
                 try {
                     withTimeout(5_000) { while (ready() == null) delay(10) }
+                    if (shelf) {
+                        // A raw shelf token carries no proven route; it must not be promoted into a cursor or sent to an unrelated browse API.
+                        assertNull(ready()!!.page.sections.single().nextKey)
+                        repeat(20) { dispatch(manual = false) }
+                        dispatch(manual = true)
+                        assertEquals(0, continuations.get())
+                        assertEquals(1, server.requestCount)
+                        evidence += """{"shelf":true,"duplicate":$duplicate,"unownedRequests":0}"""
+                        return@use
+                    }
                     repeat(3) { dispatch(manual = false); awaitCount(it + 1) }
                     repeat(20) { dispatch(manual = false) }
                     assertEquals(3, continuations.get())

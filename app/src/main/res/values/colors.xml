@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="primary">#0F0F0F</color>
-    <color name="on_primary">#FFFFFF</color>
-    <color name="secondary">#606060</color>
-    <color name="on_secondary">#FFFFFF</color>
     <color name="background">#FFFFFF</color>
     <color name="window_icon_color">#0F0F0F</color>
     <color name="window_icon_variant">#606060</color>

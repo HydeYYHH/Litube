@@ -4,48 +4,73 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import com.hhst.youtubelite.R
-import androidx.activity.ComponentActivity
+import com.hhst.youtubelite.ui.showMessage
+import java.util.UUID
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.SideEffect
-import androidx.core.view.WindowCompat
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.TrafficVerificationActivity
+import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.data.media.ContentSource
-import com.hhst.youtubelite.home.HomeActivity
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.downloader.core.BatchSnapshot
+import com.hhst.youtubelite.downloader.core.BatchSource
+import com.hhst.youtubelite.downloader.core.DownloadRequest
+
+import com.hhst.youtubelite.downloader.ui.DownloadUi
+import com.hhst.youtubelite.downloader.ui.DownloadUiStart
+import com.hhst.youtubelite.extractor.VideoId
+import com.hhst.youtubelite.music.MusicPlayerActivity
+import com.hhst.youtubelite.player.PlayerViewModel
+import com.hhst.youtubelite.player.QueueItem
 import com.hhst.youtubelite.playlist.data.*
 import com.hhst.youtubelite.playlist.domain.*
 import com.hhst.youtubelite.playlist.presentation.*
+import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
+import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
+import com.hhst.youtubelite.saves.presentation.SaveSheetLive
+import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
 import com.hhst.youtubelite.search.SearchResultsActivity
 import com.hhst.youtubelite.share.ShareGateway
+import com.hhst.youtubelite.ui.ContentActivity
+import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.components.MainTabs
+import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.design.titleLabel
+import com.hhst.youtubelite.ui.observeAccountChanges
+import com.hhst.youtubelite.ui.renderNotice
 import com.hhst.youtubelite.watch.WatchActivity
 import kotlinx.coroutines.launch
+import org.koin.java.KoinJavaComponent
 
-import com.hhst.youtubelite.ui.renderNotice
-import com.hhst.youtubelite.ui.observeAccountChanges
-
-class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
+class PlaylistActivity : ContentActivity() {
     lateinit var playlistViewModel: PlaylistViewModel
         private set
     var lastNavigationRequest: PlaylistNavigationRequest? = null
         private set
 
     private val verificationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         // Cancelled verification keeps the banner; a completed one grants one retry.
         if (result.resultCode == RESULT_OK) playlistViewModel.verificationCompleted(
-            result.data?.getStringExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE))
+            result.data?.getStringExtra(TrafficVerificationActivity.EXTRA_CHALLENGE))
     }
     val shareGateway: ShareGateway by lazy { ShareGateway(this) }
     private var downloadPending = false
@@ -53,23 +78,22 @@ class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
     private fun downloadPlaylist() {
         val page = (playlistViewModel.uiState.value.content as? PlaylistContent.Ready)?.page ?: return
         val items = page.entries.mapNotNull { entry ->
-            com.hhst.youtubelite.extractor.VideoId.parse(entry.videoId)?.let { id ->
-                com.hhst.youtubelite.downloader.core.DownloadRequest(id, entry.title, entry.channel, entry.artwork)
+            VideoId.parse(entry.videoId)?.let { id ->
+                DownloadRequest(id, entry.title, entry.channel, entry.artwork)
             }
         }.distinctBy { it.videoId }
         if (items.isEmpty()) return
-        val result = com.hhst.youtubelite.downloader.ui.DownloadUi.showBatchConfirm(this,
-            com.hhst.youtubelite.downloader.core.BatchSnapshot(
-                com.hhst.youtubelite.downloader.core.BatchSource.PLAYLIST, page.summary.title, items))
-        if (result is com.hhst.youtubelite.downloader.ui.DownloadUiStart.Rejected)
-            android.widget.Toast.makeText(this, R.string.playlist_too_large_to_download,
-                android.widget.Toast.LENGTH_LONG).show()
+        val result = DownloadUi.showBatchConfirm(this,
+            BatchSnapshot(
+                BatchSource.PLAYLIST, page.summary.titleLabel(resources), items))
+        if (result is DownloadUiStart.Rejected)
+            showMessage(getString(R.string.playlist_too_large_to_download))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
         enableEdgeToEdge(SystemBarStyle.dark(0xFF2D4F72.toInt()), SystemBarStyle.light(Color.WHITE, Color.WHITE))
         val playlistId = intent.getStringExtra(EXTRA_PLAYLIST_ID)
         if (playlistId.isNullOrBlank() && !fixtures) {
@@ -83,12 +107,13 @@ class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == PlaylistViewModel::class.java)
-                return PlaylistViewModel(if (fixtures) ContentSource.fixtureCatalog!!.playlist(scenario) else sources.playlist, extras.createSavedStateHandle(), id, scenario, if (fixtures) null else sources.saves) as T
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.playlist(scenario) ?: sources.playlist()
+                return PlaylistViewModel(repository, extras.createSavedStateHandle(), id, scenario, if (fixtures) null else sources.saves) as T
             }
         })[PlaylistViewModel::class.java]
         if (!fixtures) {
             fun syncSession() {
-                com.hhst.youtubelite.data.media.MediaSession.snapshot().let {
+                MediaSession.snapshot().let {
                     playlistViewModel.updateSession(it.signedIn, it.generation)
                 }
             }
@@ -108,35 +133,45 @@ class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     lastNavigationRequest = request
                     when (request) {
                         is PlaylistNavigationRequest.Watch -> {
+                            var openMusicPlayer = false
                             if (!fixtures) {
                                 val entries = (playlistViewModel.uiState.value.content as? PlaylistContent.Ready)?.page?.entries.orEmpty()
-                                                                val player = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.player.PlayerViewModel>()
-                                player.startPlaylist(entries.map { com.hhst.youtubelite.player.QueueItem(it.videoId, title = it.title, author = it.channel) }, startId = request.videoId)
+                                val player = KoinJavaComponent.getKoin().get<PlayerViewModel>()
+                                val queue = entries.map { QueueItem(it.videoId, title = it.title, author = it.channel, thumbnailUrl = it.artwork,
+                                    entryId = it.id + ":" + UUID.randomUUID(), music = it.music) }
+                                val selected = entries.indexOfFirst { it.id == request.entryId }
+                                openMusicPlayer = entries.getOrNull(selected)?.music != null
+                                player.startPlaylist(queue, startId = request.videoId, startEntryId = queue.getOrNull(selected)?.entryId)
                             }
-                            launchNavigation(WatchActivity.intent(this@PlaylistActivity, request.videoId))
+                            launchNavigation(if (openMusicPlayer) MusicPlayerActivity.intent(this@PlaylistActivity)
+                                else WatchActivity.intent(this@PlaylistActivity, request.videoId))
                         }
                         is PlaylistNavigationRequest.Queue -> {
                             val entries = (playlistViewModel.uiState.value.content as? PlaylistContent.Ready)?.page?.entries.orEmpty()
                             val selected = if (request.shuffle) entries.shuffled() else entries
                             selected.firstOrNull()?.let { first ->
-                                if (!fixtures) org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.player.PlayerViewModel>()
-                                    .startPlaylist(selected.map { com.hhst.youtubelite.player.QueueItem(it.videoId, title = it.title, author = it.channel) })
-                                launchNavigation(WatchActivity.intent(this@PlaylistActivity, first.videoId))
+                                val openMusicPlayer = !fixtures && first.music != null
+                                if (!fixtures) KoinJavaComponent.getKoin().get<PlayerViewModel>()
+                                    .startPlaylist(selected.map { QueueItem(it.videoId, title = it.title, author = it.channel, thumbnailUrl = it.artwork,
+                                    entryId = it.id + ":" + UUID.randomUUID(), music = it.music) })
+                                launchNavigation(if (openMusicPlayer) MusicPlayerActivity.intent(this@PlaylistActivity)
+                                    else WatchActivity.intent(this@PlaylistActivity, first.videoId))
                             }
                         }
                         is PlaylistNavigationRequest.Channel -> launchNavigation(ChannelActivity.intent(this@PlaylistActivity, request.channelId))
                         is PlaylistNavigationRequest.Search -> launchNavigation(SearchResultsActivity.intent(this@PlaylistActivity, request.query))
                         is PlaylistNavigationRequest.OpenVerification -> verificationLauncher.launch(
-                            android.content.Intent(this@PlaylistActivity, com.hhst.youtubelite.core.TrafficVerificationActivity::class.java)
-                                .putExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
+                            Intent(this@PlaylistActivity, TrafficVerificationActivity::class.java)
+                                .putExtra(TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
                         PlaylistNavigationRequest.VoiceSearch -> if (!fixtures) openVoiceSearch()
                         is PlaylistNavigationRequest.Download -> downloadPlaylist()
                         is PlaylistNavigationRequest.Share -> shareGateway.sharePlaylist(request.playlistId)
-                        is PlaylistNavigationRequest.Destination -> com.hhst.youtubelite.ui.components.MainTabs.intent(
-                            this@PlaylistActivity, com.hhst.youtubelite.ui.components.MainTab.valueOf(request.destination.name), playlistViewModel.uiState.value.signedIn)?.let { launchNavigation(it); finish() }
-                        // Fixture-only typed exits: production runs saves and per-video actions
-                        // through the in-VM save sheet. No `else`: a new request type must fail
-                        // to compile here.
+                        is PlaylistNavigationRequest.Destination -> MainTabs.intent(
+                            this@PlaylistActivity, MainTab.valueOf(request.destination.name), playlistViewModel.uiState.value.signedIn)?.let {
+                            launchNavigation(it)
+                            finishForNavigation()
+                        }
+                        // Fixture-only typed exits: production runs saves and per-video actions through the in-VM save sheet. No `else`: a new request type must fail to compile here.
                         is PlaylistNavigationRequest.Save, is PlaylistNavigationRequest.VideoAction -> Unit
                     }
                 }
@@ -146,16 +181,17 @@ class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 playlistViewModel.uiState.collect { state ->
-                    if (downloadPending && state.content is PlaylistContent.Ready) {
+                    if (downloadPending && state.content is PlaylistContent.Ready && !state.refreshing) {
                         downloadPending = false
-                        downloadPlaylist()
+                        playlistViewModel.onAction(PlaylistAction.Download)
                     }
                 }
             }
         }
         setAppContent {
             val state by playlistViewModel.uiState.collectAsStateWithLifecycle()
-            playlistViewModel.saveSheet?.let { com.hhst.youtubelite.ui.design.WriteProgressOverlay(it.writes) }
+            val saveSheetState = playlistViewModel.saveSheet?.state?.collectAsStateWithLifecycle()?.value
+            playlistViewModel.saveSheet?.let { WriteProgressOverlay(it.writes) }
             val pageColor = (state.content as? PlaylistContent.Ready)?.page?.summary?.accent
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = pageColor == null
@@ -166,27 +202,26 @@ class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
                 else if (state.overlay != PlaylistOverlay.None) playlistViewModel.onAction(PlaylistAction.CloseOverlay)
                 else finish()
             }
-            BackHandler(onBack = back)
-            Box(Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)) {
+            BackHandler(enabled = saveSheetState != null || state.overlay != PlaylistOverlay.None, onBack = back)
+            Box(Modifier.fillMaxSize().background(DesignTokens.Background)) {
                 Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.safeDrawing)
-                    .background(pageColor?.let { androidx.compose.ui.graphics.Color(it) } ?: com.hhst.youtubelite.ui.design.DesignTokens.Background))
+                    .background(pageColor?.let { ComposeColor(it) } ?: DesignTokens.Background))
                 PlaylistScreen(state, playlistViewModel::onAction, back,
                     Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding())
                 playlistViewModel.saveSheet?.let { sheet ->
-                    val sheetState by sheet.state.collectAsStateWithLifecycle()
-                    sheetState?.let { current ->
-                        if (current.newPlaylist) com.hhst.youtubelite.saves.presentation.NewPlaylistSheet(
-                            draft = com.hhst.youtubelite.saves.domain.NewPlaylistDraft(current.title, current.description),
+                    saveSheetState?.let { current ->
+                        if (current.newPlaylist) NewPlaylistSheet(
+                            draft = NewPlaylistDraft(current.title, current.description),
                             onDismiss = sheet::dismiss,
                             onDraftChange = { sheet.draftChanged(it.title, it.description) },
                             onSubmit = sheet::submitNewPlaylist,
                             pending = current.pending,
-                        ) else com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet(
+                        ) else SaveToPlaylistSheet(
                             playlists = emptyList(),
                             onDismiss = sheet::dismiss,
                             onSelect = {},
                             onNewPlaylist = sheet::openNewPlaylist,
-                            live = com.hhst.youtubelite.saves.presentation.SaveSheetLive(
+                            live = SaveSheetLive(
                                 choices = current.choices,
                                 failed = current.choicesFailed,
                                 pending = current.pending,
@@ -207,8 +242,8 @@ class PlaylistActivity : com.hhst.youtubelite.ui.ContentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
-            com.hhst.youtubelite.data.media.MediaSession.snapshot().let {
+        if (!ContentRepositories.fixtures(intent)) {
+            MediaSession.snapshot().let {
                 playlistViewModel.updateSession(it.signedIn, it.generation)
             }
         }

@@ -50,8 +50,7 @@ internal fun CastDialog(
     onDiscovery: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // Discovery scanning is battery-hungry: run it only while this dialog is open;
-    // the 1.5 s route re-poll covers OEM ROMs that drop discovery callbacks.
+    // Discovery scanning is battery-hungry: run it only while this dialog is open; the 1.5 s route re-poll covers OEM ROMs that drop discovery callbacks.
     DisposableEffect(Unit) {
         onDiscovery(true)
         onDispose { onDiscovery(false) }
@@ -83,7 +82,7 @@ internal fun CastDialog(
                             state.castingDeviceName ?: stringResource(R.string.cast),
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = SettingsTokens.BodySize.sp,
+                        fontSize = SettingsTokens.BODY_SIZE.sp,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                     TextButton(onClick = onStop) {
@@ -100,7 +99,7 @@ internal fun CastDialog(
                     Text(
                         text = stringResource(R.string.cast_searching),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = SettingsTokens.DetailSize.sp,
+                        fontSize = SettingsTokens.DETAIL_SIZE.sp,
                     )
                     Text(
                         text = stringResource(R.string.cast_no_devices_hint),
@@ -155,8 +154,7 @@ internal fun CastDialog(
                         }
                     }
                 }
-                // Link-cast is a separate mode from a Chromecast session (the proxy
-                // serves the receiver's manifest), so the link section is hidden here.
+                // Link-cast is a separate mode from a Chromecast session (the proxy serves the receiver's manifest), so the link section is hidden here.
                 if (!state.casting) {
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),

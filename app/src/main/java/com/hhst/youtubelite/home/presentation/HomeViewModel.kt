@@ -4,15 +4,20 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.core.ContentSnapshots
+import com.hhst.youtubelite.core.VerificationRequired
 import com.hhst.youtubelite.core.WriteFeedback
 import com.hhst.youtubelite.core.isTrafficChallenge
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.data.media.MediaAvatarDirectory
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.diagnostics.writeFailureNotice
 import com.hhst.youtubelite.home.data.HomeScenario
 import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.home.domain.FeedItem
 import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.home.domain.FeedMenuKind
 import com.hhst.youtubelite.home.domain.HomeAction
-import com.hhst.youtubelite.home.domain.HomeCatalog
 import com.hhst.youtubelite.home.domain.HomeContent
 import com.hhst.youtubelite.home.domain.HomeFeedbackKind
 import com.hhst.youtubelite.home.domain.HomeNavigationRequest
@@ -22,11 +27,18 @@ import com.hhst.youtubelite.home.domain.HomeRepository
 import com.hhst.youtubelite.home.domain.HomeUiState
 import com.hhst.youtubelite.home.domain.productionActions
 import com.hhst.youtubelite.home.domain.withMissingDisplayFrom
+import com.hhst.youtubelite.saves.domain.SaveDestination
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
+import com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -42,9 +54,9 @@ class HomeViewModel(
     private val savedState: SavedStateHandle,
     scenario: HomeScenario = HomeScenario.Empty,
     loadOnStart: Boolean = false,
-    private val saveRepository: com.hhst.youtubelite.saves.domain.SaveRepository? = null,
-    private val avatars: com.hhst.youtubelite.data.media.MediaAvatarDirectory? = null,
-    private val snapshots: com.hhst.youtubelite.core.ContentSnapshots? = null,
+    private val saveRepository: SaveRepository? = null,
+    private val avatars: MediaAvatarDirectory? = null,
+    private val snapshots: ContentSnapshots? = null,
     private val accountKey: () -> String = { "visitor" },
     /** Identity-scoped anonymous watch-report counter; null in fixtures. */
     private val reportSignal: (() -> Long)? = null,
@@ -52,15 +64,15 @@ class HomeViewModel(
     private val warm: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     /** Snapshot seeding IO runs here; tests inject the runTest scheduler. */
-    private val seedDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+    private val seedDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Null disables disk reads and writes (private browsing or an unvalidated account). */
+    private val snapshotIdentity: () -> HomeSnapshotIdentity? = { HomeSnapshotIdentity(accountKey()) },
 ) : ViewModel() {
     private val _state = MutableStateFlow(HomeUiState(
         content = scenario.initialContent(), query = savedState["query"] ?: "",
-        selectedChip = savedState.get<String>("chip")?.takeIf {
-            it in if (savedState.get<Boolean>("catalog") == true) HomeCatalog.filters else repository.filters
-        } ?: "All",
+        selectedChip = restoreFilter(),
         signedInPreview = savedState.get<Boolean>("signedInPreview") ?: (scenario != HomeScenario.Empty),
-        overlay = restoreOverlay(), chips = if (savedState.get<Boolean>("catalog") == true) HomeCatalog.filters else repository.filters, live = saveRepository != null,
+        overlay = restoreOverlay(), chips = repository.filters, live = saveRepository != null,
     ))
     val uiState = _state.asStateFlow()
     private val navigation = Channel<HomeNavigationRequest>(Channel.BUFFERED)
@@ -84,31 +96,47 @@ class HomeViewModel(
     private val consumedContinuations = mutableSetOf<String>()
     private var liveResultReceived = false
     private var avatarJob: Job? = null
+    private var snapshotJob: Job? = null
+
+    private fun restoreFilter(): String {
+        val saved = savedState.get<String>("chip")
+        val filters = repository.filters
+        val selected = saved?.takeIf(filters::contains)
+            ?: "Music".takeIf { saved == "Music charts" && it in filters }
+            ?: "All".takeIf(filters::contains) ?: filters.firstOrNull() ?: "All"
+        savedState["chip"] = selected
+        savedState["catalog"] = false
+        return selected
+    }
 
     init {
-        seedSnapshot()
         if (loadOnStart) load(append = false)
         if ((_state.value.overlay as? HomeOverlay.Save)?.live == true) loadSaveChoices()
     }
 
-    /** Cold start paints the last captured rows and the live load replaces them. */
-    private fun seedSnapshot() {
-        val store = snapshots ?: return
-        if (savedState.get<Boolean>("catalog") == true) return
-        val seedGeneration = generation
-        val account = accountKey()
-        val chip = _state.value.selectedChip
-        // Snapshot seeding paints ahead of the network load and never over a live result.
-        viewModelScope.launch {
-            val rows = withContext(seedDispatcher) {
-                store.read("home", account, chip, FeedItem.Video::class.java)
-            } ?: return@launch
-            if (rows.isEmpty()) return@launch
+    /** Display rows only: serialization excludes action tokens and no pagination is persisted. */
+    private suspend fun readSnapshot(identity: HomeSnapshotIdentity, filter: String): List<FeedItem>? {
+        val store = snapshots ?: return null
+        if (savedState.get<Boolean>("catalog") == true) return null
+        return withContext(seedDispatcher) {
+            store.read(HomeSnapshotIdentity.KIND, identity.owner, identity.query(filter), FeedItem::class.java)
+        }?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun seedSnapshot(requestGeneration: Int, account: String, identity: HomeSnapshotIdentity?, filter: String,
+        userInitiated: Boolean) {
+        snapshotJob?.cancel()
+        snapshotJob = null
+        if (snapshots == null || identity == null) return
+        snapshotJob = viewModelScope.launch {
+            val rows = readSnapshot(identity, filter) ?: return@launch
+            currentCoroutineContext().ensureActive()
+            if (requestGeneration != generation || account != accountKey() || identity != snapshotIdentity() ||
+                filter != _state.value.selectedChip || KeywordFilters.state.value.rules.active) return@launch
             _state.update { state ->
-                if (liveResultReceived || accountKey() != account || state.selectedChip != chip ||
-                    generation > seedGeneration + 1 ||
-                    state.content !is HomeContent.Empty && state.content !is HomeContent.Loading) return@update state
-                state.copy(content = HomeContent.Feed(HomePage(items = rows), refreshing = true))
+                // Fresh content, including an honest empty result, always wins over a late disk read.
+                if (state.content is HomeContent.Loading) state.copy(content =
+                    HomeContent.Feed(HomePage(rows), refreshing = true, userRefresh = userInitiated)) else state
             }
         }
     }
@@ -129,37 +157,63 @@ class HomeViewModel(
     fun updateSession(signedIn: Boolean, key: Long, avatar: String? = null) {
         val changed = sessionKey != null && sessionKey != key
         sessionKey = key
-        setSignedInPreview(signedIn)
-        _state.update { it.copy(avatar = avatar, sessionGeneration = key) }
+        if (!changed) {
+            setSignedInPreview(signedIn)
+            _state.update { it.copy(avatar = avatar, sessionGeneration = key) }
+        }
         if (changed) {
             sessionEpoch++
             writes.reset()
             scopeEpoch++
             loadJob?.cancel()
             loadJob = null
+            snapshotJob?.cancel()
+            snapshotJob = null
             feedbackJob?.cancel()
             feedbackJob = null
             sheetJob?.cancel()
             sheetJob = null
             backgroundWriteJob?.cancel()
             backgroundWriteJob = null
+            avatarJob?.cancel()
+            avatarJob = null
+            consumedContinuations.clear()
+            liveResultReceived = false
+            lastFeedLoadedAtMs = 0L
+            pendingReportRevision = false
             savedState["catalog"] = false
-            _state.update { it.copy(chips = repository.filters,
-                selectedChip = it.selectedChip.takeIf(repository.filters::contains) ?: "All") }
-            savedState["chip"] = _state.value.selectedChip
+            savedState["signedInPreview"] = signedIn
             overlay(HomeOverlay.None)
+            menuJob = null
+            listOf("overlayItem", "overlayKind", "newPlaylist", "saveTitle", "saveDescription")
+                .forEach { savedState.remove<Any>(it) }
+            val filters = repository.filters
+            _state.update { it.copy(content = HomeContent.Loading, verification = null,
+                signedInPreview = signedIn, avatar = avatar, sessionGeneration = key, chips = filters,
+                selectedChip = it.selectedChip.takeIf(filters::contains)
+                    ?: "All".takeIf(filters::contains) ?: filters.firstOrNull() ?: "All") }
+            savedState["chip"] = _state.value.selectedChip
+            while (navigation.tryReceive().isSuccess) { }
+            while (notices.tryReceive().isSuccess) { }
             lastSeenReportSignal = reportSignal?.invoke() ?: -1L
             load(append = false, userInitiated = true)
         }
     }
 
-    /** A request already owns the slot; a user refresh must not restart it. */
-    private fun refreshInFlight() = loadJob?.isActive == true
+    /** Only a live page request owns the refresh slot; optional cache work does not. */
+    private fun refreshInFlight(): Boolean {
+        if (loadJob?.isActive != true) return false
+        return when (val content = _state.value.content) {
+            HomeContent.Loading -> true
+            is HomeContent.Feed -> content.refreshing || content.append == AppendState.Loading
+            is HomeContent.Empty -> content.refreshing
+            else -> false
+        }
+    }
 
     /**
-     * Quiet refresh at most once per report signal or staleness window, on feed and
-     * empty alike; a busy load merges the signal as a pending revision instead of
-     * discarding it — the finished request consumes it.
+     * Quiet refresh at most once per report signal or staleness window, on feed and empty alike;
+     * a busy load merges the signal as a pending revision instead of discarding it — the finished request consumes it.
      */
     fun onForeground() {
         val signal = reportSignal?.invoke() ?: -1L
@@ -171,9 +225,15 @@ class HomeViewModel(
             is HomeContent.Feed -> {
                 if (content.refreshing || loadJob?.isActive == true) return
                 val stale = lastFeedLoadedAtMs > 0 && now() - lastFeedLoadedAtMs >= QUIET_REFRESH_AFTER_MS
-                if (pendingReportRevision || stale) {
-                    pendingReportRevision = false
-                    load(append = false)
+                when {
+                    stale -> {
+                        pendingReportRevision = false
+                        load(append = false)
+                    }
+                    pendingReportRevision -> {
+                        pendingReportRevision = false
+                        load(append = false)
+                    }
                 }
             }
             // Staleness must not disturb an honest empty state; only a real watch signal refreshes it.
@@ -183,6 +243,14 @@ class HomeViewModel(
                     load(append = false, keepEmpty = true)
                 }
             else -> {}
+        }
+    }
+
+    fun ensureInitialLoad() {
+        if (!liveResultReceived && loadJob?.isActive != true &&
+            (_state.value.content is HomeContent.Loading || (_state.value.content as? HomeContent.Feed)?.refreshing == true)
+        ) {
+            load(append = false)
         }
     }
 
@@ -207,8 +275,10 @@ class HomeViewModel(
                 scopeEpoch++
                 feedbackJob?.cancel()
                 feedbackJob = null
+                avatarJob?.cancel()
+                avatarJob = null
                 savedState["chip"] = action.chip
-                _state.update { it.copy(selectedChip = action.chip) }
+                _state.update { it.copy(selectedChip = action.chip, content = HomeContent.Loading) }
                 load(append = false, userInitiated = true)
             }
             is HomeAction.OpenMenu -> {
@@ -252,9 +322,9 @@ class HomeViewModel(
                 val save = uiState.value.overlay as? HomeOverlay.Save ?: return
                 overlay(HomeOverlay.None)
                 when (val destination = action.destination) {
-                    com.hhst.youtubelite.saves.domain.SaveDestination.WatchLater ->
+                    SaveDestination.WatchLater ->
                         navigation.trySend(HomeNavigationRequest.SaveToWatchLater(save.videoId))
-                    is com.hhst.youtubelite.saves.domain.SaveDestination.Playlist ->
+                    is SaveDestination.Playlist ->
                         navigation.trySend(
                             HomeNavigationRequest.SaveToPlaylist(save.videoId, destination.id, destination.title),
                         )
@@ -314,11 +384,21 @@ class HomeViewModel(
                 val save = uiState.value.overlay as? HomeOverlay.Save ?: return
                 val repository = saveRepository ?: return
                 if (!save.live || save.pending) return
-                val target = !action.choice.contains
-                editSave(save.copy(pending = true))
+                val previous = action.choice.contains
+                val target = !previous
+                editSave(save.copy(pending = true, choices = save.choices?.map {
+                    if (it.id == action.choice.id) it.copy(contains = target) else it
+                }))
                 sheetEpoch++
                 sheetJob?.cancel()
                 val owner = SaveOwner(sessionEpoch, sheetEpoch)
+                fun rollbackSave() {
+                    editSaveOverlay(save.videoId) { current ->
+                        current.copy(pending = false, choices = current.choices?.map {
+                            if (it.id == action.choice.id) it.copy(contains = previous) else it
+                        })
+                    }
+                }
                 sheetJob = viewModelScope.launch {
                     try {
                         repository.setContaining(action.choice.id, save.videoId, target)
@@ -328,7 +408,10 @@ class HomeViewModel(
                                 if (it.id == action.choice.id) it.copy(contains = target) else it
                             })
                         }
-                    } catch (cancelled: CancellationException) { throw cancelled }
+                    } catch (cancelled: CancellationException) {
+                        if (ownsSheet(owner)) rollbackSave()
+                        throw cancelled
+                    }
                     catch (_: SignInRequiredException) {
                         if (!ownsSheet(owner)) return@launch
                         overlay(HomeOverlay.None)
@@ -336,12 +419,14 @@ class HomeViewModel(
                     }
                     catch (_: UnconfirmedActionException) {
                         if (ownsSheet(owner)) {
-                            saveFailed(save.videoId, "The server did not confirm this change. Please refresh before trying again.")
+                            rollbackSave()
+                            notices.trySend(AppNotice.Message("The server did not confirm this change. Please refresh before trying again."))
                         }
                     }
                     catch (_: Exception) {
                         if (ownsSheet(owner)) {
-                            saveFailed(save.videoId, "Couldn't update this playlist. Try again.")
+                            rollbackSave()
+                            notices.trySend(AppNotice.Message("Couldn't update this playlist. Try again."))
                         }
                     }
                 }
@@ -367,8 +452,7 @@ class HomeViewModel(
     }
 
     /**
-     * Verification finished (RESULT_OK): retry once with the current identity, never
-     * automatically on another failure, so no request loop can form.
+     * Verification finished (RESULT_OK): retry once with the current identity, never automatically on another failure, so no request loop can form.
      */
     fun verificationCompleted(challengeUrl: String? = uiState.value.verification?.challengeUrl) {
         if (challengeUrl == null || uiState.value.verification?.challengeUrl != challengeUrl) return
@@ -550,7 +634,7 @@ class HomeViewModel(
             }
             catch (error: Exception) {
                 if (ownsFeedback()) {
-                    notices.trySend(com.hhst.youtubelite.diagnostics.writeFailureNotice(
+                    notices.trySend(writeFailureNotice(
                         "home_feedback_${action.name.lowercase()}", error,
                         mapOf("video_id" to itemId, "channel_id" to video.channelId),
                         message = "Couldn't update recommendations. Try again."))
@@ -603,8 +687,7 @@ class HomeViewModel(
     }
 
     /**
-     * One shared, cached directory read per channel; a stale application is identity-safe
-     * because it only rewrites rows still missing their avatar.
+     * One shared, cached directory read per channel; a stale application is identity-safe because it only rewrites rows still missing their avatar.
      */
     private fun fillMissingAvatars(items: List<FeedItem>) {
         val directory = avatars ?: return
@@ -627,14 +710,14 @@ class HomeViewModel(
                 }
             }
             val requestedIds = mutableSetOf<String>()
-            val next = java.util.concurrent.atomic.AtomicInteger()
-            kotlinx.coroutines.coroutineScope {
+            val next = AtomicInteger()
+            coroutineScope {
                 repeat(minOf(3, missing.size)) {
                     launch {
                         while (true) {
                             val item = missing.getOrNull(next.getAndIncrement()) ?: break
                             val channelId = item.channelId.takeIf(String::isNotBlank) ?: item.menuEndpoint?.let {
-                                directory.channel(item.id, com.liskovsoft.youtubeapi.videoinfo.V2.MenuEndpoint(it.panelId, it.params))
+                                directory.channel(item.id, MenuEndpoint(it.panelId, it.params))
                             } ?: continue
                             requestedIds += channelId
                             if (item.channelId.isBlank()) _state.update { state ->
@@ -667,6 +750,8 @@ class HomeViewModel(
         if (append && (feed?.append == AppendState.Loading || feed?.refreshing == true)) return
         if (automatic && feed?.automaticPagingPaused == true) return
         loadJob?.cancel()
+        snapshotJob?.cancel()
+        snapshotJob = null
         menuJob?.cancel()
         menuRevision++
         _state.update { current ->
@@ -677,6 +762,7 @@ class HomeViewModel(
         val previousWrite = feedbackJob
         val requestGeneration = ++generation
         val requestAccount = accountKey()
+        val requestSnapshot = snapshotIdentity()
         val filter = uiState.value.selectedChip
         _state.update { state -> state.copy(verification = null, content = when {
             append && feed != null -> feed.copy(append = AppendState.Loading)
@@ -686,6 +772,8 @@ class HomeViewModel(
             keepEmpty && empty != null -> empty.copy(refreshing = true, userRefresh = userInitiated)
             else -> HomeContent.Loading
         }) }
+        // Disk IO and live IO start independently: a busy snapshot lock cannot delay the request.
+        if (!append && feed == null) seedSnapshot(requestGeneration, requestAccount, requestSnapshot, filter, userInitiated)
         loadJob = viewModelScope.launch {
             try {
                 previousWrite?.join()
@@ -693,10 +781,10 @@ class HomeViewModel(
                 if (requestGeneration != generation) return@launch
                 val page = repository.loadHome(filter, next)
                 currentCoroutineContext().ensureActive()
-                if (requestGeneration != generation) return@launch
+                if (requestGeneration != generation || requestAccount != accountKey() || requestSnapshot != snapshotIdentity()) return@launch
                 liveResultReceived = true
-                // Warm the top card's session/solver while the user browses so opening
-                // it does not pay the watch-page read on the tap path.
+                snapshotJob?.cancel()
+                // Warm the top card's session/solver while the user browses so opening it does not pay the watch-page read on the tap path.
                 if (!append) (page.items.firstOrNull { it is FeedItem.Video } as? FeedItem.Video)?.id?.let(warm)
                 if (!append) lastFeedLoadedAtMs = now()
                 val currentFeed = _state.value.content as? HomeContent.Feed
@@ -708,60 +796,85 @@ class HomeViewModel(
                 else if (!page.partialFailure && next != null) consumedContinuations += next
                 if (!page.partialFailure && combined.nextKey in consumedContinuations) combined = combined.copy(nextKey = null)
                 savedState["catalog"] = combined.catalog != null
-                _state.update { it.copy(chips = if (combined.catalog != null) HomeCatalog.filters else repository.filters,
+                _state.update { it.copy(chips = repository.filters,
                     content = if (combined.items.isEmpty() && combined.nextKey == null) HomeContent.Empty(
                     title = combined.messages.firstOrNull() ?: HomeContent.Empty().title,
                 ) else HomeContent.Feed(combined, append = if (combined.partialFailure) AppendState.Failed else AppendState.Idle,
                     emptyAutoLoads = if (append && combined.items.size <= loadedItems.size) (currentFeed?.emptyAutoLoads ?: 0) + 1 else 0)) }
                 val store = snapshots
-                if (store != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    store.write("home", requestAccount, filter,
-                        if (combined.catalog == null) combined.items.filterIsInstance<FeedItem.Video>() else emptyList(),
-                        FeedItem.Video::class.java)
+                if (store != null && requestSnapshot != null && !append) withContext(seedDispatcher) {
+                    val owner = currentCoroutineContext()[Job]!!
+                    store.writeCurrent(HomeSnapshotIdentity.KIND, requestSnapshot.owner, requestSnapshot.query(filter),
+                        if (combined.catalog == null) combined.items else emptyList(), FeedItem::class.java) {
+                        owner.isActive && requestAccount == accountKey() && requestSnapshot == snapshotIdentity()
+                    }
                 }
                 if (requestGeneration != generation) return@launch
                 fillMissingAvatars(combined.items)
                 loadMenu()
                 consumePendingRevisionAfterLoad()
             } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation) _state.update { state ->
+                    val retained = state.content as? HomeContent.Feed ?: feed
+                    state.copy(content = when {
+                        retained != null -> retained.copy(refreshing = false,
+                            append = if (append) AppendState.Failed else AppendState.Idle, refreshFailed = !append)
+                        keepEmpty && empty != null -> empty.copy(refreshing = false)
+                        else -> HomeContent.Failed
+                    })
+                }
                 throw cancelled
-            } catch (error: com.hhst.youtubelite.data.media.MediaException) {
+            } catch (error: MediaException) {
                 if (requestGeneration != generation) return@launch
+                snapshotJob?.cancel()
                 liveResultReceived = true
-                val feed = _state.value.content as? HomeContent.Feed ?: feed
+                val retained = _state.value.content as? HomeContent.Feed ?: feed
                 if (error.failure.isTrafficChallenge()) {
-                    // Keep a working feed browsable and surface the challenge as a banner;
-                    // a first-load challenge becomes the card's own state.
+                    // Keep a working feed browsable and surface the challenge as a banner; a first-load challenge becomes the card's own state.
                     _state.update { state -> state.copy(
-                        content = if (feed != null) feed.copy(refreshing = false,
+                        content = if (retained != null) retained.copy(refreshing = false,
                             append = if (append) AppendState.Failed else AppendState.Idle, refreshFailed = false)
                         else HomeContent.Failed,
-                        verification = com.hhst.youtubelite.core.VerificationRequired(error.failure.detail!!),
+                        verification = VerificationRequired(error.failure.detail!!),
                     ) }
                 } else {
-                    _state.update { it.copy(content = if (feed != null) feed.copy(refreshing = false,
-                        append = if (append) AppendState.Failed else AppendState.Idle, refreshFailed = !append) else HomeContent.Failed) }
+                    val fallback = if (retained == null && !append && requestSnapshot != null) readSnapshot(requestSnapshot, filter) else null
+                    if (requestGeneration != generation) return@launch
+                    if (requestAccount != accountKey() || requestSnapshot != snapshotIdentity()) return@launch
+                    _state.update { it.copy(content = when {
+                        retained != null -> retained.copy(refreshing = false,
+                            append = if (append) AppendState.Failed else AppendState.Idle, refreshFailed = !append)
+                        fallback != null -> HomeContent.Feed(HomePage(items = fallback), refreshing = false, refreshFailed = true)
+                        else -> HomeContent.Failed
+                    }) }
                     consumePendingRevisionAfterLoad()
                 }
             } catch (_: Exception) {
                 if (requestGeneration != generation) return@launch
+                snapshotJob?.cancel()
                 liveResultReceived = true
-                val feed = _state.value.content as? HomeContent.Feed ?: feed
-                _state.update { it.copy(content = if (feed != null) feed.copy(refreshing = false,
-                    append = if (append) AppendState.Failed else AppendState.Idle, refreshFailed = !append) else HomeContent.Failed) }
+                val retained = _state.value.content as? HomeContent.Feed ?: feed
+                val fallback = if (retained == null && !append && requestSnapshot != null) readSnapshot(requestSnapshot, filter) else null
+                if (requestGeneration != generation) return@launch
+                if (requestAccount != accountKey() || requestSnapshot != snapshotIdentity()) return@launch
+                _state.update { it.copy(content = when {
+                    retained != null -> retained.copy(refreshing = false,
+                        append = if (append) AppendState.Failed else AppendState.Idle, refreshFailed = !append)
+                    fallback != null -> HomeContent.Feed(HomePage(items = fallback), refreshing = false, refreshFailed = true)
+                    else -> HomeContent.Failed
+                }) }
                 consumePendingRevisionAfterLoad()
             }
         }
     }
 
     /**
-     * Consumes a signal merged while a request was in flight — one quiet re-check,
-     * never discarded. Traffic challenges excluded: their banner owns the retry.
+     * Consumes a signal merged while a request was in flight — one quiet re-check, never discarded. Traffic challenges excluded: their banner owns the retry.
      */
     private fun consumePendingRevisionAfterLoad() {
         if (!pendingReportRevision) return
         pendingReportRevision = false
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) { load(append = false, keepEmpty = true) }
+        viewModelScope.launch(Dispatchers.Main) { load(append = false, keepEmpty = true) }
     }
 
     override fun onCleared() { navigation.close() }

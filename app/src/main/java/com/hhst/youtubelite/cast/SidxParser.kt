@@ -19,11 +19,7 @@ object SidxParser {
     private const val HEADER_SIZE = 8
     private const val TYPE_SIDX = 0x73696478
 
-    /**
-     * [sidxData] may carry other boxes before the sidx (scanned at four-byte
-     * boundaries); [dataStartOffset] is the absolute offset of its first byte.
-     * Null when no sidx box is found or the data is malformed.
-     */
+    /** Scans for a sidx box (other boxes may precede it); [dataStartOffset] is the absolute offset of the first byte. Null when absent or malformed. */
     fun parse(sidxData: ByteArray, dataStartOffset: Long): ChunkIndex? {
         return try {
             val sidxOffset = findSidxBoxOffset(sidxData)
@@ -48,7 +44,6 @@ object SidxParser {
             } else if (sidxSize == 0L) {
                 sidxSize = (sidxData.size - sidxOffset).toLong()
             }
-            // First media byte after the sidx box.
             var offset = dataStartOffset + sidxOffset + sidxSize
 
             val atom = ParsableByteArray(sidxData, sidxData.size)
@@ -157,8 +152,7 @@ object SidxParser {
         return -1
     }
 
-    /** Unsigned 64-bit read into a [Long]; unlike [ParsableByteArray.readUnsignedLongToLong]
-     *  it never throws on the high bit (such values appear as negative longs). */
+    /** Unsigned 64-bit read that never throws on the high bit (unlike [ParsableByteArray.readUnsignedLongToLong]; such values appear as negative longs). */
     private fun readUnsignedLongBitsAsLong(atom: ParsableByteArray): Long {
         val high = atom.readUnsignedInt()
         val low = atom.readUnsignedInt()

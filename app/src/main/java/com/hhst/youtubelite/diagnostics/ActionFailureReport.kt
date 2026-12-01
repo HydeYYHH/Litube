@@ -12,9 +12,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * Copyable, sanitized outcome report for a failed account write: operation, outcome
- * class derived from the server reply shape, HTTP status and reason; tokens, cookies
- * and authorization values never enter the text.
+ * Copyable, sanitized outcome report for a failed account write: operation, outcome class derived from the server reply shape, HTTP status and reason; tokens, cookies and authorization values never enter the text.
  */
 data class ActionFailureReport(val id: String, val operation: String, val summary: String, val text: String) {
     companion object {
@@ -35,7 +33,7 @@ data class ActionFailureReport(val id: String, val operation: String, val summar
                 error.message != null -> error.message!!.take(96)
                 else -> error.javaClass.simpleName
             }
-            val report = buildString {
+            val reportText = buildString {
                 appendLine("Litube action report")
                 appendLine("Report: $id")
                 appendLine("Time: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
@@ -52,7 +50,7 @@ data class ActionFailureReport(val id: String, val operation: String, val summar
                     DiagnosticRedaction.fields(context).forEach { (key, value) -> appendLine("$key: $value") }
                 }
             }
-            return ActionFailureReport(id, operation, outcome, report)
+            return ActionFailureReport(id, operation, outcome, reportText)
         }
 
         /** Response-structure class: how the write outcome was (or was not) established. */
@@ -69,7 +67,6 @@ data class ActionFailureReport(val id: String, val operation: String, val summar
                 RequestFailure.INVALID -> "invalid_request"
                 RequestFailure.CANCELLED -> "cancelled"
                 RequestFailure.UNSUPPORTED -> "unsupported"
-                else -> "unexpected"
             }
         }
     }

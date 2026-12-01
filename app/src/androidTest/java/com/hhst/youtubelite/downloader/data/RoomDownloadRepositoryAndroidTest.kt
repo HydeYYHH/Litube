@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.downloader.data
 
-import android.util.Log
 import androidx.room.InvalidationTracker
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -81,7 +80,6 @@ class RoomDownloadRepositoryAndroidTest {
         val legacySelects = selects.get()
         selects.set(0)
         assertEquals(expectedBatch, repository.transact { batchView(batchId) })
-        Log.i("DownloadRefresh", "40-item batch SELECTs: legacy=$legacySelects bulk=${selects.get()}")
         assertEquals(9, selects.get())
         assertTrue("Bulk loading must substantially reduce queries", legacySelects > selects.get() * 10)
         val taskId = expectedBatch!!.items.first().task.task.id

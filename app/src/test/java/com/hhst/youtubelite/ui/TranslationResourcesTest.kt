@@ -19,52 +19,78 @@ class TranslationResourcesTest {
         return (0 until nodes.length).map { nodes.item(it) as Element }
     }
 
-    @Test fun everyExistingLocaleContainsTheCompleteMessageCatalog() {
-        val expected = elements(File(resources, "values/strings.xml"), "string")
-            .filter { it.getAttribute("translatable") != "false" }.map { it.getAttribute("name") }.toSet()
-        val expectedPlurals = elements(File(resources, "values/plurals.xml"), "plurals")
-            .map { it.getAttribute("name") }.toSet()
-        val locales = resources.listFiles()!!.filter { it.name != "values" && File(it, "strings.xml").exists() }
-        assertTrue("No translated resources found", locales.isNotEmpty())
-        for (directory in locales) {
-            val entries = elements(File(directory, "strings.xml"), "string")
+    private val locales get() = elements(File(resources, "xml/locales_config.xml"), "locale")
+        .map { it.getAttribute("android:name") }
+
+    private fun catalog(locale: String, type: String): Map<String, Element> {
+        val qualifiers = when (locale) {
+            "en" -> listOf("")
+            "zh-Hans" -> listOf("zh", "zh-CN", "zh-Hans")
+            "zh-Hant" -> listOf("zh-Hant", "zh-TW")
+            else -> listOf(locale)
+        }
+        val directories = resources.listFiles()!!.filter { it.isDirectory && it.name.startsWith("values") }
+        return qualifiers.fold(emptyMap<String, Element>()) { inherited, qualifier ->
+            val entries = directories.filter { directory ->
+                val tag = directory.name.removePrefix("values").removePrefix("-")
+                    .removePrefix("b+").replace('+', '-').replace("-r", "-")
+                (if (tag.isEmpty()) "" else Locale.forLanguageTag(tag).toLanguageTag()) == qualifier
+            }.flatMap { directory ->
+                directory.listFiles()!!.filter { it.extension == "xml" }.flatMap { elements(it, type) }
+            }
             val names = entries.map { it.getAttribute("name") }
-            assertEquals("Duplicate keys in ${directory.name}", names.size, names.toSet().size)
-            assertEquals("Missing translations in ${directory.name}", emptySet<String>(), expected - names.toSet())
-            for (entry in entries) assertFalse("Empty ${directory.name}/${entry.getAttribute("name")}", entry.textContent.isBlank())
-            val plurals = elements(File(directory, "plurals.xml"), "plurals")
-            val pluralNames = plurals.map { it.getAttribute("name") }
-            assertEquals("Duplicate plurals in ${directory.name}", pluralNames.size, pluralNames.toSet().size)
-            assertEquals("Incomplete plurals in ${directory.name}", expectedPlurals, pluralNames.toSet())
-            for (plural in plurals) {
+            assertEquals("Duplicate $type keys in $locale/$qualifier", names.size, names.toSet().size)
+            inherited + entries.associateBy { it.getAttribute("name") }
+        }
+    }
+
+    @Test fun everyExistingLocaleContainsTheCompleteMessageCatalog() {
+        val expected = catalog("en", "string").values
+            .filter { it.getAttribute("translatable") != "false" }.map { it.getAttribute("name") }.toSet()
+        val basePlurals = catalog("en", "plurals").values
+        val expectedPlurals = basePlurals.map { it.getAttribute("name") }.toSet()
+        val pluralArguments = basePlurals.associate { plural ->
+            val items = plural.getElementsByTagName("item")
+            val fallback = (0 until items.length).map { items.item(it) as Element }
+                .single { it.getAttribute("quantity") == "other" }
+            plural.getAttribute("name") to format.findAll(fallback.textContent).map { it.value }.toList()
+        }
+        assertTrue("No translated resources found", locales.any { it != "en" })
+        for (locale in locales) {
+            val entries = catalog(locale, "string")
+            assertEquals("Missing translations in $locale", emptySet<String>(), expected - entries.keys)
+            for ((name, entry) in entries) assertFalse("Empty $locale/$name", entry.textContent.isBlank())
+            val plurals = catalog(locale, "plurals")
+            assertEquals("Incomplete plurals in $locale", expectedPlurals, plurals.keys)
+            for (plural in plurals.values) {
                 val items = plural.getElementsByTagName("item")
                 val quantities = (0 until items.length).map { (items.item(it) as Element).getAttribute("quantity") }
-                assertTrue("Missing plural fallback in ${directory.name}", "other" in quantities)
-                assertEquals("Duplicate plural quantities in ${directory.name}", quantities.size, quantities.toSet().size)
+                assertTrue("Missing plural fallback in $locale", "other" in quantities)
+                assertEquals("Duplicate plural quantities in $locale", quantities.size, quantities.toSet().size)
                 for (index in 0 until items.length) {
                     val item = items.item(index) as Element
+                    assertFalse("Empty plural in $locale/${plural.getAttribute("name")}", item.textContent.isBlank())
                     val arguments = format.findAll(item.textContent).map { it.value }.toList()
                     val naturalNumber = item.getAttribute("quantity") in listOf("one", "two") && arguments.isEmpty()
-                    assertTrue("Invalid plural argument in ${directory.name}", naturalNumber || arguments == listOf("%1\$d"))
-                    String.format(item.textContent, 12)
+                    assertTrue("Invalid plural argument in $locale",
+                        naturalNumber || arguments == pluralArguments.getValue(plural.getAttribute("name")))
+                    String.format(Locale.forLanguageTag(locale), item.textContent, 12)
                 }
             }
         }
     }
 
     @Test fun translatedFormatArgumentsMatchAndRenderInTheirLocale() {
-        val base = elements(File(resources, "values/strings.xml"), "string").associateBy { it.getAttribute("name") }
-        val locales = resources.listFiles()!!.filter { File(it, "strings.xml").exists() }
-        for (directory in locales) {
-            val tag = directory.name.removePrefix("values-").removePrefix("b+").replace('+', '-').replace("-r", "-")
+        val base = catalog("en", "string")
+        for (tag in locales) {
             val locale = Locale.forLanguageTag(tag)
-            for (entry in elements(File(directory, "strings.xml"), "string")) {
+            for (entry in catalog(tag, "string").values) {
                 val key = entry.getAttribute("name")
                 val original = base[key] ?: continue
                 if (original.getAttribute("formatted") == "false") continue
                 val sourceFormats = format.findAll(original.textContent).map { it.value }.toList().groupingBy { it }.eachCount()
                 val translatedFormats = format.findAll(entry.textContent).map { it.value }.toList().groupingBy { it }.eachCount()
-                assertEquals("Changed arguments in ${directory.name}/$key", sourceFormats, translatedFormats)
+                assertEquals("Changed arguments in $tag/$key", sourceFormats, translatedFormats)
                 val matches = format.findAll(entry.textContent).filter { it.groupValues[2] !in listOf("%", "n") }.toList()
                 if (matches.isEmpty()) continue
                 val arguments = mutableMapOf<Int, Any>()
@@ -80,7 +106,7 @@ class TranslationResourcesTest {
                 }
                 val values = Array(arguments.keys.max() + 1) { arguments[it] ?: "Example" }
                 try { String.format(locale, entry.textContent, *values) }
-                catch (error: Exception) { throw AssertionError("Cannot format ${directory.name}/$key", error) }
+                catch (error: Exception) { throw AssertionError("Cannot format $tag/$key", error) }
             }
         }
     }

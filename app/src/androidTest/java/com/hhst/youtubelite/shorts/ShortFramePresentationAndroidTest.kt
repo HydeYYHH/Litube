@@ -27,19 +27,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import android.os.Build
+import androidx.compose.runtime.CompositionLocalProvider
+import com.hhst.youtubelite.ui.design.LocalMotionScale
 
 class ShortFramePresentationAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun losingTheFrameRestoresAnOpaqueCoverInTheNextDraw() {
-        assumeTrue(android.os.Build.VERSION.SDK_INT >= 26)
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
         val ready = mutableStateOf(true)
         val item = ShortItem("frame", "A short", "Author", "channel", "", "", "", "")
         var opaqueCover = Color.Unspecified
         compose.mainClock.autoAdvance = false
         compose.setContent {
-            androidx.compose.runtime.CompositionLocalProvider(
-                com.hhst.youtubelite.ui.design.LocalMotionScale provides 1f,
+            CompositionLocalProvider(
+                LocalMotionScale provides 1f,
             ) {
                 opaqueCover = Color.Black
                 ShortsScreen(

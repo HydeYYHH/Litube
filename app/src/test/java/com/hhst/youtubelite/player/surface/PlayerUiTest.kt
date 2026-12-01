@@ -1,6 +1,9 @@
 package com.hhst.youtubelite.player.surface
 
+import com.hhst.youtubelite.extractor.Chapter
+import com.hhst.youtubelite.music.domain.MusicKind
 import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.music.domain.MusicMetadata
 import com.hhst.youtubelite.player.engine.LoopMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +12,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerUiTest {
+    @Test fun musicAudioDoesNotWaitForAVideoFrame() {
+        val song = PlayerUiState(
+            music = MusicMetadata(),
+            prepared = true, isPlaying = true, userWantsPlay = true, videoWidth = 1280,
+        )
+        assertEquals(PlayerUi.PlayPauseAction.Pause, PlayerUi.playPauseAction(song))
+        assertEquals(PlayerUi.PlayPauseAction.Loading, PlayerUi.playPauseAction(song.copy(loading = true)))
+        assertEquals(
+            PlayerUi.PlayPauseAction.Loading,
+            PlayerUi.playPauseAction(
+                song.copy(
+                    music = MusicMetadata(
+                        kind = MusicKind.VIDEO,
+                    ),
+                    musicVideoView = true,
+                ),
+            ),
+        )
+    }
 
     @Test fun endedPlaybackOffersReplayRegardlessOfRemainingNavigationOrPlayIntent() {
         for (hasNext in listOf(false, true)) {
@@ -196,10 +218,10 @@ class PlayerUiTest {
 
     @Test
     fun lockVisible_fullscreenOnlyNeverInMini() {
-        assertTrue(PlayerUi.lockVisible(fullscreen = true, mini = false, locked = false, controlsVisible = true))
-        assertTrue(PlayerUi.lockVisible(fullscreen = true, mini = false, locked = true, controlsVisible = false))
-        assertFalse(PlayerUi.lockVisible(fullscreen = false, mini = false, locked = false, controlsVisible = true))
-        assertFalse(PlayerUi.lockVisible(fullscreen = true, mini = true, locked = false, controlsVisible = true))
+        assertTrue(PlayerUi.lockVisible(fullscreen = true, mini = false, controlsVisible = true))
+        assertFalse(PlayerUi.lockVisible(fullscreen = true, mini = false, controlsVisible = false))
+        assertFalse(PlayerUi.lockVisible(fullscreen = false, mini = false, controlsVisible = true))
+        assertFalse(PlayerUi.lockVisible(fullscreen = true, mini = true, controlsVisible = true))
     }
 
     @Test
@@ -249,9 +271,9 @@ class PlayerUiTest {
     @Test
     fun chapterIndexAt_positionBeforeFirstIsNegative() {
         val chapters = listOf(
-            com.hhst.youtubelite.extractor.Chapter("Intro", 0),
-            com.hhst.youtubelite.extractor.Chapter("Middle", 60),
-            com.hhst.youtubelite.extractor.Chapter("End", 120),
+            Chapter("Intro", 0),
+            Chapter("Middle", 60),
+            Chapter("End", 120),
         )
         assertEquals(0, PlayerUi.chapterIndexAt(chapters, 0L))
         assertEquals(0, PlayerUi.chapterIndexAt(chapters, 59_999L))

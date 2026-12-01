@@ -6,6 +6,7 @@ import com.hhst.youtubelite.playlist.data.FixturePlaylistRepository
 import com.hhst.youtubelite.playlist.domain.*
 import com.hhst.youtubelite.playlist.presentation.PlaylistViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
@@ -19,6 +20,29 @@ import org.junit.Test
 class PlaylistEmptyPaginationTest {
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
     @After fun cleanup() { Dispatchers.resetMain() }
+
+    @Test fun cancelledAppendRetainsItsPageAndCanRetry() = runTest {
+        val base = FixturePlaylistRepository()
+        var calls = 0
+        val repository = object : PlaylistRepository {
+            override suspend fun playlist(id: String) = base.playlist(id)!!.copy(nextKey = "page-1")
+            override suspend fun playlistNext(id: String, cursor: String): PlaylistAppendPage {
+                if (++calls == 1) throw CancellationException("Read cancelled")
+                return PlaylistAppendPage(FixturePlaylistRepository.entries(), null)
+            }
+        }
+        val model = PlaylistViewModel(repository, SavedStateHandle(), FixturePlaylistRepository.MOVIES)
+        advanceUntilIdle()
+        model.onAction(PlaylistAction.LoadNext)
+        advanceUntilIdle()
+        assertEquals(AppendState.Failed, model.uiState.value.append)
+        assertEquals("page-1", (model.uiState.value.content as PlaylistContent.Ready).page.nextKey)
+        model.onAction(PlaylistAction.LoadNext)
+        advanceUntilIdle()
+        assertEquals(AppendState.Idle, model.uiState.value.append)
+        assertNull((model.uiState.value.content as PlaylistContent.Ready).page.nextKey)
+        assertEquals(2, calls)
+    }
 
     @Test fun anEmptyFirstPageCanResumeAfterBoundedEmptyContinuations() = runTest {
         val base = FixturePlaylistRepository()

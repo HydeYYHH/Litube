@@ -1,7 +1,10 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
@@ -40,7 +43,7 @@ class PlannedStartupAndroidTest {
             codec = "avc1.4d401e", initStart = 0, initEnd = 99, indexStart = 100, indexEnd = 796)
         val sources = PlayerDataSource.create(InstrumentationRegistry.getInstrumentation().targetContext,
             http, YoutubeMediaRequests({ true }, ExtractionDiagnostics()))
-        fun read(uri: String): ByteArray = androidx.media3.datasource.DataSourceInputStream(
+        fun read(uri: String): ByteArray = DataSourceInputStream(
             sources.withDiagnostics(DiagnosticContext(videoId = "cachedInit")).formats(listOf(format)).createDataSource(),
             DataSpec.Builder().setUri(uri).setLength(797).build(),
         ).use { it.readBytes() }

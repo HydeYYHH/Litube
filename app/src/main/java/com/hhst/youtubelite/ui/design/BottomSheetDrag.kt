@@ -5,16 +5,17 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import com.hhst.youtubelite.core.HapticsController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Attach [panelModifier] to the surface and [handleModifier] to its handle/header only.
- * Scrolling the body remains independent of dismissal; docked panels disable this gesture. */
+/** Attach [panelModifier] to the surface and [handleModifier] to its handle/header only; scrolling the body stays independent of dismissal, and docked panels disable this gesture. */
 class BottomSheetDrag internal constructor(
     private val scope: CoroutineScope,
     private val density: Float,
@@ -48,9 +49,9 @@ class BottomSheetDrag internal constructor(
             },
             onVerticalDrag = { change, amount ->
                 change.consume()
-                velocity.addPosition(change.uptimeMillis, change.position)
                 if (!closing) {
                     finger = (finger + amount).coerceAtLeast(0f)
+                    velocity.addPosition(change.uptimeMillis, Offset(0f, finger))
                     offset = GestureResistance.distance(finger, density)
                     if (threshold.crossed(finger, 80f * density)) onThreshold()
                 }
@@ -73,7 +74,7 @@ fun rememberBottomSheetDrag(enabled: Boolean = true, onDismiss: () -> Unit): Bot
     val density = LocalDensity.current.density
     val motion = LocalMotionScale.current
     val dismiss by rememberUpdatedState(onDismiss)
-    val haptic = rememberHapticAction(com.hhst.youtubelite.core.HapticsController.Event.GESTURE_THRESHOLD)
+    val haptic = rememberHapticAction(HapticsController.Event.GESTURE_THRESHOLD)
     return remember(scope, density, motion, enabled) {
         BottomSheetDrag(scope, density, motion, enabled, { dismiss() }, haptic)
     }

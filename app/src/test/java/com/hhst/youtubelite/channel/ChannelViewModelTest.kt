@@ -4,8 +4,16 @@ import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.channel.data.*
 import com.hhst.youtubelite.channel.domain.*
 import com.hhst.youtubelite.channel.presentation.ChannelViewModel
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.library.domain.PlaylistCollectionPage
+import com.hhst.youtubelite.playlist.data.FixturePlaylistRepository
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
 import com.hhst.youtubelite.post.domain.ChannelPostsPage
-import com.hhst.youtubelite.post.domain.PostSummary
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.hhst.youtubelite.watch.domain.VideoActions
+import com.hhst.youtubelite.watch.domain.VideoRating
+import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
@@ -13,7 +21,8 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.music.domain.MusicEntry
+import com.hhst.youtubelite.music.domain.MusicKind
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelViewModelTest {
@@ -96,7 +105,7 @@ class ChannelViewModelTest {
 
     @Test fun playlistsTabAppendsServerPagesAndStopsOnARepeatedCursor() = runTest {
         val base = FixtureChannelRepository()
-        val playlist = { id: String -> com.hhst.youtubelite.playlist.domain.PlaylistSummary(id, "Playlist $id", "Blender",
+        val playlist = { id: String -> PlaylistSummary(id, "Playlist $id", "Blender",
             "blender", null, "", "", null) }
         val repository = object : ChannelRepository by base {
             override suspend fun channel(channelId: String) = ChannelPage(
@@ -104,9 +113,9 @@ class ChannelViewModelTest {
                     banner = null, subscribers = "30M subscribers", description = "Studio."),
                 emptyList(), playlistsDeferred = true)
             override suspend fun playlists(channelId: String) =
-                com.hhst.youtubelite.library.domain.PlaylistCollectionPage(listOf(playlist("p1"), playlist("p2")), "pl-2")
+                PlaylistCollectionPage(listOf(playlist("p1"), playlist("p2")), "pl-2")
             override suspend fun playlistsNext(channelId: String, cursor: String) =
-                com.hhst.youtubelite.library.domain.PlaylistCollectionPage(listOf(playlist("p3")), "pl-2")
+                PlaylistCollectionPage(listOf(playlist("p3")), "pl-2")
         }
         val vm = ChannelViewModel(repository, SavedStateHandle(), "blender")
         advanceUntilIdle()
@@ -305,10 +314,10 @@ class ChannelViewModelTest {
         }
     }
 
-    private class RecordingVideoActions : com.hhst.youtubelite.watch.domain.VideoActions {
+    private class RecordingVideoActions : VideoActions {
         val subscriptions = ArrayList<Pair<String, Boolean>>()
         var error: Exception? = null
-        override suspend fun rate(videoId: String, rating: com.hhst.youtubelite.watch.domain.VideoRating, previous: com.hhst.youtubelite.watch.domain.VideoRating) = Unit
+        override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) = Unit
         override suspend fun subscribe(channelId: String, subscribed: Boolean) {
             error?.let { throw it }
             subscriptions += channelId to subscribed
@@ -328,7 +337,7 @@ class ChannelViewModelTest {
     }
 
     @Test fun failedSubscribeKeepsMembershipAndNotifies() = runTest {
-        val actions = RecordingVideoActions().apply { error = com.hhst.youtubelite.watch.domain.SignInRequiredException() }
+        val actions = RecordingVideoActions().apply { error = SignInRequiredException() }
         val vm = ChannelViewModel(ServerChannelRepository(), SavedStateHandle(), "blender", videoActions = actions)
         advanceUntilIdle()
         vm.onAction(ChannelAction.Subscribe)
@@ -361,7 +370,7 @@ class ChannelViewModelTest {
         val page = (vm.uiState.value.content as ChannelContent.Ready).page
         assertEquals(listOf("v1", "v2"), page.videos.map { it.id })
         assertNull(page.videosNextKey)
-        assertEquals(com.hhst.youtubelite.home.domain.AppendState.Idle, vm.uiState.value.videosAppend)
+        assertEquals(AppendState.Idle, vm.uiState.value.videosAppend)
     }
 
     @Test fun deferredTabsLoadOnDemandWithTabLocalFailures() = runTest {
@@ -380,11 +389,11 @@ class ChannelViewModelTest {
                 videosFirstReads++
                 return ChannelVideosPage(listOf(ChannelVideo("v9", "Ninth", "9K views", "9 days", "9:00", "")), null)
             }
-            override suspend fun playlists(channelId: String): com.hhst.youtubelite.library.domain.PlaylistCollectionPage {
+            override suspend fun playlists(channelId: String): PlaylistCollectionPage {
                 playlistsReads++
-                if (failPlaylists) throw java.io.IOException("playlists offline")
-                return com.hhst.youtubelite.library.domain.PlaylistCollectionPage(
-                    com.hhst.youtubelite.playlist.data.FixturePlaylistRepository.summaries())
+                if (failPlaylists) throw IOException("playlists offline")
+                return PlaylistCollectionPage(
+                    FixturePlaylistRepository.summaries())
             }
         }
         val vm = ChannelViewModel(repository, SavedStateHandle(), "blender")
@@ -411,5 +420,33 @@ class ChannelViewModelTest {
         assertEquals(2, repository.playlistsReads)
         assertTrue(vm.uiState.value.playlists is ChannelSection.Ready)
         assertEquals(1, repository.videosFirstReads)
+    }
+
+    @Test fun channelSearchIsStrictlyChannelScopedAndDeduplicatesMusicAgainstVideos() = runTest {
+        val repo = object : ChannelRepository by ServerChannelRepository() {
+            override suspend fun searchVideos(channelId: String, query: String) = ChannelSearchResults(
+                videos = listOf(ChannelVideo("v1", "Track Video", "1K views", "1 day", "3:00", "")),
+                playlists = listOf(PlaylistSummary("PL_ch", "Channel EP", "Artist", "", 2, "", "", null)),
+                music = listOf(
+                    MusicEntry(
+                        kind = MusicKind.SONG,
+                        title = "Duplicate Song",
+                        videoId = "v1",
+                    ),
+                    MusicEntry(
+                        kind = MusicKind.SONG,
+                        title = "Unique Song",
+                        videoId = "v2",
+                    ),
+                ),
+            )
+        }
+        val vm = ChannelViewModel(repo, SavedStateHandle(), "UCchannel")
+        advanceUntilIdle()
+        vm.onAction(ChannelAction.QueryChanged("song"))
+        vm.onAction(ChannelAction.SubmitSearch)
+        advanceUntilIdle()
+        assertEquals(listOf("v2"), vm.uiState.value.searchMusic.map { it.videoId })
+        assertEquals(listOf("PL_ch"), vm.uiState.value.searchPlaylists.map { it.id })
     }
 }

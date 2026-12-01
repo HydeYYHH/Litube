@@ -1,37 +1,68 @@
 package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.library.domain.HistoryEntry
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
+import com.hhst.youtubelite.music.domain.MusicEntry
+import com.hhst.youtubelite.music.domain.MusicKind
+import com.hhst.youtubelite.music.domain.MusicMetadata
 
 class LocalLibraryStoreTest {
+    @Test fun mixedCollectionsAndMusicFollowsSurviveRestartWithoutLosingLegacyVideos() {
+        val store = MemoryAuthStore()
+        val library = LocalLibraryStore(store)
+        val song = video("song").copy(music = MusicMetadata())
+        library.record(song)
+        val list = library.create("Mixed", "", video("legacy"))
+        library.setContaining(list.id, song, true)
+        val artist = MusicEntry(
+            MusicKind.ARTIST, "Artist", browseId = "UC_real_artist")
+        library.saveMusic(artist, true)
+        val restored = LocalLibraryStore(store)
+        assertNull(restored.playlist(list.id)!!.entries.first().music)
+        assertNotNull(restored.playlist(list.id)!!.entries.last().music)
+        assertNotNull(restored.history().entries.single().music)
+        assertEquals(list.id, restored.musicPlaylists().single().id)
+        assertEquals(artist, restored.savedMusic().single())
+        restored.saveMusic(artist, false)
+        assertTrue(LocalLibraryStore(store).savedMusic().isEmpty())
+    }
     @Test fun anInFlightHistoryWriteCannotOverwriteANewerCollectionEdit() {
-        val entered = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
-        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val first = AtomicBoolean(true)
         val backing = MemoryAuthStore()
         val storage = object : AuthStore {
             override fun read(key: String) = backing.read(key)
             override fun write(key: String, value: String?) {
                 if (first.compareAndSet(true, false)) {
                     entered.countDown()
-                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    check(release.await(5, TimeUnit.SECONDS))
                 }
                 backing.write(key, value)
             }
         }
-        val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
-        val edits = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val writer = Executors.newSingleThreadExecutor()
+        val edits = Executors.newSingleThreadExecutor()
         try {
             val library = LocalLibraryStore(storage, writer = writer)
             library.record(video("one"))
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            val edit = edits.submit<com.hhst.youtubelite.saves.domain.SaveChoice> {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val edit = edits.submit<SaveChoice> {
                 library.create("Films", "", video("two"))
             }
             release.countDown()
-            val collection = edit.get(5, java.util.concurrent.TimeUnit.SECONDS)
-            writer.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val collection = edit.get(5, TimeUnit.SECONDS)
+            writer.submit {}.get(5, TimeUnit.SECONDS)
             val restored = LocalLibraryStore(storage)
             assertNotNull(restored.playlist(collection.id))
             assertEquals("one", restored.history().entries.single().videoId)
@@ -43,25 +74,25 @@ class LocalLibraryStoreTest {
     }
 
     @Test fun aDelayedSerializationCannotWriteAnObsoleteRevision() {
-        val entered = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
-        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val first = AtomicBoolean(true)
         val storage = MemoryAuthStore()
-        val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val writer = Executors.newSingleThreadExecutor()
         try {
             val library = LocalLibraryStore(storage, writer)
             library.writeInterceptor = { text ->
                 if (first.compareAndSet(true, false)) {
                     entered.countDown()
-                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    check(release.await(5, TimeUnit.SECONDS))
                 }
                 text
             }
             library.record(video("one"))
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
             val collection = library.create("Films", "", video("two"))
             release.countDown()
-            writer.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            writer.submit {}.get(5, TimeUnit.SECONDS)
             assertNotNull(LocalLibraryStore(storage).playlist(collection.id))
         } finally {
             release.countDown()
@@ -119,7 +150,7 @@ class LocalLibraryStoreTest {
         assertEquals(100, LocalLibraryStore(storage).playlists().playlists.size)
     }
     @Test fun burstsOfWritesCoalesceIntoASingleLatestStateFlush() {
-        val writes = java.util.concurrent.atomic.AtomicInteger()
+        val writes = AtomicInteger()
         val inner = MemoryAuthStore()
         val storage = object : AuthStore {
             override fun read(key: String) = inner.read(key)
@@ -128,8 +159,8 @@ class LocalLibraryStoreTest {
                 inner.write(key, value)
             }
         }
-        val queued = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
-        val library = LocalLibraryStore(storage, writer = java.util.concurrent.Executor { queued.add(it) })
+        val queued = ConcurrentLinkedQueue<Runnable>()
+        val library = LocalLibraryStore(storage, writer = Executor { queued.add(it) })
         library.record(video("one"))
         library.record(video("two"))
         // Nothing is marshalled or persisted while the writer is idle; memory stays current.
@@ -145,19 +176,19 @@ class LocalLibraryStoreTest {
     @Test fun explicitEditsPropagateWriteFailureWithoutChangingMemory() {
         val storage = object : AuthStore {
             override fun read(key: String): String? = null
-            override fun write(key: String, value: String?) { throw java.io.IOException("disk_full") }
+            override fun write(key: String, value: String?) { throw IOException("disk_full") }
         }
         val library = LocalLibraryStore(storage)
-        assertThrows(java.io.IOException::class.java) { library.create("Films", "", video("one")) }
+        assertThrows(IOException::class.java) { library.create("Films", "", video("one")) }
         assertTrue(library.playlists().playlists.isEmpty())
-        assertThrows(java.io.IOException::class.java) { library.pause(true) }
+        assertThrows(IOException::class.java) { library.pause(true) }
         assertFalse(library.paused())
     }
 
     @Test fun queuedHistoryCannotOverwriteAnExplicitCollectionEdit() {
         val storage = MemoryAuthStore()
-        val queued = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
-        val library = LocalLibraryStore(storage, writer = java.util.concurrent.Executor { queued.add(it) })
+        val queued = ConcurrentLinkedQueue<Runnable>()
+        val library = LocalLibraryStore(storage, writer = Executor { queued.add(it) })
         library.record(video("one"))
         library.create("Films", "", video("two"))
         queued.forEach(Runnable::run)
@@ -168,11 +199,11 @@ class LocalLibraryStoreTest {
 
     @Test fun aFailedDeferredWriteKeepsTheDirtyRevisionForTheNextFlush() {
         val inner = MemoryAuthStore()
-        val failures = java.util.concurrent.atomic.AtomicInteger(1)
+        val failures = AtomicInteger(1)
         val storage = object : AuthStore {
             override fun read(key: String) = inner.read(key)
             override fun write(key: String, value: String?) {
-                if (failures.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) throw java.io.IOException("disk full")
+                if (failures.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) throw IOException("disk full")
                 inner.write(key, value)
             }
         }

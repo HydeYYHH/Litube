@@ -55,16 +55,16 @@ internal class DownloadHarness {
     )
 }
 
-internal fun vid(raw: String): String = raw.padEnd(11, 'x').take(11)
+internal fun fixtureVideoId(raw: String): String = raw.padEnd(11, 'x').take(11)
 
 internal fun request(
     id: String,
     title: String = "T$id",
     config: DownloadConfig = DownloadConfig(),
 ): DownloadRequest = DownloadRequest(
-    videoId = vid(id),
+    videoId = fixtureVideoId(id),
     title = title,
     author = "Author",
-    thumbnailUrl = "https://i.ytimg.com/vi/${vid(id)}/hqdefault.jpg",
+    thumbnailUrl = "https://i.ytimg.com/vi/${fixtureVideoId(id)}/hqdefault.jpg",
     config = config,
 )

@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.IOException
 import java.security.MessageDigest
 import java.nio.file.Files
 import java.nio.file.Path
@@ -74,10 +75,17 @@ android {
     }
 
     testBuildType = providers.gradleProperty("androidTestBuildType").orElse("debug").get()
+    sourceSets.getByName("test").java.srcDir("src/sharedTest/java")
     if (testBuildType == "minifiedDebug") {
         defaultConfig.testInstrumentationRunner = "com.hhst.youtubelite.player.sponsor.R8VerificationRunner"
         // Release-like verification must not depend on debug-only test activities.
         sourceSets.getByName("androidTest").java.setSrcDirs(listOf("src/r8AndroidTest/java"))
+    }
+    if (testBuildType == "debug") {
+        sourceSets.getByName("androidTest").java.srcDir("src/sharedTest/java")
+        if (providers.gradleProperty("mscProjectDir").isPresent) {
+            sourceSets.getByName("androidTest").java.srcDir("src/mscMusicAndroidTest/java")
+        }
     }
 
     compileOptions {
@@ -142,7 +150,7 @@ val pruneDiagnosticArchives = tasks.register("pruneDiagnosticArchives") {
                     Files.delete(file)
                     return FileVisitResult.CONTINUE
                 }
-                override fun postVisitDirectory(dir: Path, failure: java.io.IOException?): FileVisitResult {
+                override fun postVisitDirectory(dir: Path, failure: IOException?): FileVisitResult {
                     if (failure != null) throw failure
                     Files.delete(dir)
                     return FileVisitResult.CONTINUE
@@ -177,7 +185,7 @@ dependencies {
     implementation(libs.msc)
     implementation(libs.guava)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
@@ -187,12 +195,14 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.webkit)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.javascriptengine)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.koin.android)
     implementation(libs.koin.androidx.compose)
     implementation(libs.okhttp)
+    implementation(libs.okhttp.brotli)
     // Network reads stay in the bounded, allowlisted thumbnail transport.
     implementation(libs.coil.core)
     implementation(libs.kotlinx.serialization.json)
@@ -205,16 +215,14 @@ dependencies {
     implementation(libs.media3.extractor)
     implementation(libs.media3.muxer)
     implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
-    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.work.runtime)
     implementation(libs.nanohttpd)
     implementation(libs.upnpcast)
 
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.leakcanary.android)
-    add("minifiedDebugImplementation", libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -226,6 +234,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.core.ktx)
     androidTestImplementation(libs.androidx.test.rules)
+    androidTestImplementation(libs.androidx.test.espresso.core)
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.koin.test)
     androidTestImplementation(libs.okhttp.mockwebserver)

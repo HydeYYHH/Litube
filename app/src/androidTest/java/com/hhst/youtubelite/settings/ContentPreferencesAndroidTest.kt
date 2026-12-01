@@ -9,6 +9,11 @@ import com.hhst.youtubelite.channel.domain.ChannelUiState
 import com.hhst.youtubelite.channel.presentation.ChannelScreen
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.home.data.HomeScenario
+import com.hhst.youtubelite.home.domain.FeedItem
+import com.hhst.youtubelite.home.domain.HomeContent
+import com.hhst.youtubelite.home.domain.HomeUiState
+import com.hhst.youtubelite.home.presentation.HomeScreen
 import com.hhst.youtubelite.ui.components.MainNavigationBar
 import com.hhst.youtubelite.ui.design.AppTheme
 import org.junit.After
@@ -52,12 +57,12 @@ class ContentPreferencesAndroidTest {
     }
 
     @Test fun homeRespondsToThePreferenceWithoutReloadingItsFeed() {
-        val page = (com.hhst.youtubelite.home.data.HomeScenario.Feed.initialContent() as
-            com.hhst.youtubelite.home.domain.HomeContent.Feed).page
-        val shelf = page.items.filterIsInstance<com.hhst.youtubelite.home.domain.FeedItem.Shorts>().first()
-        val state = com.hhst.youtubelite.home.domain.HomeUiState(content =
-            com.hhst.youtubelite.home.domain.HomeContent.Feed(page.copy(items = listOf(shelf))))
-        compose.setContent { com.hhst.youtubelite.home.presentation.HomeScreen(state, {}) }
+        val page = (HomeScenario.Feed.initialContent() as
+            HomeContent.Feed).page
+        val shelf = page.items.filterIsInstance<FeedItem.Shorts>().first()
+        val state = HomeUiState(content =
+            HomeContent.Feed(page.copy(items = listOf(shelf))))
+        compose.setContent { HomeScreen(state, {}) }
         compose.onNodeWithTag("shorts-shelf").assertExists()
         compose.runOnIdle { preferences.setEnabled(PreferenceKeys.ENABLE_HIDE_SHORTS, true) }
         compose.onNodeWithTag("shorts-shelf").assertDoesNotExist()

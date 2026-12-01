@@ -4,4 +4,12 @@
         <item quantity="one">এবং আরও %1$d লিঙ্ক</item>
         <item quantity="other">এবং আরও %1$dটি লিঙ্ক</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s বার দেখা হয়েছে</item>
+        <item quantity="other">%1$s বার দেখা হয়েছে</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s টি ভিডিও</item>
+        <item quantity="other">%1$s টি ভিডিও</item>
+    </plurals>
 </resources>

@@ -10,10 +10,10 @@ import com.hhst.youtubelite.home.domain.FeedItem
 import com.hhst.youtubelite.home.domain.HomeCatalog
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadPlaylist
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -29,7 +29,7 @@ class HomeDiscoveryNetworkAndroidTest {
         val beforeGeneration = MediaSession.snapshot().generation
         val client = GlobalContext.get().get<MediaClient>()
         val repository = MediaHomeRepository(client)
-        val output = JSONObject().put("timeUtc", java.time.Instant.now().toString())
+        val output = JSONObject().put("timeUtc", Instant.now().toString())
         try {
             withTimeout(120_000) {
                 val started = SystemClock.elapsedRealtime()

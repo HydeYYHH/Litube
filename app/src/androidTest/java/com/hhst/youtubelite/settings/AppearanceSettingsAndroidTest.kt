@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.settings
 
+import android.content.Context
+import android.view.View
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -18,7 +20,7 @@ import org.koin.core.context.GlobalContext
 
 class AppearanceSettingsAndroidTest {
     @get:Rule val compose = createEmptyComposeRule()
-    private val context get() = ApplicationProvider.getApplicationContext<android.content.Context>()
+    private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
     @Test fun themeSelectionPersistsAndSurvivesRecreation() {
         val settings = GlobalContext.get().get<ExtensionManager>()
@@ -56,7 +58,7 @@ class AppearanceSettingsAndroidTest {
                 }
                 var title = ""
                 host.onActivity {
-                    assertEquals(android.view.View.LAYOUT_DIRECTION_RTL, it.resources.configuration.layoutDirection)
+                    assertEquals(View.LAYOUT_DIRECTION_RTL, it.resources.configuration.layoutDirection)
                     title = it.getString(R.string.settings_general)
                 }
                 compose.onNode(hasText(title) and hasAnyAncestor(hasTestTag("settings-topbar"))).assertIsDisplayed()
@@ -65,6 +67,31 @@ class AppearanceSettingsAndroidTest {
             }
         } finally {
             InstrumentationRegistry.getInstrumentation().runOnMainSync { AppLocale.apply(context, original) }
+        }
+    }
+
+    @Test fun grayAndDynamicSelectionsPersistWithoutChangingLegacyOrdinals() {
+        val settings = GlobalContext.get().get<ExtensionManager>()
+        val original = settings.themeMode()
+        try {
+            assertEquals(listOf(ThemeMode.System, ThemeMode.Light, ThemeMode.Dark), ThemeMode.entries.take(3))
+            for (mode in listOf(ThemeMode.DarkGray, ThemeMode.Dynamic)) {
+                ActivityScenario.launch<SettingsActivity>(SettingsActivity.intent(context, SettingsPage.General)).use { host ->
+                    compose.onNodeWithTag("settings-row-theme").performClick()
+                    compose.onNodeWithTag("theme-dialog-option-${mode.ordinal}").performScrollTo().performClick()
+                    compose.waitForIdle()
+                    assertEquals(mode, settings.themeMode())
+                    assertEquals(mode, AppAppearance.mode)
+                    host.recreate()
+                    compose.onNodeWithTag("settings-row-theme").performClick()
+                    compose.onNodeWithTag("theme-dialog-option-${mode.ordinal}").assertIsSelected()
+                }
+            }
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                settings.setThemeMode(original)
+                AppAppearance.update(original)
+            }
         }
     }
 }

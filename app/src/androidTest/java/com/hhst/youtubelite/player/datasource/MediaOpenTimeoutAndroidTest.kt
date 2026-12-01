@@ -1,9 +1,12 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
 import android.net.Uri
+import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
@@ -12,6 +15,13 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.extractor.ExtractionTestActivity
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -19,12 +29,8 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.Assert.*
-import org.junit.Test
 import org.junit.Rule
-import java.io.IOException
-import java.net.SocketTimeoutException
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
+import org.junit.Test
 
 class MediaOpenTimeoutAndroidTest {
     @get:Rule val activity = ActivityScenarioRule(ExtractionTestActivity::class.java)
@@ -50,7 +56,7 @@ class MediaOpenTimeoutAndroidTest {
                 assertEquals(1, server.requestCount)
             } finally {
                 val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
-                java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "seek-open-budget.json")
+                File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "seek-open-budget.json")
                     .writeText("{\"elapsedMs\":$elapsed,\"outcome\":\"$outcome\"}")
                 source.close()
             }
@@ -88,7 +94,7 @@ class MediaOpenTimeoutAndroidTest {
                 .setHeader("Content-Range", "bytes 100-131171/131172").setBody(Buffer().write(body))
                 .throttleBody(8192, 60, TimeUnit.MILLISECONDS))
             val source = YoutubeHttpDataSource.Factory(http, "fixture-UA").setOpenTimeoutMs(300).createDataSource()
-            val received = java.io.ByteArrayOutputStream()
+            val received = ByteArrayOutputStream()
             val began = System.nanoTime()
             try {
                 source.open(DataSpec.Builder().setUri(server.url("/slow-body.mp4").toString())
@@ -133,7 +139,7 @@ class MediaOpenTimeoutAndroidTest {
     @Test fun delayedInitializationHeadersNotifyOnceWithoutRetrying() {
         withServer { server, http ->
             server.enqueue(MockResponse().setBody("initialization").setHeadersDelay(750, TimeUnit.MILLISECONDS))
-            val notifications = java.util.concurrent.atomic.AtomicInteger()
+            val notifications = AtomicInteger()
             val source = YoutubeHttpDataSource.Factory(http, "fixture-UA")
                 .setSlowInitialReadListener { notifications.incrementAndGet() }.createDataSource()
             try {
@@ -147,7 +153,7 @@ class MediaOpenTimeoutAndroidTest {
     @Test fun slowBodyAfterPromptHeadersDoesNotNotify() {
         withServer { server, http ->
             server.enqueue(MockResponse().setBody("initialization").setBodyDelay(750, TimeUnit.MILLISECONDS))
-            val notifications = java.util.concurrent.atomic.AtomicInteger()
+            val notifications = AtomicInteger()
             val source = YoutubeHttpDataSource.Factory(http, "fixture-UA")
                 .setSlowInitialReadListener { notifications.incrementAndGet() }.createDataSource()
             try {
@@ -161,12 +167,12 @@ class MediaOpenTimeoutAndroidTest {
     @Test fun speculativeReadsKeepTheirBudgetWithoutStartingAnotherPreparation() {
         withServer { server, http ->
             server.enqueue(MockResponse().setBody("initialization").setHeadersDelay(750, TimeUnit.MILLISECONDS))
-            val notifications = java.util.concurrent.atomic.AtomicInteger()
+            val notifications = AtomicInteger()
             val source = YoutubeHttpDataSource.Factory(http, "fixture-UA")
                 .setSlowInitialReadListener { notifications.incrementAndGet() }.createDataSource()
             try {
                 source.open(DataSpec.Builder().setUri(server.url("/init").toString()).setLength(14)
-                    .setCustomData(PrefetchDeadline(android.os.SystemClock.elapsedRealtime()+2_000)).build())
+                    .setCustomData(PrefetchDeadline(SystemClock.elapsedRealtime()+2_000)).build())
                 assertEquals(0, notifications.get())
             } finally { source.close() }
         }

@@ -3,7 +3,9 @@ package com.hhst.youtubelite.extractor
 import android.os.Bundle
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.TestJson
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -27,7 +29,7 @@ class YoutubeStreamReadAndroidTest {
         val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .callTimeout(15, TimeUnit.SECONDS).addInterceptor(policy.interceptor()).build()
         val records = mutableListOf<Map<String, Any>>()
-        val watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+        val watchdog = Executors.newSingleThreadScheduledExecutor()
         watchdog.scheduleAtFixedRate({
             val stacks = Thread.getAllStackTraces().entries.joinToString("\n\n") { (thread, frames) ->
                 "${thread.name} ${thread.state}\n" + frames.joinToString("\n") { "  at $it" }
@@ -49,7 +51,7 @@ class YoutubeStreamReadAndroidTest {
                     "protocol" to plan.protocol.name, "httpStatus" to response.code,
                     "firstReadBytes" to bytes.size, "firstReadMs" to (System.nanoTime() - started) / 1_000_000)
                 records += record
-                instrumentation.sendStatus(2, Bundle().apply { putString("youtubeStreamRead", com.hhst.youtubelite.core.TestJson.any(record)) })
+                instrumentation.sendStatus(2, Bundle().apply { putString("youtubeStreamRead", TestJson.any(record)) })
             }
         }
         try {
@@ -62,7 +64,7 @@ class YoutubeStreamReadAndroidTest {
                 for (manifest in stream.manifests.distinctBy { it.protocol }) read(id, manifest.url, requireNotNull(manifest.requestPlan), true)
             }
         } finally {
-            File(instrumentation.targetContext.filesDir, "youtube-stream-read.json").writeText(com.hhst.youtubelite.core.TestJson.any(records))
+            File(instrumentation.targetContext.filesDir, "youtube-stream-read.json").writeText(TestJson.any(records))
             File(instrumentation.targetContext.filesDir, "youtube-stream-diagnostics.txt").writeText(extractor.extractionDiagnostics())
             watchdog.shutdownNow()
             client.dispatcher.executorService.shutdown()

@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.player.datasource
 
 import android.net.Uri
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import org.junit.Assert.assertEquals
@@ -9,7 +10,7 @@ import org.junit.Test
 class VideoOnlyHlsTest {
 
     @Test fun declareAudioCodecsStampsRenditionsThatOmitCodecs() {
-        val format = androidx.media3.common.Format.Builder()
+        val format = Format.Builder()
             .setId("v")
             .setCodecs("mp4a.40.5,avc1.4d4015")
             .setSampleMimeType(MimeTypes.VIDEO_MP4)
@@ -24,12 +25,12 @@ class VideoOnlyHlsTest {
             null,
             null,
         )
-        val english = androidx.media3.common.Format.Builder()
+        val english = Format.Builder()
             .setId("en")
             .setLabel("English (US) original")
             .setLanguage("en-US")
             .build()
-        val japanese = androidx.media3.common.Format.Builder()
+        val japanese = Format.Builder()
             .setId("ja")
             .setLabel("Japanese")
             .setLanguage("ja")

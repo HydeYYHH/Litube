@@ -1,17 +1,26 @@
 package com.hhst.youtubelite.extractor
+import java.util.zip.GZIPOutputStream
 
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.serializer
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 
 class YoutubeMediaRequestsTest {
+    private val encodeDefaultsJson = Json { encodeDefaults = true }
     private fun session() = YoutubeWebSession("scope", WebAccount.AUTHENTICATED, 0, null, "user",
         "user||", "visitor", "actual-browser-UA", 1, null, "test", JsonObject(emptyMap()), { "SECRET_COOKIE" })
 
@@ -67,7 +76,7 @@ class YoutubeMediaRequestsTest {
         val policy = YoutubeMediaRequests({ current }, ExtractionDiagnostics())
         val plan = MediaRequestPlan(session(), StreamClient.WEB, MediaProtocol.HTTPS, MediaRange.HEADER, true)
         val request = policy.build("https://rr.googlevideo.com/videoplayback", plan, 50, 50L * 1024 * 1024)
-        assertEquals("bytes=50-${50 + 10L * 1024 * 1024 - 1}", request.header("Range"))
+        assertEquals("bytes=50-${50 + MediaRequestPlan.DEFAULT_CHUNK_LIMIT - 1}", request.header("Range"))
         assertNull(request.header("Cookie"))
         current = false
         assertThrows(IOException::class.java) { policy.build("https://rr.googlevideo.com/videoplayback", plan) }
@@ -122,7 +131,7 @@ class YoutubeMediaRequestsTest {
             assertNull(policy.plan(url))
             assertEquals(0, server.requestCount)
             server.enqueue(MockResponse().setResponseCode(403))
-            client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { assertEquals(403, it.code) }
+            client.newCall(Request.Builder().url(url).build()).execute().use { assertEquals(403, it.code) }
             assertNull(policy.plan(url))
         } finally {
             client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown()
@@ -140,7 +149,7 @@ class YoutubeMediaRequestsTest {
         val policy = YoutubeMediaRequests({ true }, ExtractionDiagnostics())
         val plan = MediaRequestPlan(session(), StreamClient.WEB, MediaProtocol.HTTPS, MediaRange.HEADER, true, 200)
         val request = policy.build("https://rr.googlevideo.com/videoplayback", plan, 100, 5)
-        val response = okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+        val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
             .code(206).message("Partial").header("Content-Range", "bytes 100-104/200")
             .body("media".toResponseBody()).build()
         response.use { assertEquals(YoutubeMediaRequests.Window(5, 200), policy.window(it, plan)) }
@@ -155,8 +164,8 @@ class YoutubeMediaRequestsTest {
     @Test fun queryCroppedViewDoesNotChangeWholeObjectIdentity() {
         val policy = YoutubeMediaRequests({ true }, ExtractionDiagnostics())
         val plan = MediaRequestPlan(session(), StreamClient.WEB, MediaProtocol.HTTPS, MediaRange.QUERY, true, 200)
-        val response = okhttp3.Response.Builder().request(policy.build("https://rr.googlevideo.com/videoplayback", plan, 100, 5))
-            .protocol(okhttp3.Protocol.HTTP_1_1).code(206).message("Partial")
+        val response = Response.Builder().request(policy.build("https://rr.googlevideo.com/videoplayback", plan, 100, 5))
+            .protocol(Protocol.HTTP_1_1).code(206).message("Partial")
             .header("Content-Range", "bytes 0-4/5").body("media".toResponseBody()).build()
         response.use { assertEquals(YoutubeMediaRequests.Window(5, 200), policy.window(it, plan)) }
         val tail = policy.build("https://rr.googlevideo.com/videoplayback", plan, 198, 10)
@@ -245,8 +254,8 @@ class YoutubeMediaRequestsTest {
     @Test fun serializedStreamCannotContainSessionCredentialsOrTokenHandles() {
         val plan = MediaRequestPlan(session(), StreamClient.WEB, MediaProtocol.HTTPS, MediaRange.HEADER, false)
         val stream = Stream().apply { formats = listOf(Format(url = "media", requestPlan = plan)); hlsRequestPlan = plan }
-        val json = kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(
-            kotlinx.serialization.serializer(Stream::class.java), stream)
+        val json = encodeDefaultsJson.encodeToString(
+            serializer(Stream::class.java), stream)
         assertFalse(json.contains("SECRET_COOKIE"))
         assertFalse(json.contains("requestPlan"))
         assertFalse(json.contains("session"))
@@ -293,7 +302,7 @@ class YoutubeMediaRequestsTest {
         val server = MockWebServer()
         server.start()
         try {
-            val current = java.util.concurrent.atomic.AtomicBoolean(true)
+            val current = AtomicBoolean(true)
             val policy = YoutubeMediaRequests({ current.get() }, ExtractionDiagnostics())
             val plan = MediaRequestPlan(session(), StreamClient.WEB, MediaProtocol.HTTPS, MediaRange.QUERY, false)
             val client = OkHttpClient.Builder().addInterceptor(policy.interceptor()).build()
@@ -315,6 +324,39 @@ class YoutubeMediaRequestsTest {
         val plan = MediaRequestPlan(session(), StreamClient.WEB, MediaProtocol.HTTPS, MediaRange.QUERY, false, 100, 1)
         val failure = assertThrows(IOException::class.java) { policy.build("https://rr.googlevideo.com/videoplayback", plan) }
         assertEquals("MEDIA_URL_EXPIRED", failure.message)
+    }
+
+    @Test fun wholeManifestAllowsTransparentGzipWhileRangedMediaStaysIdentity() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val policy = YoutubeMediaRequests({ true }, ExtractionDiagnostics())
+            val hlsPlan = MediaRequestPlan(session(), StreamClient.VISIONOS, MediaProtocol.HLS, MediaRange.NONE, false)
+            val dashPlan = MediaRequestPlan(session(), StreamClient.VISIONOS, MediaProtocol.DASH, MediaRange.QUERY, false)
+            val client = OkHttpClient.Builder().addInterceptor(policy.interceptor()).build()
+
+            val manifestText = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n" + (1..50).joinToString("\n") { "https://rr.googlevideo.com/seg_$it.ts" }
+            val gzipped = ByteArrayOutputStream().also { out ->
+                GZIPOutputStream(out).use { it.write(manifestText.toByteArray()) }
+            }.toByteArray()
+            server.enqueue(MockResponse()
+                .setHeader("Content-Type", "application/vnd.apple.mpegurl")
+                .setHeader("Content-Encoding", "gzip")
+                .setBody(okio.Buffer().write(gzipped)))
+            val manifestReq = policy.build(server.url("/live.m3u8").toString(), hlsPlan, allowGzip = true)
+            assertNull(manifestReq.header("Accept-Encoding"))
+            client.newCall(manifestReq).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals(manifestText, resp.body!!.string())
+            }
+            val recordedManifest = server.takeRequest()
+            assertEquals("gzip", recordedManifest.getHeader("Accept-Encoding"))
+
+            // Ranged media requests MUST stay identity even if allowGzip=true is passed.
+            val rangedReq = policy.build(server.url("/videoplayback").toString(), dashPlan, 0, 1024, allowGzip = true)
+            assertEquals("identity", rangedReq.header("Accept-Encoding"))
+            client.dispatcher.executorService.shutdown()
+        } finally { server.shutdown() }
     }
 
     @Test fun accountIndexAcceptsThePageStringRepresentation() {

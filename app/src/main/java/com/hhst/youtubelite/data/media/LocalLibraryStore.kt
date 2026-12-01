@@ -1,25 +1,31 @@
 package com.hhst.youtubelite.data.media
 
+import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.library.domain.*
 import com.hhst.youtubelite.playlist.domain.*
 import com.hhst.youtubelite.saves.domain.SaveChoice
+import java.util.UUID
+import com.hhst.youtubelite.music.domain.*
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.util.UUID
 
 /** Device-owned collections use a separate namespace from account data. */
 class LocalLibraryStore(private val store: AuthStore,
-    private val writer: java.util.concurrent.Executor = java.util.concurrent.Executor { it.run() }) {
+    private val writer: Executor = Executor { it.run() }) {
     private val json = Json { ignoreUnknownKeys = true }
     private data class Collection(val id: String, val title: String, val description: String, val videos: List<HistoryEntry>)
-    private data class Data(val history: List<HistoryEntry> = emptyList(), val collections: List<Collection> = emptyList(), val paused: Boolean = false)
-    // Older payloads may predate fields; parse through nullable mirrors and
-    // normalize once into domain types.
+    private data class Data(val history: List<HistoryEntry> = emptyList(), val collections: List<Collection> = emptyList(), val paused: Boolean = false, val music: List<MusicEntry> = emptyList(), val knownMusic: List<HistoryEntry> = emptyList())
+    // Older payloads may predate fields; parse through nullable mirrors and normalize once.
     @Serializable private data class StoredEntry(
         val id: String? = null, val videoId: String? = null, val title: String? = null,
         val author: String? = null, val channelId: String? = null, val artwork: String? = null,
         val duration: String? = null, val progress: Float? = null, val section: String? = null,
         val views: String? = null, val removeToken: String? = null,
+        val music: MusicMetadata? = null,
     )
     @Serializable private data class StoredCollection(
         val id: String? = null, val title: String? = null, val description: String? = null,
@@ -29,56 +35,87 @@ class LocalLibraryStore(private val store: AuthStore,
         val history: List<StoredEntry>? = null,
         val collections: List<StoredCollection>? = null,
         val paused: Boolean = false,
+        val music: List<MusicEntry> = emptyList(),
+        val knownMusic: List<StoredEntry>? = null,
     )
     private fun StoredEntry.toEntry() = HistoryEntry(
         id.orEmpty(), videoId.orEmpty(), title.orEmpty(), author.orEmpty(), channelId.orEmpty(),
-        artwork.orEmpty(), duration.orEmpty(), progress, section.orEmpty(), views.orEmpty(), removeToken)
-    private fun HistoryEntry.toStored() = StoredEntry(id, videoId, title, author, channelId, artwork, duration, progress, section, views, removeToken)
+        artwork.orEmpty(), duration.orEmpty(), progress, section.orEmpty(), views.orEmpty(), removeToken, music)
+    private fun HistoryEntry.toStored() = StoredEntry(id, videoId, title, author, channelId, artwork, duration, progress, section, views, removeToken, music)
     private fun Data.toStored() = StoredData(history.map { it.toStored() },
-        collections.map { StoredCollection(it.id, it.title, it.description, it.videos.map { entry -> entry.toStored() }) }, paused)
+        collections.map { StoredCollection(it.id, it.title, it.description, it.videos.map { entry -> entry.toStored() }) }, paused, music, knownMusic.map { it.toStored() })
+    private val musicMetadata = linkedMapOf<String, HistoryEntry>()
     private var loaded: Data? = null
     private var data: Data
         get() = loaded ?: read().also { loaded = it }
         set(value) { loaded = value }
     private data class PendingWrite(val data: Data, val revision: Long)
-    private val pending = java.util.concurrent.atomic.AtomicReference<PendingWrite?>()
+    private val pending = AtomicReference<PendingWrite?>()
     private val writeLock = Any()
     private var revision = 0L
-    private val persistedRevision = java.util.concurrent.atomic.AtomicLong()
+    private val persistedRevision = AtomicLong()
 
     private fun read(): Data = runCatching {
         store.read(KEY)?.let { raw ->
             val parsed = json.decodeFromString(StoredData.serializer(), raw)
+            val known = parsed.knownMusic.orEmpty().map { it.toEntry() }.filter { it.videoId.isNotBlank() && it.music != null }.takeLast(512)
             Data(
                 history = parsed.history.orEmpty().map { it.toEntry() },
                 collections = parsed.collections.orEmpty().map { stored ->
                     Collection(stored.id.orEmpty(), stored.title.orEmpty(), stored.description.orEmpty(),
                         stored.videos.orEmpty().map { it.toEntry() })
                 },
-                paused = parsed.paused,
+                paused = parsed.paused, music = parsed.music.take(500), knownMusic = known,
             ).also { value ->
                 require(value.history.size <= 500 && value.collections.size <= 100)
                 value.history.forEach { require(it.videoId.isNotBlank() && it.title.isNotBlank()) }
                 value.collections.forEach {
                     require(it.id.startsWith("local:") && it.title.isNotBlank() && it.videos.size <= PlaylistLimits.MAX_ENTRIES)
                 }
+                synchronized(this) {
+                    musicMetadata.clear()
+                    value.knownMusic.forEach { musicMetadata[it.videoId] = it }
+                }
             }
         }
     }.getOrNull() ?: run {
-        // Corrupt/unreadable payload: keep a bounded recovery copy so the next
-        // write cannot silently erase the only remaining evidence.
+        // Corrupt/unreadable payload: keep a bounded recovery copy so the next write cannot erase the only evidence.
         store.read(KEY)?.let { raw ->
             if (raw.length <= RECOVERY_BACKUP_CHARS) store.write(KEY_RECOVERY, raw)
-            com.hhst.youtubelite.diagnostics.AppLog.event(
-                com.hhst.youtubelite.diagnostics.AppLog.Category.STORAGE, "device_library_corrupt",
+            AppLog.event(
+                AppLog.Category.STORAGE, "device_library_corrupt",
                 mapOf("bytes" to raw.length, "backed_up" to (raw.length <= RECOVERY_BACKUP_CHARS)))
         }
         Data()
     }
 
+    @Synchronized fun rememberMusic(entry: MusicEntry) {
+        val id = entry.videoId?.takeIf { it.isNotBlank() } ?: return
+        val musicMeta = entry.queueItem()?.music ?: return
+        val record = HistoryEntry(id, id, entry.title, entry.artists.joinToString { it.title },
+            entry.artists.firstOrNull()?.id.orEmpty(), entry.artwork, "", section = "On this device",
+            music = musicMeta)
+        val current = data
+        if (musicMetadata[id] == record) return
+        musicMetadata.remove(id)
+        musicMetadata[id] = record
+        while (musicMetadata.size > 512) musicMetadata.remove(musicMetadata.keys.first())
+        save(current.copy(knownMusic = musicMetadata.values.toList()), deferred = true)
+    }
+
+    @Synchronized fun knownMusic(videoId: String): HistoryEntry? {
+        data
+        return musicMetadata[videoId]
+    }
+    @Synchronized fun savedMusic(): List<MusicEntry> = data.music
+    @Synchronized fun saveMusic(entry: MusicEntry, selected: Boolean) {
+        val others = data.music.filterNot { it.key == entry.key }
+        save(data.copy(music = if (selected) (others + entry.copy(commands = emptyList())).takeLast(500) else others))
+    }
+    @Synchronized fun musicPlaylists() = data.collections.filter { it.videos.any { video -> video.music != null } }.map(::summary)
+
     @Synchronized fun history() = HistoryPage(data.history.map { entry ->
-        // Local removal is keyed by videoId; entries persisted before the removal
-        // token existed still need a usable handle.
+        // Local removal is keyed by videoId; entries persisted before the removal token still need a usable handle.
         entry.copy(removeToken = entry.removeToken ?: entry.videoId)
     })
     @Synchronized fun paused() = data.paused
@@ -99,11 +136,7 @@ class LocalLibraryStore(private val store: AuthStore,
         return removed
     }
 
-    /**
-     * Undoes exactly one [remove]: puts the entry back relative to its former
-     * neighbours. Entries recorded/removed after the delete are left alone; if
-     * the same video is present again (re-watched), the fresh record wins.
-     */
+    /** Undoes exactly one [remove]: later records are left alone; a re-watched fresh record wins. */
     @Synchronized fun restore(removed: RemovedHistoryEntry) {
         if (data.history.any { it.videoId == removed.entry.videoId }) return
         val history = data.history.toMutableList()
@@ -113,8 +146,7 @@ class LocalLibraryStore(private val store: AuthStore,
         when {
             prevIdx >= 0 -> history.add(prevIdx + 1, removed.entry)
             nextIdx >= 0 -> history.add(nextIdx, removed.entry)
-            // Both neighbours are gone: the recorded index is the only position
-            // evidence left, clamped to the current size.
+            // Both neighbours are gone: the recorded index is the only position evidence left, clamped to the current size.
             else -> history.add(removed.index.coerceAtMost(history.size), removed.entry)
         }
         save(data.copy(history = history.take(500)))
@@ -122,7 +154,9 @@ class LocalLibraryStore(private val store: AuthStore,
     @Synchronized fun clear() = save(data.copy(history = emptyList()))
     @Synchronized fun pause(value: Boolean) = save(data.copy(paused = value))
     @Synchronized fun playlists() = PlaylistCollectionPage(data.collections.map(::summary))
-    @Synchronized fun choices(videoId: String) = data.collections.map { SaveChoice(it.id, it.title, it.videos.any { video -> video.videoId == videoId }) }
+    @Synchronized fun choices(videoId: String) = data.collections.map {
+        SaveChoice(it.id, it.title, it.videos.any { video -> video.videoId == videoId }, systemKind(it.id))
+    }
     @Synchronized fun create(title: String, description: String, video: HistoryEntry): SaveChoice {
         require(title.isNotBlank())
         check(data.collections.size < 100) { "Too many playlists on this device" }
@@ -151,17 +185,19 @@ class LocalLibraryStore(private val store: AuthStore,
         val list = data.collections.firstOrNull { it.id == id }
             ?: if (id == WATCH_LATER) Collection(id, "Watch later", "", emptyList()) else return null
         return PlaylistPage(summary(list), list.description, list.videos.map {
-            PlaylistEntry(it.videoId, it.videoId, it.title, it.author, it.channelId, it.artwork, it.duration, it.views, "")
+            PlaylistEntry(it.videoId, it.videoId, it.title, it.author, it.channelId, it.artwork, it.duration, it.views, "", music = it.music)
         })
     }
     private fun summary(list: Collection) = PlaylistSummary(list.id, list.title, "On this device", "", list.videos.size,
-        list.videos.firstOrNull()?.artwork.orEmpty(), "", null, local = true)
+        list.videos.firstOrNull()?.artwork.orEmpty(), "", null, local = true, systemKind = systemKind(list.id))
+    private fun systemKind(id: String) = SystemPlaylistKind.WatchLater.takeIf { id == WATCH_LATER }
     private fun save(next: Data, deferred: Boolean = false) {
         val write = PendingWrite(next, ++revision)
         if (!deferred) {
             persist(write)
             pending.set(null)
             data = next
+            LibraryChanges.changed()
             return
         }
         data = next
@@ -171,14 +207,13 @@ class LocalLibraryStore(private val store: AuthStore,
             try {
                 persist(snapshot)
             } catch (error: Exception) {
-                // Keep the failed revision dirty for the next flush — unless a newer
-                // snapshot arrived while we were writing, which wins.
+                // Keep the failed revision dirty for the next flush — unless a newer snapshot arrived while writing, which wins.
                 pending.updateAndGet { current ->
                     if (snapshot.revision > persistedRevision.get() &&
                         (current == null || snapshot.revision > current.revision)) snapshot else current
                 }
-                com.hhst.youtubelite.diagnostics.AppLog.event(
-                    com.hhst.youtubelite.diagnostics.AppLog.Category.STORAGE, "device_library_write_failed", failure = error)
+                AppLog.event(
+                    AppLog.Category.STORAGE, "device_library_write_failed", failure = error)
             }
         }
     }
@@ -203,8 +238,8 @@ class LocalLibraryStore(private val store: AuthStore,
         private const val RECOVERY_BACKUP_CHARS = 256 * 1024
 
         /** Production writer: one daemon thread so callers never marshal the library inline. */
-        fun backgroundWriter(): java.util.concurrent.Executor =
-            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        fun backgroundWriter(): Executor =
+            Executors.newSingleThreadExecutor { runnable ->
                 Thread(runnable, "device-library-writer").apply { isDaemon = true }
             }
     }

@@ -1,35 +1,37 @@
 package com.hhst.youtubelite.explore
 
-import androidx.lifecycle.SavedStateHandle
-import com.hhst.youtubelite.explore.data.ExploreRepository
-import com.hhst.youtubelite.explore.data.ExploreScenario
-import com.hhst.youtubelite.explore.data.FixtureExploreRepository
-import com.hhst.youtubelite.explore.domain.*
-import com.hhst.youtubelite.shorts.data.FixtureShortsRepository
-import com.hhst.youtubelite.shorts.domain.ShortsContent
-import com.hhst.youtubelite.shorts.presentation.ShortsViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.*
-import org.junit.After
-import org.junit.Assert.*
-import org.junit.Before
-import org.junit.Test
 import com.hhst.youtubelite.data.media.MediaAvatarDirectory
 import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.MemoryAuthStore
+import com.hhst.youtubelite.explore.data.ExploreRepository
+import com.hhst.youtubelite.explore.data.ExploreScenario
+import com.hhst.youtubelite.explore.data.FixtureExploreRepository
+import com.hhst.youtubelite.explore.domain.*
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.home.domain.FeedItem
 import com.hhst.youtubelite.subscriptions.data.FixtureSubscriptionsRepository
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.*
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ExploreViewModelTest {
@@ -110,7 +112,7 @@ class ExploreViewModelTest {
         var fail = true
         val vm = ExploreViewModel(object : ExploreRepository {
             override suspend fun explore(category: ExploreCategory): ExplorePage {
-                if (fail) throw java.io.IOException("offline")
+                if (fail) throw IOException("offline")
                 return ExplorePage(category, FixtureExploreRepository.sample(category))
             }
         }, ExploreScenario.Content)
@@ -122,12 +124,11 @@ class ExploreViewModelTest {
         assertTrue(vm.uiState.value.content is ExploreContent.Ready)
     }
 
-    private fun video(id: String) = com.hhst.youtubelite.home.domain.FeedItem.Video(
+    private fun video(id: String) = FeedItem.Video(
         id, "Title $id", "Author", "1K views", "art", "1:00", "ch")
     private fun videosOf(category: ExploreCategory, vararg ids: String) =
         ids.map { video("${category.name.lowercase()}-$it") }
 
-    /** Scripted pages and shelves; every read is recorded by the cursor that asked for it. */
     private class PagedRepository(
         private val first: (ExploreCategory) -> ExplorePage,
     ) : ExploreRepository {
@@ -138,19 +139,23 @@ class ExploreViewModelTest {
         var failNextAt = mutableSetOf<Int>()
         var shelfResults = mutableMapOf<String, ExploreSection>()
         var failShelfKeys = mutableSetOf<String>()
+        var cancelNext = false
+        var cancelShelf = false
         override suspend fun explore(category: ExploreCategory): ExplorePage {
             exploreCalls += category
             return first(category)
         }
         override suspend fun exploreNext(category: ExploreCategory, key: String): ExplorePage {
             nextKeys += key
-            if (nextKeys.size in failNextAt) throw java.io.IOException("offline")
+            if (cancelNext) { cancelNext = false; throw CancellationException("Read cancelled") }
+            if (nextKeys.size in failNextAt) throw IOException("offline")
             val build = nextPages.removeFirstOrNull()
             return build?.invoke(category) ?: ExplorePage(category, emptyList(), emptyList(), null)
         }
         override suspend fun exploreShelf(category: ExploreCategory, key: String): ExploreSection {
             shelfKeys += key
-            if (key in failShelfKeys) throw java.io.IOException("offline")
+            if (cancelShelf) { cancelShelf = false; throw CancellationException("Read cancelled") }
+            if (key in failShelfKeys) throw IOException("offline")
             return shelfResults[key] ?: ExploreSection(null, emptyList(), null)
         }
     }
@@ -171,6 +176,31 @@ class ExploreViewModelTest {
         assertEquals(1, repository.nextKeys.size)
     }
 
+    @Test fun cancelledPageAndShelfReadsKeepIndependentRetryActions() = runTest {
+        val repository = PagedRepository { category -> ExplorePage(category, videosOf(category, "a"),
+            listOf(ExploreSection("Shelf", videosOf(category, "s"), "s-next")), "page-next") }
+        val vm = ExploreViewModel(repository, ExploreScenario.Content)
+        advanceUntilIdle()
+        repository.cancelNext = true
+        repository.cancelShelf = true
+        vm.onAction(ExploreAction.LoadMore)
+        vm.onAction(ExploreAction.LoadShelf(0))
+        advanceUntilIdle()
+        val failed = vm.uiState.value.content as ExploreContent.Ready
+        assertEquals(AppendState.Failed, failed.append)
+        assertEquals(AppendState.Failed, failed.page.sections.single().append)
+        assertEquals("page-next", failed.page.nextKey)
+        assertEquals("s-next", failed.page.sections.single().nextKey)
+        vm.onAction(ExploreAction.LoadMore)
+        vm.onAction(ExploreAction.LoadShelf(0))
+        advanceUntilIdle()
+        val ready = vm.uiState.value.content as ExploreContent.Ready
+        assertEquals(AppendState.Idle, ready.append)
+        assertEquals(AppendState.Idle, ready.page.sections.single().append)
+        assertEquals(listOf("page-next", "page-next"), repository.nextKeys)
+        assertEquals(listOf("s-next", "s-next"), repository.shelfKeys)
+    }
+
     @Test fun aFailedTailKeepsThePageAndRetriesOnlyTheAppend() = runTest {
         val repository = PagedRepository({ cat -> ExplorePage(cat, videosOf(cat, "a"), emptyList(), "k1") })
         repository.failNextAt = mutableSetOf(1)
@@ -180,7 +210,7 @@ class ExploreViewModelTest {
         vm.onAction(ExploreAction.LoadMore)
         advanceUntilIdle()
         var ready = vm.uiState.value.content as ExploreContent.Ready
-        assertEquals(com.hhst.youtubelite.home.domain.AppendState.Failed, ready.append)
+        assertEquals(AppendState.Failed, ready.append)
         assertEquals(listOf("music-a"), ready.page.videos.map { it.id })
         vm.onAction(ExploreAction.LoadMore)
         advanceUntilIdle()
@@ -237,8 +267,8 @@ class ExploreViewModelTest {
         vm.onAction(ExploreAction.LoadShelf(1))
         advanceUntilIdle()
         var ready = vm.uiState.value.content as ExploreContent.Ready
-        assertEquals(com.hhst.youtubelite.home.domain.AppendState.Failed, ready.page.sections[1].append)
-        assertEquals(com.hhst.youtubelite.home.domain.AppendState.Idle, ready.page.sections[0].append)
+        assertEquals(AppendState.Failed, ready.page.sections[1].append)
+        assertEquals(AppendState.Idle, ready.page.sections[0].append)
         repository.failShelfKeys.clear()
         vm.onAction(ExploreAction.LoadShelf(1))
         advanceUntilIdle()
@@ -280,7 +310,7 @@ class ExploreViewModelTest {
     }
 
     @Test fun switchingAwayCancelsAnInFlightAppend() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         val repository = PagedRepository({ cat -> ExplorePage(cat, videosOf(cat, "a"), emptyList(), "k1") })
         repository.nextPages += { cat -> gate.await(); ExplorePage(cat, videosOf(cat, "c"), emptyList(), null) }
         val vm = ExploreViewModel(repository, ExploreScenario.Content)
@@ -296,10 +326,10 @@ class ExploreViewModelTest {
         val ready = vm.uiState.value.content as ExploreContent.Ready
         assertEquals(listOf("music-a"), ready.page.videos.map { it.id })
         assertEquals("k1", ready.page.nextKey)
-        assertEquals(com.hhst.youtubelite.home.domain.AppendState.Idle, ready.append)
+        assertEquals(AppendState.Idle, ready.append)
     }
     @Test fun returningToCachedCategoryCancelsThePreviousLoad() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         val repository = object : ExploreRepository {
             override suspend fun explore(category: ExploreCategory): ExplorePage {
                 if (category == ExploreCategory.Gaming) gate.await()
@@ -328,12 +358,12 @@ class ExploreViewModelTest {
     }
 
     @Test fun aLateShelfCannotOverwriteAnotherCategoryWithTheSameCursor() = runTest {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
         val repository = object : ExploreRepository {
             override suspend fun explore(category: ExploreCategory) = ExplorePage(category, emptyList(),
                 listOf(ExploreSection("Shelf", videosOf(category, "first"), "shared")))
             override suspend fun exploreShelf(category: ExploreCategory, key: String): ExploreSection =
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                withContext(NonCancellable) {
                     gate.await()
                     ExploreSection("Shelf", videosOf(category, "late"), null)
                 }

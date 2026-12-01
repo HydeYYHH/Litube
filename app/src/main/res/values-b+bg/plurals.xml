@@ -4,4 +4,12 @@
         <item quantity="one">и още %1$d връзка</item>
         <item quantity="other">и още %1$d връзки</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s гледане</item>
+        <item quantity="other">%1$s гледания</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s видеоклип</item>
+        <item quantity="other">%1$s видеоклипа</item>
+    </plurals>
 </resources>

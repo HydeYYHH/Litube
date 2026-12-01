@@ -6,6 +6,7 @@ import com.hhst.youtubelite.data.media.MediaClient
 import com.hhst.youtubelite.data.media.MediaSession
 import com.liskovsoft.youtubeapi.videoinfo.V2.*
 import java.io.File
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -82,7 +83,7 @@ class TrendingAvailabilityAndroidTest {
             assertEquals(before, MediaSession.snapshot())
         } finally {
             File(instrumentation.targetContext.filesDir, "trending-regions.json").writeText(
-                JSONObject().put("timeUtc", java.time.Instant.now().toString()).put("observations", rows).toString(2))
+                JSONObject().put("timeUtc", Instant.now().toString()).put("observations", rows).toString(2))
         }
     }
 }

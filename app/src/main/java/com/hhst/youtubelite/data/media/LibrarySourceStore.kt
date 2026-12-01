@@ -1,9 +1,14 @@
 package com.hhst.youtubelite.data.media
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
+import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
+import kotlinx.coroutines.CancellationException
+
+
 /**
- * Library storage follows the session identity: the device store answers when anonymous or
- * signed out; a signed-in session reads the account. Switching never moves data between
- * storages — there is no merge or upload.
+ * Library storage follows the session identity: the device store answers when anonymous or signed
+ * out; a signed-in session reads the account. Switching never moves data between storages — no merge or upload.
  */
 internal fun useDeviceLibrary(local: LocalLibraryStore?): Boolean =
     local != null && !MediaSession.signedIn()
@@ -17,7 +22,7 @@ internal class LibraryOperation(private val local: LocalLibraryStore?) {
     fun check() {
         if (MediaSession.snapshot().generation != generation ||
             device != (hasLocal && !MediaSession.signedIn()))
-            throw kotlinx.coroutines.CancellationException("Library source changed")
+            throw CancellationException("Library source changed")
     }
 
     fun <T> local(block: () -> T): T = MediaSession.withUnchangedSession(generation) {
@@ -25,9 +30,9 @@ internal class LibraryOperation(private val local: LocalLibraryStore?) {
         block()
     }
 
-    fun transport(http: com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient) =
-        object : com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient {
-            override fun execute(request: com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest): com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply {
+    fun transport(http: HttpClient) =
+        object : HttpClient {
+            override fun execute(request: HttpRequest): HttpReply {
                 check()
                 return http.execute(request).also { check() }
             }

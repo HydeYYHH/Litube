@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.account.domain
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+
 enum class AccountMenuAction(val label: String, val tag: String) {
     ViewChannel("View channel", "view"),
     SwitchAccount("Switch account", "switch"),
@@ -11,8 +13,7 @@ enum class AccountMenuAction(val label: String, val tag: String) {
 data class AccountItem(val id: String, val name: String, val email: String, val photo: String, val selected: Boolean)
 
 sealed interface SignInUiState {
-    data object Loading : SignInUiState
-    data class Ready(val userCode: String, val verificationUrl: String) : SignInUiState
+    data object Ready : SignInUiState
     data object Completing : SignInUiState
     data object Success : SignInUiState
     data class Error(val message: String) : SignInUiState
@@ -20,4 +21,5 @@ sealed interface SignInUiState {
 
 sealed interface SignInAction {
     data object Retry : SignInAction
+    data class Complete(val session: WebSession) : SignInAction
 }

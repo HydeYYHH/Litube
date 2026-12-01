@@ -33,10 +33,13 @@ class CodecCapabilitiesTest {
     )
 
     @Test
-    fun av1_droppedWithoutHardwareDecoder() {
+    fun softwareDecodersUseTheirActualCapabilitiesWithoutAHeightLimit() {
         CodecCapabilities.setDecodersForTest(mapOf("video/av01" to listOf(CodecCapabilities.Decoder(false) { true })))
-        assertFalse(CodecCapabilities.isDecodable(format("av01.0.09M.08")))
-        assertFalse(CodecCapabilities.isDecodable(format("av1")))
+        assertTrue(CodecCapabilities.isDecodable(format("av01.0.09M.08", 1440)))
+        assertTrue(CodecCapabilities.isDecodable(format("av1", 2160)))
+        CodecCapabilities.setDecodersForTest(mapOf("video/avc" to listOf(CodecCapabilities.Decoder(false) { it.height <= 2160 })))
+        assertTrue(CodecCapabilities.isDecodable(format("avc1.640033", 2160)))
+        assertFalse(CodecCapabilities.isDecodable(format("avc1.640034", 4320)))
     }
 
     @Test
@@ -52,13 +55,15 @@ class CodecCapabilitiesTest {
     }
 
     @Test
-    fun unknownCapabilitiesUseConservativeStandardResolution() {
+    fun unknownCapabilitiesDoNotInventAResolutionLimit() {
         CodecCapabilities.setDecodersForTest(emptyMap())
         assertTrue(CodecCapabilities.isDecodable(format("avc1.640028")))
         assertTrue(CodecCapabilities.isDecodable(format("vp9")))
         assertTrue(CodecCapabilities.isDecodable(format("h265")))
         assertTrue(CodecCapabilities.isDecodable(format(null)))
-        assertFalse(CodecCapabilities.isDecodable(format("vp9", height = 2160)))
+        assertTrue(CodecCapabilities.isDecodable(format("vp9", height = 2160)))
+        assertTrue(CodecCapabilities.isDecodable(format("avc1", height = 1440)))
+        assertFalse(CodecCapabilities.isDecodable(format("av01", height = 2160)))
     }
 
     @Test

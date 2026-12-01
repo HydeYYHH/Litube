@@ -49,7 +49,7 @@ private class PublishNameCollision : IOException("publish-name-collision")
 
 /**
  * Crash-safe publish: register → create → write+verify → complete → success → delete temp.
- * Incomplete ops are reconciled so a retry does not create a duplicate file.
+ * Incomplete ops reconcile so a retry does not duplicate a file.
  */
 class DownloadPublisherImpl(
     private val backend: PublishBackend,

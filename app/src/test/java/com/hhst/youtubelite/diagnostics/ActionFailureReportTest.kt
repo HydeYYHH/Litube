@@ -5,6 +5,7 @@ import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import java.io.IOException
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,7 +33,7 @@ class ActionFailureReportTest {
             RequestError(RequestFailure.TRANSPORT, "timeout", cause = "SocketTimeout"))).summary)
         assertEquals("unparsed_response", report(MediaException(
             RequestError(RequestFailure.PARSE, "missing_response"))).summary)
-        assertEquals("unexpected:IOException", report(java.io.IOException("offline")).summary)
+        assertEquals("unexpected:IOException", report(IOException("offline")).summary)
     }
 
     @Test fun carriesTheHttpStatusAndTheOperation() {
@@ -52,7 +53,7 @@ class ActionFailureReportTest {
     }
 
     @Test fun neverEmitsCredentialMaterial() {
-        val report = ActionFailureReport.create("comment_SubmitComment", java.io.IOException(
+        val report = ActionFailureReport.create("comment_SubmitComment", IOException(
             "Authorization: Bearer very-secret-token Cookie: SID=secret visitor_data=abc"))
         assertFalse(report.text.contains("very-secret-token"))
         assertFalse(report.text.contains("SID=secret"))

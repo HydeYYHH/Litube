@@ -1,31 +1,30 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.io
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.BufferInfo
+import androidx.media3.muxer.Mp4Muxer
+import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.diagnostics.DiagnosticCoroutineContext
 import com.hhst.youtubelite.downloader.core.DownloadFinalizer
 import com.hhst.youtubelite.downloader.core.DownloadSettings
 import com.hhst.youtubelite.downloader.core.MediaCombo
 import com.hhst.youtubelite.downloader.core.MuxResult
-import androidx.media3.muxer.BufferInfo
-import androidx.media3.muxer.Mp4Muxer
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import java.io.File
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import kotlin.coroutines.coroutineContext
-import com.hhst.youtubelite.diagnostics.AppLog
-import com.hhst.youtubelite.diagnostics.DiagnosticCoroutineContext
 
-/**
- * Media3 1.10.0 sample mux. Enabled combos: AVC+AAC MP4 and AAC M4A.
- * Pause stops at a sample boundary; resume redoes the unfinished mux file.
- */
+/** Media3 sample mux (AVC+AAC MP4, AAC M4A); pause stops at a sample boundary and resume redoes the unfinished file. */
 class DownloadFinalizerImpl(
     private val muxPermits: Semaphore = Semaphore(DownloadSettings.MAX_CONCURRENT_MUX),
     private val freeSpace: FreeSpace = DefaultFreeSpace,
@@ -69,7 +68,9 @@ class DownloadFinalizerImpl(
     }
 
     private fun muxLocked(inputs: List<File>, output: File, audioOnly: Boolean, check: () -> Unit): MuxResult {
-        val scans = inputs.map { MediaFileIo.scan(it, check) }
+        val scans = inputs.map { file ->
+            MediaFileIo.scan(file, check).filter { track -> !audioOnly || MimeTypes.isAudio(track.mime.orEmpty()) }
+        }
         val extracted = scans.flatten()
         val gated = gatedReason(extracted, audioOnly)
         if (gated != null) return MuxResult.Gated(gated)
@@ -84,8 +85,9 @@ class DownloadFinalizerImpl(
                 inputs.forEachIndexed { index, file ->
                     MediaFileIo.read(file, onSample = { id, timeUs, flags, bytes ->
                         check()
-                        muxer.writeSampleData(trackIds[index].getValue(id), ByteBuffer.wrap(bytes),
-                            BufferInfo(timeUs, bytes.size, flags))
+                        trackIds[index][id]?.let { track ->
+                            muxer.writeSampleData(track, ByteBuffer.wrap(bytes), BufferInfo(timeUs, bytes.size, flags))
+                        }
                     }, check = check)
                 }
             }

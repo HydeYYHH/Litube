@@ -1,6 +1,14 @@
 package com.hhst.youtubelite.diagnostics
 
 import android.os.SystemClock
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.Handshake
@@ -13,18 +21,17 @@ import okhttp3.ResponseBody
 import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
-import java.io.IOException
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** OkHttp phases plus actual consumer reads, without headers, URLs or response payloads. */
 object DiagnosticNetwork {
     data class Policy(val acceptedStatuses: Set<Int> = emptySet())
     private val active = ConcurrentHashMap<Call, Trace>()
+    @Volatile
+    private var connectObserver: ((InetAddress, Boolean) -> Unit)? = null
+
+    fun bindConnectObserver(observer: ((InetAddress, Boolean) -> Unit)?) {
+        connectObserver = observer
+    }
     fun install(builder: OkHttpClient.Builder): OkHttpClient.Builder = builder
         .eventListenerFactory { call -> Trace(call).also { active[call] = it }.listener }
         .addInterceptor(Interceptor { chain ->
@@ -96,15 +103,14 @@ object DiagnosticNetwork {
         fun endRead() { consumerReading = false }
         fun sample() {
             if (!finished.get()) AppLog.snapshot(AppLog.Category.NETWORK, context, state())
-            // A pending consumer read is actual transfer work, including LAN/offline fixtures.
-            // Business network waits have no pending read; cancellation closes the active call.
+            // A pending consumer read is actual transfer work (incl. LAN/offline fixtures); business waits have no pending read and cancellation closes the call.
             if (context.taskId != null) watchdog.sample(SystemClock.elapsedRealtime(), bytes, consumerReading && !finished.get() && !call.isCanceled())
         }
         fun state(): Map<String, Any?> = resource + responseFields + mapOf("request_id" to context.requestId,
             "operation_id" to context.operationId, "phase" to phase, "http_status" to status,
             "bytes_read" to bytes, "expected_bytes" to expected, "last_progress_ms" to lastProgress.takeIf { bytes > 0 },
             "duration_ms" to (SystemClock.elapsedRealtime() - started))
-        private fun phase(name: String, fields: Map<String, Any?> = emptyMap()) {
+        private fun enterPhase(name: String, fields: Map<String, Any?> = emptyMap()) {
             phase = name
             AppLog.detail(AppLog.Category.NETWORK, "request.$name", state() + fields, context)
         }
@@ -115,7 +121,7 @@ object DiagnosticNetwork {
             bytes += count; lastProgress = SystemClock.elapsedRealtime()
             if (first) {
                 val delay = headersAt?.let { lastProgress - it }
-                phase("first_bytes", mapOf("first_byte_delay_ms" to delay))
+                enterPhase("first_bytes", mapOf("first_byte_delay_ms" to delay))
                 if (delay != null && delay >= 3_000) AppLog.event(AppLog.Category.NETWORK, "request.slow_first_byte",
                     state() + mapOf("first_byte_delay_ms" to delay), context = context, level = DiagnosticLevel.WARN)
             }
@@ -145,27 +151,29 @@ object DiagnosticNetwork {
         val listener = @Suppress("UNUSED_PARAMETER") object : EventListener() {
             override fun callStart(call: Call) {
                 if (active.size > 256) active.entries.firstOrNull { it.key != call }?.let { active.remove(it.key) }
-                phase("start", mapOf("method" to call.request().method,
-                    "call_timeout_ms" to java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(call.timeout().timeoutNanos()),
+                enterPhase("start", mapOf("method" to call.request().method,
+                    "call_timeout_ms" to TimeUnit.NANOSECONDS.toMillis(call.timeout().timeoutNanos()),
                     "range" to call.request().header("Range")?.takeIf { it.matches(Regex("bytes=\\d+-\\d*")) }))
             }
-            override fun dnsStart(call: Call, domainName: String) { dnsAt = SystemClock.elapsedRealtime(); phase("dns_start") }
-            override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) = phase("dns_end",
+            override fun dnsStart(call: Call, domainName: String) { dnsAt = SystemClock.elapsedRealtime(); enterPhase("dns_start") }
+            override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) = enterPhase("dns_end",
                 mapOf("address_count" to inetAddressList.size, "dns_ms" to dnsAt?.let { SystemClock.elapsedRealtime() - it }))
             override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
-                connectAt = SystemClock.elapsedRealtime(); phase("connect_start", mapOf("proxy_type" to proxy.type().name))
+                connectAt = SystemClock.elapsedRealtime(); enterPhase("connect_start", mapOf("proxy_type" to proxy.type().name))
             }
             override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
+                inetSocketAddress.address?.let { connectObserver?.invoke(it, true) }
                 val duration = connectAt?.let { SystemClock.elapsedRealtime() - it }
-                phase("connect_end", mapOf("protocol" to protocol?.toString(), "connect_ms" to duration))
+                enterPhase("connect_end", mapOf("protocol" to protocol?.toString(), "connect_ms" to duration))
                 if (duration != null && duration >= 3_000) AppLog.event(AppLog.Category.NETWORK, "request.slow_connect",
                     state() + mapOf("connect_ms" to duration), context = context, level = DiagnosticLevel.WARN)
             }
-            override fun secureConnectStart(call: Call) { tlsAt = SystemClock.elapsedRealtime(); phase("tls_start") }
-            override fun secureConnectEnd(call: Call, handshake: Handshake?) = phase("tls_end",
+            override fun secureConnectStart(call: Call) { tlsAt = SystemClock.elapsedRealtime(); enterPhase("tls_start") }
+            override fun secureConnectEnd(call: Call, handshake: Handshake?) = enterPhase("tls_end",
                 mapOf("tls_version" to handshake?.tlsVersion?.javaName, "tls_ms" to tlsAt?.let { SystemClock.elapsedRealtime() - it }))
-            override fun requestHeadersEnd(call: Call, request: Request) { requestSentAt = SystemClock.elapsedRealtime(); phase("request_sent") }
+            override fun requestHeadersEnd(call: Call, request: Request) { requestSentAt = SystemClock.elapsedRealtime(); enterPhase("request_sent") }
             override fun connectFailed(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?, ioe: IOException) {
+                inetSocketAddress.address?.let { connectObserver?.invoke(it, false) }
                 AppLog.event(AppLog.Category.NETWORK, "request.connection_attempt_failed", state() +
                     mapOf("proxy_type" to proxy.type().name, "connect_ms" to connectAt?.let { SystemClock.elapsedRealtime() - it }),
                     ioe, context = context, level = DiagnosticLevel.WARN)
@@ -177,12 +185,12 @@ object DiagnosticNetwork {
                 responseFields = mapOf("content_type" to response.header("Content-Type")?.substringBefore(';')?.takeIf { it.matches(Regex("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) },
                     "content_range" to response.header("Content-Range")?.takeIf { it.matches(Regex("bytes (\\d+-\\d+/[\\d*]+|\\*/\\d+)")) })
                 val wait = requestSentAt?.let { SystemClock.elapsedRealtime() - it }
-                phase("headers", mapOf("headers_wait_ms" to wait))
+                enterPhase("headers", mapOf("headers_wait_ms" to wait))
                 if (wait != null && wait >= 3_000)
                     AppLog.event(AppLog.Category.NETWORK, "request.slow_headers", state(), context = context, level = DiagnosticLevel.WARN)
             }
-            override fun responseBodyStart(call: Call) = phase("body_start")
-            override fun responseBodyEnd(call: Call, byteCount: Long) = phase("body_transport_end", mapOf("transport_bytes" to byteCount))
+            override fun responseBodyStart(call: Call) = enterPhase("body_start")
+            override fun responseBodyEnd(call: Call, byteCount: Long) = enterPhase("body_transport_end", mapOf("transport_bytes" to byteCount))
             override fun callFailed(call: Call, ioe: IOException) = finish(if (call.isCanceled()) "CANCELLED" else "FAILURE", ioe)
             override fun callEnd(call: Call) { if (call.request().method == "HEAD" || status in setOf(204, 304)) finish("SUCCESS") }
         }

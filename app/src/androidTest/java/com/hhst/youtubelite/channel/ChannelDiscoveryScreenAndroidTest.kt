@@ -73,9 +73,9 @@ class ChannelDiscoveryScreenAndroidTest {
         }
         val row = compose.onNodeWithTag("channel-about-detail-0", true).fetchSemanticsNode().boundsInRoot
         val icon = compose.onNodeWithTag("channel-about-detail-icon-0", true).fetchSemanticsNode().boundsInRoot
-        val value = compose.onNodeWithTag("channel-about-detail-value-0", true).fetchSemanticsNode().boundsInRoot
+        val valueBounds = compose.onNodeWithTag("channel-about-detail-value-0", true).fetchSemanticsNode().boundsInRoot
         assertEquals(row.top, icon.top, .1f)
-        assertEquals(row.top + 2f, value.top, .1f)
+        assertEquals(row.top + 2f, valueBounds.top, .1f)
         assertEquals(24f, icon.width, .1f)
     }
 
@@ -135,11 +135,11 @@ class ChannelDiscoveryScreenAndroidTest {
         if (!record && compare) {
             val expected = InstrumentationRegistry.getInstrumentation().context.assets.open("channel/discovery/$name.png").use(BitmapFactory::decodeStream)
             assertEquals(name, expected.width, actual.width); assertEquals(name, expected.height, actual.height)
-            val a = IntArray(actual.width * actual.height); val b = IntArray(a.size)
-            actual.getPixels(a, 0, actual.width, 0, 0, actual.width, actual.height)
-            expected.getPixels(b, 0, expected.width, 0, 0, expected.width, expected.height)
-            val changed = a.indices.count { i -> listOf(0, 8, 16).any { s -> abs((a[i] shr s and 255) - (b[i] shr s and 255)) > 2 } }
-            assertTrue("$name: $changed changed pixels", changed.toFloat() / a.size <= .001f)
+            val actualPixels = IntArray(actual.width * actual.height); val expectedPixels = IntArray(actualPixels.size)
+            actual.getPixels(actualPixels, 0, actual.width, 0, 0, actual.width, actual.height)
+            expected.getPixels(expectedPixels, 0, expected.width, 0, 0, expected.width, expected.height)
+            val changed = actualPixels.indices.count { i -> listOf(0, 8, 16).any { s -> abs((actualPixels[i] shr s and 255) - (expectedPixels[i] shr s and 255)) > 2 } }
+            assertTrue("$name: $changed changed pixels", changed.toFloat() / actualPixels.size <= .001f)
             expected.recycle()
         }
         actual.recycle()

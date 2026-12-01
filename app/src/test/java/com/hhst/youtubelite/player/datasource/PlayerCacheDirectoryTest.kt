@@ -1,13 +1,15 @@
 package com.hhst.youtubelite.player.datasource
 
 import android.content.ContextWrapper
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@AndroidxOptIn(UnstableApi::class)
 class PlayerCacheDirectoryTest {
     @get:Rule val temporary = TemporaryFolder()
 

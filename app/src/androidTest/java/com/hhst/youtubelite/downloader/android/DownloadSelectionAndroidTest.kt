@@ -22,7 +22,7 @@ class DownloadSelectionAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun listSupportsLongPressMultiSelectAndDelete() = checkSelection(false)
-    @Test fun batchSupportsLongPressMultiSelectWithoutDeleteBatchButton() = checkSelection(true)
+    @Test fun batchSupportsLongPressMultiSelectAndDelete() = checkSelection(true)
 
     private fun checkSelection(inBatch: Boolean) {
         val db = Room.inMemoryDatabaseBuilder(compose.activity, DownloaderDatabase::class.java).build()
@@ -38,7 +38,6 @@ class DownloadSelectionAndroidTest {
                 DownloadManagerScreen(vm, if (inBatch) batch.batchId else null, onClose = {})
             } }
             compose.waitUntil(5_000) { compose.onAllNodesWithText("Select first").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(compose.activity.getString(R.string.download_delete_batch)).assertDoesNotExist()
             compose.onNodeWithText("Select first").performTouchInput { longClick() }
             compose.onNodeWithText("Select second").performClick()
             compose.onNodeWithText(compose.activity.getString(R.string.download_selected_count, 2, 3)).assertIsDisplayed()

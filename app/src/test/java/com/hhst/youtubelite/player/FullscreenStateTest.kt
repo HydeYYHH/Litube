@@ -85,6 +85,46 @@ class FullscreenStateTest {
         assertEquals(false, state.evaluate(window(fullscreen = true)))
     }
 
+    @Test fun turningOffSystemRotationFreezesAutoFullscreenUntilItIsReenabled() {
+        val state = FullscreenState()
+        state.updateOrientation(90, systemAutoRotate = false, inPip = false)
+        assertNull(state.evaluate(window()))
+        state.updateOrientation(90, systemAutoRotate = true, inPip = false)
+        assertEquals(true, state.evaluate(window()))
+        state.updateOrientation(0, systemAutoRotate = false, inPip = false)
+        assertNull(state.evaluate(window(fullscreen = true)))
+        state.updateOrientation(0, systemAutoRotate = true, inPip = false)
+        assertEquals(false, state.evaluate(window(fullscreen = true)))
+    }
+
+    @Test fun suspendedSensorCannotReuseLandscapeOrUndoAManualExitOnResume() {
+        val state = FullscreenState()
+        state.updateOrientation(90, systemAutoRotate = true, inPip = false)
+        assertEquals(true, state.evaluate(window()))
+        state.onManualChange(false)
+        state.updateOrientation(-1, systemAutoRotate = true, inPip = false)
+        assertNull(state.evaluate(window()))
+        state.updateOrientation(90, systemAutoRotate = true, inPip = false)
+        assertNull(state.evaluate(window()))
+        state.updateOrientation(0, systemAutoRotate = true, inPip = false)
+        assertNull(state.evaluate(window()))
+        state.updateOrientation(270, systemAutoRotate = true, inPip = false)
+        assertEquals(true, state.evaluate(window()))
+    }
+
+    @Test fun backgroundMiniAndPipDoNotChangeAnAutoEnteredPresentation() {
+        val state = FullscreenState()
+        state.updateOrientation(90, systemAutoRotate = true, inPip = false)
+        assertEquals(true, state.evaluate(window()))
+        state.updateOrientation(0, systemAutoRotate = true, inPip = false)
+        assertNull(state.evaluate(window(visible = false, fullscreen = true)))
+        assertNull(state.evaluate(window(mini = true, fullscreen = true)))
+        state.updateOrientation(0, systemAutoRotate = true, inPip = true)
+        assertNull(state.evaluate(window(fullscreen = true)))
+        state.updateOrientation(0, systemAutoRotate = true, inPip = false)
+        assertEquals(false, state.evaluate(window(fullscreen = true)))
+    }
+
     private fun window(
         visible: Boolean = true,
         fullscreen: Boolean = false,

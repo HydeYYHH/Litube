@@ -3,14 +3,15 @@ package com.hhst.youtubelite.post.data
 import com.hhst.youtubelite.comments.domain.CommentAuthor
 import com.hhst.youtubelite.comments.domain.CommentReply
 import com.hhst.youtubelite.comments.domain.CommentSort
+import com.hhst.youtubelite.comments.domain.CommentTarget
 import com.hhst.youtubelite.comments.domain.CommentThread
 import com.hhst.youtubelite.comments.domain.CommentsPage
 import com.hhst.youtubelite.comments.domain.CommentsRepository
 import kotlinx.coroutines.delay
 
 class FixturePostCommentsRepository : CommentsRepository {
-    override suspend fun comments(target: com.hhst.youtubelite.comments.domain.CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
-        require(target is com.hhst.youtubelite.comments.domain.CommentTarget.Post)
+    override suspend fun comments(target: CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
+        require(target is CommentTarget.Post)
         delay(100)
         val ordered = if (sort == CommentSort.Top) samples else samples.reversed()
         val start = cursor?.toIntOrNull() ?: 0

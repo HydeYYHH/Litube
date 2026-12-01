@@ -138,21 +138,25 @@ object DownloadPresentation {
         }
     }
 
-    private fun downloadableVideos(catalog: DownloadCatalog): List<Format> =
-        catalog.formats
+    private fun downloadableVideos(catalog: DownloadCatalog, audioTrack: String?): List<Format> {
+        val audio = (DownloadSelector.select(catalog, DownloadConfig(audioOnly = true, audioTrack = audioTrack))
+            as? DownloadSelection.Ready)?.plan?.audio?.format?.takeIf { it.audioOnly }
+        return catalog.formats
             .filter { (it.videoOnly || StreamSelection.isMuxed(it)) && it.height > 0 &&
                 DownloadSelector.isFileStream(it) && DownloadCodecs.videoEnabled(it) &&
-                (if (it.videoOnly) catalog.formats.any { audio -> audio.audioOnly &&
-                    DownloadSelector.isFileStream(audio) && DownloadCodecs.comboEnabled(it, audio, false) }
-                 else DownloadCodecs.comboEnabled(it, null, false)) }
+                (if (it.videoOnly) DownloadCodecs.comboEnabled(it, audio, false)
+                 else DownloadCodecs.comboEnabled(it, null, false) &&
+                     (audioTrack.isNullOrBlank() || AudioTrackIdentity.matches(it, audioTrack))) }
             .sortedWith(compareByDescending<Format> { it.height }.thenByDescending { it.fps }.thenByDescending { it.videoOnly })
+    }
 
     private fun qualityLabel(format: Format): String = "${format.height}p" + if (format.fps > 30) format.fps.toString() else ""
 
-    fun qualityOptions(catalog: DownloadCatalog): List<String> = downloadableVideos(catalog).map(::qualityLabel).distinct()
+    fun qualityOptions(catalog: DownloadCatalog, audioTrack: String? = null): List<String> =
+        downloadableVideos(catalog, audioTrack).map(::qualityLabel).distinct()
 
-    fun qualityItag(catalog: DownloadCatalog, label: String): Int? =
-        downloadableVideos(catalog).firstOrNull { qualityLabel(it) == label }?.itag
+    fun qualityItag(catalog: DownloadCatalog, label: String, audioTrack: String? = null): Int? =
+        downloadableVideos(catalog, audioTrack).firstOrNull { qualityLabel(it) == label }?.itag
 
     fun audioBitrates(catalog: DownloadCatalog, trackKey: String?): List<Int> {
         val selection = DownloadSelector.select(catalog, DownloadConfig(audioOnly = true, audioTrack = trackKey))
@@ -205,8 +209,8 @@ object DownloadPresentation {
 
     fun actionsFor(item: DownloadItemUiState): List<DownloadRowAction> =
         buildList {
-            // Completion and failure are orthogonal: a partially completed task
-            // opens what exists and retries what failed.
+            // Completion and failure are orthogonal: a partially completed task opens what
+            // exists and retries what failed.
             val anyFailed = item.failedKinds.isNotEmpty() || item.status == DownloadStatus.FAILED
             val hasOpenable = item.publishedUris.isNotEmpty() && !item.fileMissing
             when {

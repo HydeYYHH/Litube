@@ -53,9 +53,7 @@ data class VideoDownloadUiState(
 object DownloadUiMapper {
     fun item(snapshot: TaskSnapshot, item: ItemSnapshot? = null): DownloadItemUiState {
         val assets = snapshot.assets.map { it.asset }
-        // Sidecars do not have a size until fetched. They must not turn known
-        // video/audio progress into an indeterminate bar. Muxed streams also
-        // leave an unused audio component placeholder behind.
+        // Sidecars have no size until fetched and must not turn known video/audio progress into an indeterminate bar; muxed streams also leave an unused audio component placeholder.
         val mediaAssets = snapshot.assets.filter {
             it.asset.kind == AssetKind.VIDEO || it.asset.kind == AssetKind.AUDIO
         }

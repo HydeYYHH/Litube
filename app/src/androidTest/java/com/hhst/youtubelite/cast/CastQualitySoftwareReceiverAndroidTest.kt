@@ -1,11 +1,13 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.cast
 
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.lifecycle.ViewModelStore
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -22,9 +24,9 @@ import com.hhst.youtubelite.player.engine.PlaybackEngine
 import com.hhst.youtubelite.player.engine.streamCache
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
 import com.yinnho.upnpcast.DLNACast
+import java.io.File
 import java.net.Proxy
 import java.nio.ByteBuffer
-import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +112,7 @@ class CastQualitySoftwareReceiverAndroidTest {
                         xml?.let { File(app.filesDir, "device-evidence/cast-quality-failed.mpd").apply { parentFile?.mkdirs() }.writeText(it) }
                     }
                     var receiver = "unavailable"
-                    main { remote()?.let { p -> receiver = "state=${p.playbackState} wanted=${p.playWhenReady} position=${p.currentPosition} rawPlaying=${p.javaClass.getDeclaredField("playing").apply { isAccessible = true }.getBoolean(p)}" } }
+                    main { remote()?.let { player -> receiver = "state=${player.playbackState} wanted=${player.playWhenReady} position=${player.currentPosition} rawPlaying=${player.javaClass.getDeclaredField("playing").apply { isAccessible = true }.getBoolean(player)}" } }
                     error("Timed out $route $label; receiver=$receiver; ${engine.snapshot.value}; ${cast.state.value}; ${dlna.state.value}")
                 }
                 Thread.sleep(150)
@@ -132,8 +134,7 @@ class CastQualitySoftwareReceiverAndroidTest {
                 engine = PlaybackEngine(app, Extractor(streamCache(stream, "Litube quality test", 240), scope),
                     MediaSourceResolver(PlayerDataSource.create(app, http)), cache, prefs, SponsorBlockManager(http, prefs, scope))
                 localPlayer = engine.javaClass.getDeclaredField("player").apply { isAccessible = true }.get(engine) as ExoPlayer
-                // Emulator NAT cannot receive LAN connections. The same-port desktop adb forward
-                // exposes the real Android proxy; only the advertised network endpoint is replaced.
+                // Emulator NAT can't take LAN; same-port desktop adb forward exposes the real proxy.
                 cast = CastController(app, http, proxyFactory = {
                     LocalStreamProxy(app, http, port = proxyPort, advertisedHost = "127.0.0.1")
                 })
@@ -176,27 +177,27 @@ class CastQualitySoftwareReceiverAndroidTest {
                     model.onQuality(label)
                 }
                 await(stage) {
-                    val p = remote()
+                    val player = remote()
                     engine.snapshot.value.videoFormat?.height == height && engine.snapshot.value.qualityLabel == label &&
-                        p?.playbackState == Player.STATE_READY && p.playWhenReady == !paused &&
-                        p.javaClass.getDeclaredField("playing").apply { isAccessible = true }.getBoolean(p) == !paused &&
-                        abs(p.currentPosition - position) < 4_000 &&
-                        (route == "dlna" || p.currentMediaItem?.localConfiguration?.uri?.toString() != oldManifest)
+                        player?.playbackState == Player.STATE_READY && player.playWhenReady == !paused &&
+                        player.javaClass.getDeclaredField("playing").apply { isAccessible = true }.getBoolean(player) == !paused &&
+                        abs(player.currentPosition - position) < 4_000 &&
+                        (route == "dlna" || player.currentMediaItem?.localConfiguration?.uri?.toString() != oldManifest)
                 }
                 main {
-                    val p = cast.javaClass.getDeclaredField("proxy").apply { isAccessible = true }.get(cast) as LocalStreamProxy
+                    val proxy = cast.javaClass.getDeclaredField("proxy").apply { isAccessible = true }.get(cast) as LocalStreamProxy
                     val source = if (route == "dlna") engine.currentMuxedCastSource() else engine.currentCastSource()
                     assertEquals(height, source?.video?.height)
-                    assertTrue(p.currentConfigId() > 0)
+                    assertTrue(proxy.currentConfigId() > 0)
                     assertNull(engine.snapshot.value.error)
                 }
                 if (!paused) {
                     val readyAt = SystemClock.elapsedRealtime()
                     await("$stage receiver position advances") {
-                        val p = remote() ?: return@await false
-                        val sample = p.javaClass.getDeclaredField("sampledAt").apply { isAccessible = true }.getLong(p)
-                        val actual = p.javaClass.getDeclaredField("positionMs").apply { isAccessible = true }.getLong(p)
-                        sample > readyAt + 1_000 && actual > position + 500 && p.isPlaying
+                        val player = remote() ?: return@await false
+                        val sample = player.javaClass.getDeclaredField("sampledAt").apply { isAccessible = true }.getLong(player)
+                        val actual = player.javaClass.getDeclaredField("positionMs").apply { isAccessible = true }.getLong(player)
+                        sample > readyAt + 1_000 && actual > position + 500 && player.isPlaying
                     }
                 }
                 report(stage)
@@ -204,9 +205,9 @@ class CastQualitySoftwareReceiverAndroidTest {
             val seekRequestedAt = SystemClock.elapsedRealtime()
             main { remote()!!.seekTo(45_000) }
             await("receiver-confirmed seek before quality changes") {
-                val p = remote() ?: return@await false
-                val sample = p.javaClass.getDeclaredField("sampledAt").apply { isAccessible = true }.getLong(p)
-                val position = p.javaClass.getDeclaredField("positionMs").apply { isAccessible = true }.getLong(p)
+                val player = remote() ?: return@await false
+                val sample = player.javaClass.getDeclaredField("sampledAt").apply { isAccessible = true }.getLong(player)
+                val position = player.javaClass.getDeclaredField("positionMs").apply { isAccessible = true }.getLong(player)
                 sample > seekRequestedAt + 1_500 && abs(position - 45_000) < 3_500
             }
             report("seek to 45 seconds")

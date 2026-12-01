@@ -1,18 +1,18 @@
 package com.hhst.youtubelite.extractor
 
-import android.webkit.WebView
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
+import com.hhst.youtubelite.diagnostics.DiagnosticOperation
 import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
-import kotlinx.coroutines.CoroutineScope
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 
-/** Host surface the extractor drives; production bridges to the core playback session. */
 interface PlaybackHost {
     fun context(videoId: String, fresh: Boolean, catalog: Boolean, demand: PlaybackDemand?,
                 taskCurrent: () -> Boolean, deadlineNanos: Long, playbackPriority: Boolean,
@@ -32,7 +32,6 @@ interface PlaybackHost {
     /** Captures this identity's configuration and compiles the solver before playback starts. */
     fun warm(videoId: String) {}
     fun extractionDiagnostics(): String = ""
-    fun installBrowserCapture(view: WebView, generation: () -> Long) {}
 }
 
 /** [extract] returns immediately; work runs on [scope]. */
@@ -48,10 +47,8 @@ class Extractor(
     private val selectionLock = Any()
     private var selectedPreparation: Inflight? = null
 
-    fun installBrowserCapture(view: WebView, generation: () -> Long) = host?.installBrowserCapture(view, generation)
     /** Blocking; compiles the solver and opens connections for an already configured session. */
     fun initialize(): Boolean = host?.initialize() ?: false
-    /** Speculative warm-up for the card the user is most likely to open next. */
     fun warm(urlOrId: String) {
         val id = VideoId.parse(urlOrId) ?: return
         host?.warm(id)
@@ -73,6 +70,12 @@ class Extractor(
             slot.selectPreparation()
             selectedPreparation = slot
         }
+    }
+
+    /** Retires speculative preparation without interrupting a claimed playback or download. */
+    fun cancelPreparation() = synchronized(selectionLock) {
+        selectedPreparation?.cancelPreparation()
+        selectedPreparation = null
     }
 
     class Prefetch internal constructor(val extraction: Extraction, private val release: () -> Unit) {
@@ -116,7 +119,7 @@ class Extractor(
             return slot
         }
 
-        val remaining = AtomicInteger(3)
+        val remaining = AtomicInteger(2)
         val onSettled = {
             if (remaining.decrementAndGet() == 0) {
                 inFlight.entries.removeIf { it.value === slot }
@@ -124,23 +127,23 @@ class Extractor(
         }
         slot.extraction.metadata.whenDone(onSettled)
         slot.extraction.stream.whenDone(onSettled)
-        slot.extraction.chapters.whenDone(onSettled)
         slot.start()
         return slot
     }
 
     /** Cancelling the caller cancels only this wait — the shared parse and `/player` request keep running for other waiters (playback). */
-    suspend fun awaitMedia(urlOrId: String, diagnosticContext: DiagnosticContext? = null): Pair<Metadata, Stream> {
-        val extraction = extract(urlOrId, catalog = true, diagnosticContext = diagnosticContext)
+    suspend fun awaitMedia(
+        urlOrId: String,
+        diagnosticContext: DiagnosticContext? = null,
+        demand: PlaybackDemand? = null,
+    ): Pair<Metadata, Stream> {
+        val extraction = extract(urlOrId, catalog = true, demand = demand, diagnosticContext = diagnosticContext)
         val metadata = extraction.metadata.await()
         val stream = extraction.stream.await()
         return metadata to stream
     }
 
-    /**
-     * One coordinated fresh extraction per video/session; playback and download join it.
-     * Recaptures configuration and clears the complete token/minter context.
-     */
+    /** One coordinated fresh extraction per video/session; playback and download join it. Recaptures configuration and clears the complete token/minter context. */
     fun extractFresh(urlOrId: String, playbackPriority: Boolean = true, diagnosticContext: DiagnosticContext? = null): Extraction {
         val id = VideoId.parse(urlOrId)
             ?: throw IllegalArgumentException("Invalid YouTube url or id: $urlOrId")
@@ -173,7 +176,7 @@ class Extractor(
         }
     }
 
-    /** Like [awaitMedia] but on [extractFresh]. Cancel cancels only this wait. */
+    /** Like [awaitMedia] but on [extractFresh]; cancel cancels only this wait. */
     suspend fun awaitFreshMedia(urlOrId: String, diagnosticContext: DiagnosticContext? = null): Pair<Metadata, Stream> {
         val extraction = extractFresh(urlOrId, playbackPriority = false, diagnosticContext = diagnosticContext)
         val metadata = extraction.metadata.await()
@@ -198,11 +201,7 @@ class Extractor(
     }
 }
 
-/**
- * One in-flight [Extractor.extract] for a video id. [Extractor] removes by identity
- * (not the video id), so a later extract cannot be cleared by an older request's
- * completion or invalidation.
- */
+/** One in-flight extract for a video id; [Extractor] removes by identity (not the video id), so a later extract cannot be cleared by an older request's completion or invalidation. */
 private class Inflight(
     val id: String,
     val epoch: Long,
@@ -241,9 +240,7 @@ private class Inflight(
     fun start() {
         extraction.metadata.start()
         extraction.stream.start()
-        // Chapters share the Watch read with playback; scheduling behind the
-        // stream promise keeps speculative work off the foreground path.
-        extraction.stream.whenDone { extraction.chapters.start() }
+        // Chapters start when requested: playback waits for its first media frame; speculative media preparation must not start an unrelated Watch read.
     }
 
     companion object {
@@ -352,10 +349,7 @@ internal fun Promise<ChapterList>.resolveChapters(
     cache.putChapters(videoId, value)
 }
 
-/**
- * Download 403 refresh must not persist googlevideo URLs into the playback
- * stream cache.
- */
+/** Download 403 refresh must not persist googlevideo URLs into the playback stream cache. */
 private class StreamWriteDisabledCache(
     private val inner: Cache,
 ) : Cache by inner {
@@ -364,11 +358,7 @@ private class StreamWriteDisabledCache(
     override fun invalidateStream(videoId: String) = Unit
 }
 
-/**
- * [Cache] view that drops stream reads/writes whose [epoch] is stale. Check and
- * mutate happen under [StreamEpochGuard.withLock] so an invalidation cannot land
- * between the freshness test and the inner write.
- */
+/** Cache view that drops stream reads/writes whose epoch is stale; check and mutate happen under the epoch lock so an invalidation cannot land between the freshness test and the inner write. */
 internal class EpochGuardedCache(
     private val inner: Cache,
     private val id: String,
@@ -395,13 +385,7 @@ internal class EpochGuardedCache(
     }
 }
 
-/**
- * Monotonic per-video epoch counter guarding stream writes after an
- * invalidation. Entries are only created by [bump] and never reclaimed, so a
- * settled sibling cannot make an older still-in-flight extraction look fresh
- * again (its absent-default epoch of 0 would otherwise match its own). The map
- * grows by one Long per invalidated video id.
- */
+/** Monotonic per-video epoch counter guarding stream writes after invalidation; entries are never reclaimed so a settled sibling cannot make an older in-flight extraction look fresh again (the map grows by one Long per invalidated video id). */
 internal class StreamEpochGuard {
     private val epochs = ConcurrentHashMap<String, Long>()
     private val locks = ConcurrentHashMap<String, Any>()
@@ -425,10 +409,10 @@ internal class StreamEpochGuard {
 }
 
 /** Content access restrictions are expected outcomes, not diagnostic incidents. */
-private fun com.hhst.youtubelite.diagnostics.DiagnosticOperation.finishExtractionFailure(failure: Throwable) {
+private fun DiagnosticOperation.finishExtractionFailure(failure: Throwable) {
     val paid = (failure as? PlaybackResolutionException)?.paymentRequired == true
     finish(when {
-        failure is kotlinx.coroutines.CancellationException -> DiagnosticOutcome.CANCELLED
+        failure is CancellationException -> DiagnosticOutcome.CANCELLED
         paid -> DiagnosticOutcome.DEFERRED
         else -> DiagnosticOutcome.FAILURE
     }, reason = if (paid) "payment_required" else null, failure = if (paid) null else failure)

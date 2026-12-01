@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -20,6 +21,7 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.browsePage
 import com.liskovsoft.youtubeapi.videoinfo.V2.homeQuery
 import java.io.File
+import java.net.URLDecoder
 import java.security.MessageDigest
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -168,8 +170,8 @@ class AnonymousBrowserAndroidTest {
         .digest(value.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
     private fun visitorIdHash(value: String): String? = runCatching {
-        val decoded = android.util.Base64.decode(java.net.URLDecoder.decode(value, "UTF-8"),
-            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        val decoded = Base64.decode(URLDecoder.decode(value, "UTF-8"),
+            Base64.URL_SAFE or Base64.NO_WRAP)
         if (decoded.size < 2 || decoded[0].toInt() != 10) null
         else hash(decoded.copyOfRange(2, 2 + (decoded[1].toInt() and 255)).toString(Charsets.UTF_8))
     }.getOrNull()

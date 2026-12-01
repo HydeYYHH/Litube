@@ -7,7 +7,6 @@ import com.hhst.youtubelite.library.data.LibraryScenario
 import com.hhst.youtubelite.library.domain.LibraryAction
 import com.hhst.youtubelite.library.domain.LibraryContent
 import com.hhst.youtubelite.library.presentation.YouViewModel
-import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -59,8 +58,8 @@ class LibraryShelfRetryAndroidTest {
                     chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
                 }.build()
                 val repo = MediaLibraryRepository(MediaClient(transport) {
-                    RequestContext(accountId = "owner", accessToken = "fixture-access", generation = 7)
-                })
+                    catalogAccountContext(7, "owner")
+                }, session = CatalogTestSession { catalogAccountContext(7, "owner") })
                 val store = ViewModelStore()
                 val vm = withContext(Dispatchers.Main.immediate) {
                     YouViewModel(repo, SavedStateHandle(), LibraryScenario.Content, true).also { store.put("you", it) }

@@ -1,16 +1,20 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.datasource
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import com.hhst.youtubelite.extractor.MediaRejection
-import java.io.IOException
 import java.io.EOFException
+import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
-import java.net.SocketTimeoutException
 import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
+import java.util.Locale
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLProtocolException
@@ -28,8 +32,7 @@ internal object PlaybackRecovery {
         var transportFailure = false
         var tlsHandshake = false
         while (cause != null && seen.add(cause)) {
-            // Certificate/identity failures are terminal even if an outer TLS exception
-            // also mentions a closed connection. Only transient disconnects are retried.
+            // Certificate/identity failures are terminal even if an outer TLS exception also mentions a closed connection; only transient disconnects are retried.
             if (cause is CertificateException || cause is SSLPeerUnverifiedException) return null
             if (cause is IOException && cause.message == "MEDIA_SESSION_CHANGED") return Reason.SESSION_CHANGED
             if (cause is IOException && cause.message == "MEDIA_ERROR_BODY") return Reason.INVALID_MEDIA_RESPONSE
@@ -41,7 +44,7 @@ internal object PlaybackRecovery {
                 is UnknownHostException -> transportFailure = true
                 is SSLHandshakeException, is SSLProtocolException -> {
                     tlsHandshake = true
-                    if (cause.message?.lowercase(java.util.Locale.ROOT) in setOf(
+                    if (cause.message?.lowercase(Locale.ROOT) in setOf(
                             "connection closed", "connection closed by peer", "connection reset",
                             "connection reset by peer", "remote host terminated the handshake")) transportFailure = true
                 }
@@ -55,7 +58,7 @@ internal object PlaybackRecovery {
     internal fun classifyHttp(status: Int, url: String): Reason? {
         if (status == 403) return Reason.HTTP_403
         if (status != 404 && status != 410) return null
-        val path = runCatching { java.net.URI(url).path }.getOrNull().orEmpty()
+        val path = runCatching { URI(url).path }.getOrNull().orEmpty()
         val manifest = path.endsWith(".m3u8", true) || path.endsWith(".mpd", true) ||
             path.startsWith("/api/manifest/hls_") || path.startsWith("/api/manifest/dash/")
         return Reason.MANIFEST_UNAVAILABLE.takeIf { manifest }

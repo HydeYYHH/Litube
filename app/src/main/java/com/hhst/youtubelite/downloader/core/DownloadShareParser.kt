@@ -28,7 +28,6 @@ sealed class DownloadShareTarget {
 
 /** Parses share / open-with text into a download target. Does not enqueue. */
 object DownloadShareParser {
-    const val EXTRA_PENDING_PLAYLIST = "download_pending_playlist"
     const val EXTRA_CONSUMED = "download_share_consumed"
 
     private val URL_RE = Regex("""https?://\S+[^\s.,;:!?)]""")
@@ -79,11 +78,7 @@ object DownloadShareParser {
     }
 }
 
-/**
- * Same share delivered twice (onCreate + onNewIntent, or a double tap) must
- * not open two confirm sheets. A later share of the same URL still works
- * after [WINDOW_MS].
- */
+/** Duplicate share within [WINDOW_MS] opens one confirm sheet; a later same-URL share works. */
 object DownloadShareOnce {
     const val WINDOW_MS = 3_000L
 

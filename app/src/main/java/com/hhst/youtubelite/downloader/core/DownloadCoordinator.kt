@@ -334,8 +334,7 @@ class DownloadCoordinator(
     }
 
     /**
-     * URL refresh could not prove the same media object: discard unverified
-     * bytes and fetch the component again.
+     * URL refresh could not prove the same media object: discard unverified bytes and fetch the component again.
      */
     suspend fun reportComponentNeedsRedownload(
         taskId: String,
@@ -377,9 +376,7 @@ class DownloadCoordinator(
     }
 
     /**
-     * Interrupted RUNNING → waiting-system; does not schedule. A still-alive
-     * system job is a restore path; a missing job after force-stop waits for
-     * a later user action.
+     * Interrupted RUNNING → waiting-system; does not schedule. A still-alive system job is a restore path; a missing job after force-stop waits for a later user action.
      */
     suspend fun onProcessRestore() {
         repository.transact {
@@ -916,8 +913,7 @@ class DownloadCoordinator(
                         ),
                     )
                     if (op.recordRemoval) {
-                        // A failed file delete must stay visible and retryable,
-                        // not vanish behind a record that was already dropped.
+                        // A failed file delete must stay visible and retryable, not vanish behind a record that was already dropped.
                         getTask(op.taskId)?.let { task ->
                             if (task.removed) {
                                 updateTask(task.copy(removed = false, updatedAt = clock()))

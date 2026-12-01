@@ -1,35 +1,34 @@
 package com.hhst.youtubelite.shorts
 
-import com.hhst.youtubelite.ui.design.labelResource
-import com.hhst.youtubelite.comments.presentation.bindCommentNotices
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,20 +38,35 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.hhst.youtubelite.App
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.channel.ChannelActivity
 import com.hhst.youtubelite.comments.data.CommentsScenario
 import com.hhst.youtubelite.data.media.ContentSource
-import com.hhst.youtubelite.comments.domain.CommentsOverlay
 import com.hhst.youtubelite.comments.domain.CommentAction
 import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
+import com.hhst.youtubelite.comments.domain.CommentsOverlay
+import com.hhst.youtubelite.comments.domain.CommentsUiState
 import com.hhst.youtubelite.comments.openCommentLink
 import com.hhst.youtubelite.comments.presentation.CommentsPanel
 import com.hhst.youtubelite.comments.presentation.CommentsViewModel
+import com.hhst.youtubelite.comments.presentation.bindCommentNotices
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.core.PipAutoEnter
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.data.media.PlaybackSample
+import com.hhst.youtubelite.data.media.PlaybackWatchReporting
 import com.hhst.youtubelite.data.media.toReportingVideo
+import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.downloader.ui.DownloadSheetActivity
+import com.hhst.youtubelite.extractor.VideoId
 import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.home.domain.FeedMenuKind
-import com.hhst.youtubelite.R
+import com.hhst.youtubelite.music.MusicPlayerActivity
+import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.player.PlaybackSession
 import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.player.engine.LoopMode
@@ -68,76 +82,113 @@ import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
 import com.hhst.youtubelite.saves.presentation.SaveSheetLive
 import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
 import com.hhst.youtubelite.share.ShareGateway
+import com.hhst.youtubelite.shorts.data.ShortsMediaPreloader
 import com.hhst.youtubelite.shorts.data.ShortsScenario
 import com.hhst.youtubelite.shorts.domain.ShortsAction
+import com.hhst.youtubelite.shorts.domain.ShortsContent
+
 import com.hhst.youtubelite.shorts.domain.ShortsMenuAction
 import com.hhst.youtubelite.shorts.domain.ShortsNavigationRequest
 import com.hhst.youtubelite.shorts.domain.ShortsOverlay
+import com.hhst.youtubelite.shorts.presentation.RecentCommentsViewModel
+import com.hhst.youtubelite.shorts.presentation.ShortPlaybackControls
 import com.hhst.youtubelite.shorts.presentation.ShortsDescriptionSheet
 import com.hhst.youtubelite.shorts.presentation.ShortsScreen
 import com.hhst.youtubelite.shorts.presentation.ShortsViewModel
-import com.hhst.youtubelite.shorts.presentation.RecentCommentsViewModel
+import com.hhst.youtubelite.ui.ActivityMediaActionExecutor
+import com.hhst.youtubelite.ui.MediaActionItem
+import com.hhst.youtubelite.ui.MediaActionKind
+import com.hhst.youtubelite.ui.NativeActivity
+import com.hhst.youtubelite.ui.RootExitBackHandler
+import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.NavigationTransitions
+import com.hhst.youtubelite.ui.components.MainTabs
+import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.components.audioTrackLabel
 import com.hhst.youtubelite.ui.design.AppIcon
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
 import com.hhst.youtubelite.ui.design.MenuSheetItem
-import com.hhst.youtubelite.ui.design.MenuSheetLayout
-import kotlinx.coroutines.launch
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.readMotionScale
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.renderNotice
+import com.hhst.youtubelite.watch.WatchActivity
+import com.hhst.youtubelite.watch.presentation.WatchPlayer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-
-import com.hhst.youtubelite.ui.renderNotice
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import org.koin.java.KoinJavaComponent
 
 class ShortsActivity : ComponentActivity() {
-    private var tabNavigation = false
+    private var tabNavigation by mutableStateOf(false)
+    private var tabSignedIn by mutableStateOf(false)
     private var tabBackwards = false
+    private var instantNavigation = false
+    private var navigationPip: PipAutoEnter.Handle? = null
 
-    override fun startActivity(intent: android.content.Intent, options: android.os.Bundle?) {
-        val animatedTab = options == null && intent.component?.packageName == packageName &&
-            intent.getBooleanExtra(com.hhst.youtubelite.ui.NativeActivity.EXTRA_TAB_NAVIGATION, false)
-        val animation = if (animatedTab) {
-            val pair = if (com.hhst.youtubelite.ui.design.readMotionScale(contentResolver) > 0f)
-                com.hhst.youtubelite.ui.NativeActivity.tabAnimations(intent.getBooleanExtra(com.hhst.youtubelite.ui.NativeActivity.EXTRA_TAB_BACKWARD, false))
-            else 0 to 0
-            android.app.ActivityOptions.makeCustomAnimation(this, pair.first, pair.second).toBundle()
-        } else options
-        super.startActivity(intent, animation)
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        if (intent.component?.packageName == packageName && navigationPip == null) {
+            navigationPip = PipAutoEnter.suppressForNavigation(this)
+        }
+        if (intent.component?.className == WatchActivity::class.java.name && !intent.hasExtra(WatchTransition.ORIGIN)) {
+            val id = intent.getStringExtra(WatchActivity.EXTRA_VIDEO_ID)
+            if (id != null) WatchTransition.prepare(window.decorView, id, intent)
+        }
+        val prepared = if (intent.component?.packageName != packageName) options
+        else NavigationTransitions.openOptions(this, intent, options)
+        super.startActivity(intent, prepared)
     }
 
-    private fun tabCloseAnimation(): Pair<Int, Int>? {
-        if (!tabNavigation || isTaskRoot) return null
-        if (com.hhst.youtubelite.ui.design.readMotionScale(contentResolver) <= 0f) return 0 to 0
-        return com.hhst.youtubelite.ui.NativeActivity.tabAnimations(!tabBackwards)
+    @Suppress("DEPRECATION", "OverridingDeprecatedMember")
+    @Deprecated("Deprecated in Java", ReplaceWith("super.startActivityForResult(intent, requestCode, options)"))
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        if (intent.component?.packageName == packageName && navigationPip == null) {
+            navigationPip = PipAutoEnter.suppressForNavigation(this)
+        }
+        val prepared = if (intent.component?.packageName != packageName) options
+        else NavigationTransitions.openOptions(this, intent, options)
+        super.startActivityForResult(intent, requestCode, prepared)
     }
 
     private fun applyTabCloseTransition() {
-        if (Build.VERSION.SDK_INT < 34) return
-        val animation = tabCloseAnimation()
-        if (animation == null) clearOverrideActivityTransition(OVERRIDE_TRANSITION_CLOSE)
-        else overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, animation.first, animation.second)
+        NavigationTransitions.applyPageOpenOverride(this, intent)
+        NavigationTransitions.applyPageCloseOverride(
+            this,
+            instant = instantNavigation,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        tabNavigation = intent.getBooleanExtra(com.hhst.youtubelite.ui.NativeActivity.EXTRA_TAB_NAVIGATION, false)
-        tabBackwards = intent.getBooleanExtra(com.hhst.youtubelite.ui.NativeActivity.EXTRA_TAB_BACKWARD, false)
+        setIntent(intent)
+        tabNavigation = intent.getBooleanExtra(NativeActivity.EXTRA_TAB_NAVIGATION, false)
+        tabSignedIn = intent.getBooleanExtra(MainTabs.EXTRA_TAB_SIGNED_IN, false)
+        tabBackwards = intent.getBooleanExtra(NativeActivity.EXTRA_TAB_BACKWARD, false)
+        instantNavigation = intent.getBooleanExtra(WatchTransition.INSTANT, false)
         applyTabCloseTransition()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("navigation_tab_entry", tabNavigation)
+        outState.putBoolean("navigation_tab_signed_in", tabSignedIn)
         outState.putBoolean("navigation_tab_backward", tabBackwards)
+        outState.putBoolean("navigation_instant_entry", instantNavigation)
         super.onSaveInstanceState(outState)
     }
 
-    @Suppress("DEPRECATION")
     override fun finish() {
-        val animation = if (Build.VERSION.SDK_INT < 34) tabCloseAnimation() else null
-        applyTabCloseTransition()
-        super.finish()
-        if (animation != null) overridePendingTransition(animation.first, animation.second)
+        NavigationTransitions.finishPage(
+            this,
+            isTab = tabNavigation,
+            tabBackwards = tabBackwards,
+            instant = instantNavigation,
+        ) {
+            super.finish()
+        }
     }
 
     lateinit var shortsViewModel: ShortsViewModel
@@ -148,6 +199,8 @@ class ShortsActivity : ComponentActivity() {
         private set
 
     private var commentsScenario = CommentsScenario.Content
+    private var playbackOwner: PlayerViewModel? = null
+    private var startupAt = 0L
     private val commentModels by lazy {
         ViewModelProvider(this, viewModelFactory {
             initializer { RecentCommentsViewModel(createSavedStateHandle()) }
@@ -157,40 +210,58 @@ class ShortsActivity : ComponentActivity() {
 
     val shareGateway: ShareGateway by lazy { ShareGateway(this) }
 
-    private fun launchNavigation(intent: android.content.Intent) {
-        if (com.hhst.youtubelite.data.media.ContentRepositories.fixtures(this.intent))
-            intent.putExtra(com.hhst.youtubelite.data.media.ContentRepositories.EXTRA_FIXTURE_SCENE, true)
+    private fun launchNavigation(intent: Intent) {
+        if (ContentRepositories.fixtures(this.intent))
+            intent.putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true)
         startActivity(intent)
     }
 
     override fun onResume() {
         super.onResume()
+        AppLog.detail(AppLog.Category.PLAYER, "startup.shorts_resumed",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - startupAt))
         applyTabCloseTransition()
+        navigationPip?.restore()
+        navigationPip = null
         // The shorts feed and subscription states are identity-scoped server-side.
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
-            val generation = com.hhst.youtubelite.data.media.MediaSession.snapshot().generation
+        if (!ContentRepositories.fixtures(intent)) {
+            val generation = MediaSession.snapshot().generation
             shortsViewModel.updateSession(generation)
             commentModels.updateSession(generation)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        startupAt = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
+        AppLog.detail(AppLog.Category.PLAYER, "startup.shorts_base",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - startupAt))
         tabNavigation = savedInstanceState?.getBoolean("navigation_tab_entry")
-            ?: intent.getBooleanExtra(com.hhst.youtubelite.ui.NativeActivity.EXTRA_TAB_NAVIGATION, false)
+            ?: intent.getBooleanExtra(NativeActivity.EXTRA_TAB_NAVIGATION, false)
+        tabSignedIn = savedInstanceState?.getBoolean("navigation_tab_signed_in")
+            ?: intent.getBooleanExtra(MainTabs.EXTRA_TAB_SIGNED_IN, false)
         tabBackwards = savedInstanceState?.getBoolean("navigation_tab_backward")
-            ?: intent.getBooleanExtra(com.hhst.youtubelite.ui.NativeActivity.EXTRA_TAB_BACKWARD, false)
+            ?: intent.getBooleanExtra(NativeActivity.EXTRA_TAB_BACKWARD, false)
+        instantNavigation = savedInstanceState?.getBoolean("navigation_instant_entry")
+            ?: intent.getBooleanExtra(WatchTransition.INSTANT, false)
         applyTabCloseTransition()
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
-        if (!fixtures) (application as com.hhst.youtubelite.App).startMediaRuntime()
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
+        val runtimeAt = SystemClock.elapsedRealtime()
+        if (!fixtures) (application as App).startMediaRuntime()
+        AppLog.detail(AppLog.Category.PLAYER, "startup.media_runtime",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - runtimeAt))
+        val playerAt = SystemClock.elapsedRealtime()
+        val player = KoinJavaComponent.getKoin().get<PlayerViewModel>()
+        AppLog.detail(AppLog.Category.PLAYER, "startup.player_view_model",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - playerAt))
+        playbackOwner = player
         if (!fixtures) {
-            val player = org.koin.java.KoinJavaComponent.getKoin().get<PlayerViewModel>()
-            com.hhst.youtubelite.player.PlaybackSession.register(player)
-            org.koin.java.KoinJavaComponent.getKoin()
-                .get<com.hhst.youtubelite.data.media.PlaybackWatchReporting>().attach {
+            PlaybackSession.register(player)
+            KoinJavaComponent.getKoin()
+                .get<PlaybackWatchReporting>().attach {
                     val state = player.uiState.value
-                    com.hhst.youtubelite.data.media.PlaybackSample(state.videoId, player.positionState.value,
+                    PlaybackSample(state.videoId, player.positionState.value,
                         state.durationMs, state.isPlaying, state.discontinuityEpoch)
                 }
         }
@@ -202,11 +273,31 @@ class ShortsActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == ShortsViewModel::class.java)
-                return ShortsViewModel(if (fixtures) ContentSource.fixtureCatalog!!.shorts(scenario, intent.getStringExtra(EXTRA_CHANNEL_ID)) else sources.shorts(startItemId, intent.getStringExtra(EXTRA_CHANNEL_ID)), extras.createSavedStateHandle(), scenario, startItemId, if (fixtures) null else sources.videoActions,
-                    if (fixtures) null else org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.shorts.data.ShortsMediaPreloader>(),
+                val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID)
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.shorts(scenario, channelId) ?: sources.shorts(startItemId, channelId)
+                return ShortsViewModel(repository, extras.createSavedStateHandle(), scenario, startItemId, if (fixtures) null else sources.videoActions,
+                    if (fixtures) null else KoinJavaComponent.getKoin().get<ShortsMediaPreloader>(),
                     if (fixtures) null else sources.saves) as T
             }
         })[ShortsViewModel::class.java]
+        AppLog.detail(AppLog.Category.PLAYER, "startup.shorts_setup",
+            mapOf("duration_ms" to SystemClock.elapsedRealtime() - startupAt))
+        var firstSelection = true
+        lifecycleScope.launch {
+            bindShortsPlayback(lifecycle, shortsViewModel.uiState.combine(KeywordFilters.state) { state, policy ->
+                state.playableItemId(policy.rules)
+            },
+                player::onShortsOpened, {
+                    if (!fixtures) {
+                        if (firstSelection) {
+                            firstSelection = false
+                            AppLog.detail(AppLog.Category.PLAYER, "startup.shorts_selection",
+                                mapOf("duration_ms" to SystemClock.elapsedRealtime() - startupAt))
+                        }
+                        player.openShort(it)
+                    }
+                }, player::onShortsStopped)
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 shortsViewModel.actionNotices.collect { notice ->
@@ -225,11 +316,11 @@ class ShortsActivity : ComponentActivity() {
                             when (request.action) {
                                 FeedMenuAction.Share -> shareGateway.share(request.itemId)
                                 FeedMenuAction.Download -> {
-                                    val item = (shortsViewModel.uiState.value.content as? com.hhst.youtubelite.shorts.domain.ShortsContent.Ready)
+                                    val item = (shortsViewModel.uiState.value.content as? ShortsContent.Ready)
                                         ?.page?.items?.firstOrNull { it.id == request.itemId }
-                                    com.hhst.youtubelite.ui.ActivityMediaActionExecutor(this@ShortsActivity).execute(
-                                        com.hhst.youtubelite.ui.MediaActionItem(request.itemId, item?.title.orEmpty(), item?.author.orEmpty(), item?.artwork.orEmpty()),
-                                        com.hhst.youtubelite.ui.MediaActionKind.Download)
+                                    ActivityMediaActionExecutor(this@ShortsActivity).execute(
+                                        MediaActionItem(request.itemId, item?.title.orEmpty(), item?.author.orEmpty(), item?.artwork.orEmpty()),
+                                        MediaActionKind.Download)
                                 }
                                 else -> Unit
                             }
@@ -240,28 +331,11 @@ class ShortsActivity : ComponentActivity() {
             }
         }
         setAppContent {
-            val playerViewModel: PlayerViewModel = org.koin.compose.koinInject()
-            DisposableEffect(playerViewModel, lifecycle) {
-                val observer = LifecycleEventObserver { _, event ->
-                    when (event) {
-                        Lifecycle.Event.ON_RESUME -> playerViewModel.onShortsOpened()
-                        Lifecycle.Event.ON_PAUSE -> playerViewModel.onShortsStopped()
-                        else -> Unit
-                    }
-                }
-                lifecycle.addObserver(observer)
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) playerViewModel.onShortsOpened()
-                onDispose {
-                    lifecycle.removeObserver(observer)
-                    if (!isChangingConfigurations) playerViewModel.onShortsClosed()
-                }
-            }
+            val playerViewModel = player
             val state by shortsViewModel.uiState.collectAsStateWithLifecycle()
-            shortsViewModel.saveSheet?.let { com.hhst.youtubelite.ui.design.WriteProgressOverlay(it.writes) }
-            // Authoritative engine identity: gates the per-page video slot below.
+            shortsViewModel.saveSheet?.let { WriteProgressOverlay(it.writes) }
             val playerState by playerViewModel.uiState.collectAsStateWithLifecycle()
-            // Shorts menu rows open the shared player dialogs; the window half of
-            // the bridge stays inert because Shorts own their chrome.
+            // Shorts own their chrome, so the window half of the player bridge stays inert.
             var shortsPlayerDialog by remember { mutableStateOf<PlayerDialog?>(null) }
             var descriptionItem by remember { mutableStateOf<String?>(null) }
             var playbackOrderOpen by remember { mutableStateOf(false) }
@@ -290,13 +364,11 @@ class ShortsActivity : ComponentActivity() {
                     ShortsMenuAction.Share -> shareGateway.share(itemId)
                 }
             }
-            // Comments exist only while their panel is open: no per-item model,
-            // and no comment request, is created for a page the user only swipes past.
+            // Comments exist only while their panel is open; swiped-past pages create no model or request.
             val commentItem = (state.overlay as? ShortsOverlay.Comments)?.itemId
             val activeComments = remember(commentItem) { commentItem?.let { commentsFor(it) } }
             if (activeComments != null) commentsViewModel = activeComments
-            // Closing or retargeting the panel cancels the previous model's
-            // in-flight reads; its loaded pages stay for the next open.
+            // Retargeting cancels the previous model's in-flight reads; loaded pages stay for the next open.
             var openTarget by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(commentItem) {
                 val previous = openTarget
@@ -305,7 +377,7 @@ class ShortsActivity : ComponentActivity() {
                     recentCommentModels[previous]?.cancelTransient()
                 }
             }
-            val fallbackComments = remember { kotlinx.coroutines.flow.MutableStateFlow(com.hhst.youtubelite.comments.domain.CommentsUiState()) }
+            val fallbackComments = remember { MutableStateFlow(CommentsUiState()) }
             val commentsState by (activeComments?.uiState ?: fallbackComments).collectAsStateWithLifecycle()
             LaunchedEffect(activeComments) {
                 if (activeComments == null) return@LaunchedEffect
@@ -315,7 +387,7 @@ class ShortsActivity : ComponentActivity() {
                             launchNavigation(ChannelActivity.intent(this@ShortsActivity, request.channelId))
                         }
                         if (request is CommentNavigationRequest.OpenLink) openCommentLink(request.link,
-                            org.koin.java.KoinJavaComponent.getKoin().get<PlayerViewModel>())
+                            KoinJavaComponent.getKoin().get<PlayerViewModel>())
                     }
                 }
             }
@@ -336,14 +408,8 @@ class ShortsActivity : ComponentActivity() {
                         playerState.videoId?.let(shortsViewModel::onPlaybackReady)
                     }
                 }
-                LaunchedEffect(state.currentItemId, lifecycle) {
-                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                        state.currentItemId?.let(playerViewModel::openShort)
-                        kotlinx.coroutines.awaitCancellation()
-                    }
-                }
                 val reporting = remember {
-                    org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.PlaybackWatchReporting>()
+                    KoinJavaComponent.getKoin().get<PlaybackWatchReporting>()
                 }
                 LaunchedEffect(reporting, lifecycle) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -351,56 +417,48 @@ class ShortsActivity : ComponentActivity() {
                             .map { s -> s.currentItemId?.let { s.details[it] } }
                             .distinctUntilChanged()
                             .collect { detail ->
-                                // Unhydrated items keep the previous arming; playback
-                                // attribution stays keyed on the sampler's video id.
+                                // Unhydrated items keep the previous arming; attribution stays keyed on the sampler's video id.
                                 if (detail != null) reporting.publish(detail.toReportingVideo())
                             }
                     }
                 }
             }
-            // Startup telemetry: entry, media prepare and first frame are
-            // logged separately so the seed read (logged by the repository)
-            // can be compared against the media pipeline it must not block.
+            // Startup telemetry: entry, media prepare and first frame log separately so the seed read can be compared against the pipeline it must not block.
             if (!fixtures) {
-                val entryAt = remember { android.os.SystemClock.elapsedRealtime() }
-                // The entry item: the seed when one was passed, otherwise the
-                // first item the feed settles on.
+                val entryAt = remember { SystemClock.elapsedRealtime() }
+                // The entry item: the seed when one was passed, otherwise the first item the feed settles on.
                 var entryItem by remember { mutableStateOf(state.currentItemId) }
                 LaunchedEffect(state.currentItemId) {
                     if (entryItem == null) entryItem = state.currentItemId
                 }
-                val preloader = remember { org.koin.java.KoinJavaComponent.getKoin()
-                    .get<com.hhst.youtubelite.shorts.data.ShortsMediaPreloader>() }
+                val preloader = remember { KoinJavaComponent.getKoin()
+                    .get<ShortsMediaPreloader>() }
                 LaunchedEffect(Unit) {
-                    com.hhst.youtubelite.diagnostics.AppLog.event(
-                        com.hhst.youtubelite.diagnostics.AppLog.Category.PLAYER, "shorts_entry",
+                    AppLog.event(
+                        AppLog.Category.PLAYER, "shorts_entry",
                         mapOf("seeded" to (entryItem != null)))
                 }
                 var preparedLogged by remember { mutableStateOf(false) }
                 LaunchedEffect(playerState.videoId, playerState.prepared, entryItem) {
                     if (!preparedLogged && entryItem != null && playerState.prepared &&
-                        playerState.videoId == com.hhst.youtubelite.extractor.VideoId.parse(entryItem!!)) {
+                        playerState.videoId == VideoId.parse(entryItem!!)) {
                         preparedLogged = true
-                        com.hhst.youtubelite.diagnostics.AppLog.event(
-                            com.hhst.youtubelite.diagnostics.AppLog.Category.PLAYER, "shorts_media_prepared",
-                            mapOf("video_id" to entryItem, "ms" to android.os.SystemClock.elapsedRealtime() - entryAt))
+                        AppLog.event(
+                            AppLog.Category.PLAYER, "shorts_media_prepared",
+                            mapOf("video_id" to entryItem, "ms" to SystemClock.elapsedRealtime() - entryAt))
                     }
                 }
-                // One event per video that reaches its first frame: latency from
-                // selection to frame with the prefetch-hit/cold split the swipe
-                // run reports on. Keyed on the engine's id so a frame that lands
-                // after the pager moved on still counts.
+                // One event per video reaching its first frame, keyed on the engine's id so a late frame still counts.
                 val settleStamps = remember {
                     object : LinkedHashMap<String, Long>(16, 0.75f, true) {
                         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 24
                     }
                 }
                 LaunchedEffect(state.currentItemId) {
-                    state.currentItemId?.let { settleStamps[it] = android.os.SystemClock.elapsedRealtime() }
+                    state.currentItemId?.let { settleStamps[it] = SystemClock.elapsedRealtime() }
                 }
                 val frameLogged = remember { mutableSetOf<String>() }
-                // Collect the state flow directly: a per-video frame must never
-                // be lost to recomposition coalescing during fast swipes.
+                // Collect directly: a per-video frame must never be lost to recomposition coalescing during fast swipes.
                 LaunchedEffect(playerViewModel) {
                     playerViewModel.uiState.collect { s ->
                         val item = s.videoId ?: return@collect
@@ -409,18 +467,22 @@ class ShortsActivity : ComponentActivity() {
                         if (!frameLogged.add(item)) return@collect
                         val warmed = preloader.prefetchedBytes(item)
                         val settledAt = settleStamps[item]
-                        com.hhst.youtubelite.diagnostics.AppLog.event(
-                            com.hhst.youtubelite.diagnostics.AppLog.Category.PLAYER, "shorts_first_frame",
+                        AppLog.event(
+                            AppLog.Category.PLAYER, "shorts_first_frame",
                             mapOf("video_id" to item,
-                                "ms" to (settledAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: -1L),
+                                "ms" to (settledAt?.let { SystemClock.elapsedRealtime() - it } ?: -1L),
                                 "mode" to if (warmed > 0) "prefetch" else "cold", "prefetch_bytes" to warmed,
                                 "entry" to (item == entryItem),
                                 "settled" to (item == shortsViewModel.uiState.value.currentItemId)))
                     }
                 }
             }
-            val feedPage = (state.content as? com.hhst.youtubelite.shorts.domain.ShortsContent.Ready)?.page
+            val feedPage = (state.content as? ShortsContent.Ready)?.page
             val saveSheetOpen = shortsViewModel.saveSheet?.state?.collectAsStateWithLifecycle()?.value != null
+            RootExitBackHandler(
+                enabled = state.overlay == ShortsOverlay.None && !saveSheetOpen &&
+                    shortsPlayerDialog == null && descriptionItem == null && !playbackOrderOpen,
+            )
             val lifecycleState by lifecycle.currentStateFlow.collectAsStateWithLifecycle(
                 lifecycle = lifecycle, minActiveState = Lifecycle.State.CREATED,
             )
@@ -433,20 +495,22 @@ class ShortsActivity : ComponentActivity() {
                     playerState.videoId?.let(shortsViewModel::onPlaybackEnded)
                 }
             }
-            ShortsScreen(state, shortsViewModel::onAction, Modifier.fillMaxSize(),
+            ShortsScreen(state, shortsViewModel::onAction, Modifier.fillMaxSize()
+                .mainTabSwipe(MainTab.Shorts, tabSignedIn, enabled = tabNavigation &&
+                    state.overlay == ShortsOverlay.None && !saveSheetOpen &&
+                    shortsPlayerDialog == null && descriptionItem == null && !playbackOrderOpen) {
+                    MainTabs.intent(this, it, tabSignedIn)?.let(::launchNavigation)
+                },
                 videoContent = if (fixtures) null else { itemId ->
-                    // Only the short the engine actually loaded may render; every
-                    // other page keeps its cover, so a stale frame can never leak
-                    // into a new page while the next one resolves.
+                    // Only the engine-loaded short may render; others keep their cover so a stale frame can't leak.
                     if (playerState.videoId == itemId) {
-                        // Shorts owns loading/error feedback, including the swipe gate.
-                        com.hhst.youtubelite.watch.presentation.WatchPlayer(Modifier.fillMaxSize(), { finish() },
+                        WatchPlayer(Modifier.fillMaxSize(), { finish() },
                             pip = true, showPipLoadingIndicator = false)
                     }
                 },
                 playbackControls = if (fixtures) null else { itemId, active ->
                     if (playerState.videoId == itemId) {
-                        com.hhst.youtubelite.shorts.presentation.ShortPlaybackControls(
+                        ShortPlaybackControls(
                             playing = playerState.isPlaying,
                             active = active,
                             paused = playerState.shortPausedByUser || playerState.ended,
@@ -549,7 +613,7 @@ class ShortsActivity : ComponentActivity() {
         }
     }
 
-    private val boundCommentModels = mutableMapOf<String, kotlinx.coroutines.Job>()
+    private val boundCommentModels = mutableMapOf<String, Job>()
 
     private fun commentsFor(itemId: String): CommentsViewModel {
         val model = commentModels.getOrCreate(itemId) { createComments(itemId, it) }
@@ -561,27 +625,31 @@ class ShortsActivity : ComponentActivity() {
         return model
     }
 
-    private fun createComments(itemId: String, state: androidx.lifecycle.SavedStateHandle): CommentsViewModel {
+    private fun createComments(itemId: String, state: SavedStateHandle): CommentsViewModel {
         return CommentsViewModel(
-            if (com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) ContentSource.fixtureCatalog!!.comments(commentsScenario)
-            else org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>().comments(),
+            ContentSource.fixtureCatalog?.takeIf { ContentRepositories.fixtures(intent) }?.comments(commentsScenario)
+                ?: KoinJavaComponent.getKoin().get<ContentRepositories>().comments(),
             state,
             itemId,
         )
     }
 
     override fun onDestroy() {
+        navigationPip?.restore()
+        navigationPip = null
+        if (!isChangingConfigurations) playbackOwner?.onShortsClosed()
+        playbackOwner = null
         boundCommentModels.values.forEach { it.cancel() }
         boundCommentModels.clear()
         super.onDestroy()
     }
 
     private fun downloadShort(itemId: String) {
-        val item = (shortsViewModel.uiState.value.content as? com.hhst.youtubelite.shorts.domain.ShortsContent.Ready)
+        val item = (shortsViewModel.uiState.value.content as? ShortsContent.Ready)
             ?.page?.items?.firstOrNull { it.id == itemId }
-        com.hhst.youtubelite.ui.ActivityMediaActionExecutor(this).execute(
-            com.hhst.youtubelite.ui.MediaActionItem(itemId, item?.title.orEmpty(), item?.author.orEmpty(), item?.artwork.orEmpty()),
-            com.hhst.youtubelite.ui.MediaActionKind.Download,
+        ActivityMediaActionExecutor(this).execute(
+            MediaActionItem(itemId, item?.title.orEmpty(), item?.author.orEmpty(), item?.artwork.orEmpty()),
+            MediaActionKind.Download,
         )
     }
 
@@ -614,7 +682,7 @@ class ShortsActivity : ComponentActivity() {
         else -> null
     }
 
-    @androidx.compose.runtime.Composable
+    @Composable
     private fun shortsMenuLabel(action: ShortsMenuAction, state: PlayerUiState): String = when (action) {
         ShortsMenuAction.Description -> stringResource(R.string.video_description)
         ShortsMenuAction.SaveToPlaylist -> stringResource(R.string.save_to_playlist)
@@ -629,8 +697,7 @@ class ShortsActivity : ComponentActivity() {
         ShortsMenuAction.PlaybackSpeed -> stringResource(R.string.info_playback_speed) + " · " + PlayerUi.speedLabel(state.speed)
         ShortsMenuAction.PlaybackOrder -> stringResource(PlayerUi.loopLabelRes(state.loopMode))
         ShortsMenuAction.Quality -> {
-            // Same real-value chain as the info dialog: pinned label, else what is on
-            // screen, else the auto mode itself.
+            // Same chain as the info dialog: pinned label, else on-screen, else auto.
             val current = state.qualityLabel ?: PlayerUi.playingQuality(state.activeQuality, state.videoHeight)
                 ?: stringResource(R.string.player_quality_auto)
             stringResource(R.string.player_info_quality) + " · " + current

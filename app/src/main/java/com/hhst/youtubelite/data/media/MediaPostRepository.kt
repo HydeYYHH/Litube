@@ -15,14 +15,16 @@ import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.hhst.youtubelite.watch.domain.VideoRating
 import com.liskovsoft.youtubeapi.videoinfo.V2.ActionState
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
+import com.liskovsoft.youtubeapi.videoinfo.V2.ChannelTabKind
+import com.liskovsoft.youtubeapi.videoinfo.V2.ChannelHandle
+import com.liskovsoft.youtubeapi.videoinfo.V2.CatalogCursor
+import com.liskovsoft.youtubeapi.videoinfo.V2.PreparedPost
 import com.liskovsoft.youtubeapi.videoinfo.V2.PostCommand
 import com.liskovsoft.youtubeapi.videoinfo.V2.PostItem
 import com.liskovsoft.youtubeapi.videoinfo.V2.PostPoll
-import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
 import com.liskovsoft.youtubeapi.videoinfo.V2.ReadResult
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadChannel
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadChannelPosts
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadPost
 import com.liskovsoft.youtubeapi.videoinfo.V2.performPostCommand
 import com.liskovsoft.youtubeapi.videoinfo.V2.updatedPost
@@ -30,8 +32,10 @@ import kotlinx.coroutines.CancellationException
 
 /** Parsing lives in MSC common; this repository only maps shared PostItem rows onto the app's post domain. */
 class MediaPostRepository(private val client: MediaClient,
-    private val webContext: (RequestContext) -> RequestContext? = { it.takeIf { it.webSession?.signedIn == true } },
-) : PostRepository, PostActions {
+    coreSession: () -> AccountSession = MediaSession::coreSession,
+) : PostRepository, PostActions, OpenedChannelPostsReader {
+    private val reads = MscCatalogReads(client, coreSession)
+    private data class PostsRoute(val channelId: String)
     private class Entry(var post: PostItem? = null, var readSequence: Long = 0, var revision: Long = 0)
     private data class ReadTicket(val id: String, val entry: Entry, val sequence: Long,
         val revision: Long, val source: PostItem?)
@@ -70,26 +74,27 @@ class MediaPostRepository(private val client: MediaClient,
         }
     }
 
-    override suspend fun channelPosts(channelId: String): ChannelPostsPage = client.readIdempotent { context, http ->
-        // Posts are public WEB content; the OAuth TV client exposes no Posts tab.
-        val publicContext = context.anonymous()
-        val resolved = resolveChannel(channelId, publicContext, http)
-        val first = loadChannel(resolved, publicContext, http = http).requireValue()
-        val tab = first.page.tabs.firstOrNull { it.title.equals("Posts", true) || it.title.equals("Community", true) }
-            ?: return@readIdempotent ChannelPostsPage(emptyList())
-        val page = loadChannelPosts(tab.browseId ?: resolved, publicContext, params = tab.params, http = http).requireValue()
-        ChannelPostsPage(page.posts.map { it.summary() }, page.nextKey)
+    override suspend fun channelPosts(channelId: String): ChannelPostsPage = reads.read { _, http, scope ->
+        val page = scope.catalog.channel(channelId, ChannelTabKind.POSTS, http).requireValue()
+        ChannelPostsPage(page.items.mapNotNull { it.post?.withPreparedAuthor()?.summary() }, scope.issue(PostsRoute(channelId), page.next))
     }
 
-    override suspend fun channelPostsNext(channelId: String, cursor: String): ChannelPostsPage = client.readIdempotent { context, http ->
-        val page = loadChannelPosts(channelId, context.anonymous(), continuation = cursor, http = http).requireValue()
-        ChannelPostsPage(page.posts.map { it.summary() }, page.nextKey)
+    override suspend fun channelPosts(channelId: String, opened: ChannelHandle): ChannelPostsPage =
+        reads.read { _, http, scope ->
+            val page = scope.catalog.channel(opened, ChannelTabKind.POSTS, http).requireValue()
+            ChannelPostsPage(page.items.mapNotNull { it.post?.withPreparedAuthor()?.summary() }, scope.issue(PostsRoute(channelId), page.next))
+        }
+
+    override suspend fun channelPostsNext(channelId: String, cursor: String): ChannelPostsPage = reads.read { _, http, scope ->
+        val route = PostsRoute(channelId)
+        val owned = scope.cursor(route, cursor, CatalogCursor::class.java)
+        val page = scope.catalog.next(owned, http).requireValue()
+        ChannelPostsPage(page.items.mapNotNull { it.post?.withPreparedAuthor()?.summary() }, scope.issue(route, page.next))
     }
 
-    override suspend fun post(identity: PostIdentity): PostDetail? = client.readIdempotent { context, http ->
+    override suspend fun post(identity: PostIdentity): PostDetail? = reads.read { context, http, scope ->
         val ticket = beginRead(context.generation, identity.postId)
-        val page = loadPost(identity.postId, webContext(context) ?: context.anonymous(), http).requireValue()
-        val post = page.posts.firstOrNull { it.postId == identity.postId } ?: return@readIdempotent null
+        val post = scope.catalog.post(identity.postId, http).requireValue().withPreparedAuthor()
         rememberRead(ticket, post)
         post.detail(identity.channelId)
     }
@@ -139,9 +144,10 @@ class MediaPostRepository(private val client: MediaClient,
         var first = true
         val confirmed = client.desiredStateWrites.setState<PostItem?>("post:${identity.postId}", stateName, expected,
             retryUnknownState = false,
+            invalidateKeys = { false },
             write = { native, http ->
                 if (!native.signedIn) throw SignInRequiredException()
-                val web = webContext(native) ?: throw PostAuthorizationRequiredException()
+                val web = native
                 val source = if (first) {
                     first = false
                     beginRead(native.generation, identity.postId).also { ticket = it }.source
@@ -151,14 +157,13 @@ class MediaPostRepository(private val client: MediaClient,
                 val (command, updated) = select(post)
                 if (command == null && post.authorizationRequired) throw PostAuthorizationRequiredException()
                 val reply = performPostCommand(command, web, http).requireValue()
-                // A post-rating update cannot acknowledge a poll feedback command.
-                // Ambiguous poll replies are verified against a fresh selection snapshot.
+                // A post-rating update cannot acknowledge a poll feedback command; ambiguous poll replies are verified against a fresh selection snapshot.
                 val acknowledged = if (stateName == "poll" && !reply.confirmed) null else updatedPost(reply, updated)
                 DesiredStateAttempt(if (acknowledged != null) reply.copy(state = ActionState.CONFIRMED) else reply,
                     acknowledged ?: updated)
             },
             observe = { native, http ->
-                val web = webContext(native) ?: throw PostAuthorizationRequiredException()
+                val web = native
                 val response = loadPost(identity.postId, web, http)
                 if (!response.ok) ReadResult(error = response.error) else {
                     val observed = response.value!!.posts.firstOrNull { it.postId == identity.postId }
@@ -169,8 +174,8 @@ class MediaPostRepository(private val client: MediaClient,
             onConfirmed = { value -> rememberMutation(requireNotNull(ticket), requireNotNull(value)) })
         requireNotNull(confirmed).detail(identity.channelId)
     } catch (error: MediaException) {
+        if (error.failure.code == "session_changed") throw CancellationException("Session changed")
         if (error.failure.kind == RequestFailure.AUTH) {
-            if (error.failure.code == "session_changed") throw CancellationException("Session changed")
             throw PostAuthorizationRequiredException()
         }
         throw error
@@ -195,3 +200,9 @@ private fun PostPoll.data() = PostPollData(choices.map {
 private fun PostItem.summary() = PostSummary(PostIdentity(authorId.orEmpty(), postId),
     PostAuthor(authorId.orEmpty(), author.orEmpty(), authorAvatar.orEmpty()),
     published.orEmpty(), text.orEmpty(), images, likes.orEmpty(), replies.orEmpty(), poll?.data())
+
+private fun PreparedPost.withPreparedAuthor(): PostItem = post.copy(
+    authorId = author.channelId ?: post.authorId,
+    author = author.name ?: post.author,
+    authorAvatar = author.avatar?.select(96, 96)?.url,
+)

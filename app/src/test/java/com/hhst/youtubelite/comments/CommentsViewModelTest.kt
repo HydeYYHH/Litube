@@ -1,27 +1,40 @@
 package com.hhst.youtubelite.comments
 
-import com.hhst.youtubelite.watch.domain.VideoRating
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.comments.data.CommentsScenario
 import com.hhst.youtubelite.comments.data.FixtureCommentsRepository
 import com.hhst.youtubelite.comments.domain.CommentAction
+import com.hhst.youtubelite.comments.domain.CommentActions
+import com.hhst.youtubelite.comments.domain.CommentAuthor
 import com.hhst.youtubelite.comments.domain.CommentMenuAction
+import com.hhst.youtubelite.comments.domain.CommentMutation
 import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
+import com.hhst.youtubelite.comments.domain.CommentReply
 import com.hhst.youtubelite.comments.domain.CommentSort
+import com.hhst.youtubelite.comments.domain.CommentTarget
+import com.hhst.youtubelite.comments.domain.CommentThread
 import com.hhst.youtubelite.comments.domain.CommentsContent
 import com.hhst.youtubelite.comments.domain.CommentsOverlay
 import com.hhst.youtubelite.comments.domain.CommentsPage
 import com.hhst.youtubelite.comments.domain.CommentsRepository
 import com.hhst.youtubelite.comments.presentation.CommentsViewModel
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.post.data.FixturePostCommentsRepository
+import com.hhst.youtubelite.post.domain.PostAuthorizationRequiredException
+import com.hhst.youtubelite.post.domain.PostIdentity
+import com.hhst.youtubelite.watch.domain.VideoRating
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -31,32 +44,32 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.core.AppNotice
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CommentsViewModelTest {
-    @Test fun authorizationRefreshPublishesLoadedPagesTogetherAndKeepsRepliesAndDraft() = runTest {
-        val author = com.hhst.youtubelite.comments.domain.CommentAuthor("Reader", "", "")
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val models = mutableListOf<CommentsViewModel>()
+    @Test fun authorizationRefreshKeepsLoadedParentsAndDraftWithoutKeepingUnissuedReplies() = runTest {
+        val author = CommentAuthor("Reader", "", "")
+        val gate = CompletableDeferred<Unit>()
         var refreshing = false
         val repository = object : CommentsRepository {
-            override suspend fun comments(target: com.hhst.youtubelite.comments.domain.CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
+            override suspend fun comments(target: CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
                 if (refreshing) gate.await()
                 val n = if (cursor == null) 1 else 2
-                return CommentsPage("2", listOf(com.hhst.youtubelite.comments.domain.CommentThread("c$n", author, "", "Comment $n", "1", 1,
-                    replies = if (refreshing) emptyList() else listOf(com.hhst.youtubelite.comments.domain.CommentReply("r$n", author, "", "Reply", "1")))),
+                return CommentsPage("2", listOf(CommentThread("c$n", author, "", "Comment $n", "1", 1,
+                    replies = if (refreshing) emptyList() else listOf(CommentReply("r$n", author, "", "Reply", "1")))),
                     if (n == 1) "second" else null)
             }
         }
-        val target = com.hhst.youtubelite.comments.domain.CommentTarget.Post(com.hhst.youtubelite.post.domain.PostIdentity("studio", "post"))
-        val vm = CommentsViewModel(repository, SavedStateHandle(), target)
+        val target = CommentTarget.Post(PostIdentity("studio", "post"))
+        val vm = CommentsViewModel(repository, SavedStateHandle(), target).also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c2"))
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("Keep draft"))
-        val before = vm.uiState.value.content
+        val before = (vm.uiState.value.content as CommentsContent.Ready).copy(nextCursor = null)
         refreshing = true
         vm.refreshAuthorization()
         runCurrent()
@@ -66,7 +79,7 @@ class CommentsViewModelTest {
         advanceUntilIdle()
         val ready = vm.uiState.value.content as CommentsContent.Ready
         assertEquals(listOf("c1", "c2"), ready.threads.map { it.id })
-        assertEquals("r2", ready.threads[1].replies.single().id)
+        assertTrue(ready.threads[1].replies.isEmpty())
         assertEquals(setOf("c2"), vm.uiState.value.expanded)
         assertEquals("Keep draft", vm.uiState.value.draft)
         assertTrue(vm.uiState.value.overlay is CommentsOverlay.Composer)
@@ -74,21 +87,21 @@ class CommentsViewModelTest {
     }
 
     @Test fun submittingAfterPostAuthorizationWaitsForFreshActionTokens() = runTest {
-        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val ready = CompletableDeferred<Unit>()
         var refresh = false
         var writes = 0
-        val repository = object : CommentsRepository, com.hhst.youtubelite.comments.domain.CommentActions {
-            override suspend fun comments(target: com.hhst.youtubelite.comments.domain.CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
+        val repository = object : CommentsRepository, CommentActions {
+            override suspend fun comments(target: CommentTarget, sort: CommentSort, cursor: String?): CommentsPage {
                 if (refresh) ready.await()
                 return CommentsPage("", emptyList(), null)
             }
-            override suspend fun perform(request: CommentNavigationRequest): com.hhst.youtubelite.comments.domain.CommentMutation {
+            override suspend fun perform(request: CommentNavigationRequest): CommentMutation {
                 writes++
-                return com.hhst.youtubelite.comments.domain.CommentMutation()
+                return CommentMutation()
             }
         }
-        val target = com.hhst.youtubelite.comments.domain.CommentTarget.Post(com.hhst.youtubelite.post.domain.PostIdentity("studio", "post"))
-        val vm = CommentsViewModel(repository, SavedStateHandle(), target)
+        val target = CommentTarget.Post(PostIdentity("studio", "post"))
+        val vm = CommentsViewModel(repository, SavedStateHandle(), target).also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("Ready after authorization"))
@@ -106,15 +119,15 @@ class CommentsViewModelTest {
 
     @Test fun postAuthorizationKeepsTheComposerDraftAndRefreshDoesNotSubmitIt() = runTest {
         var writes = 0
-        val repository = object : CommentsRepository by com.hhst.youtubelite.post.data.FixturePostCommentsRepository(),
-            com.hhst.youtubelite.comments.domain.CommentActions {
-            override suspend fun perform(request: CommentNavigationRequest): com.hhst.youtubelite.comments.domain.CommentMutation {
+        val repository = object : CommentsRepository by FixturePostCommentsRepository(),
+            CommentActions {
+            override suspend fun perform(request: CommentNavigationRequest): CommentMutation {
                 writes++
-                throw com.hhst.youtubelite.post.domain.PostAuthorizationRequiredException()
+                throw PostAuthorizationRequiredException()
             }
         }
-        val target = com.hhst.youtubelite.comments.domain.CommentTarget.Post(com.hhst.youtubelite.post.domain.PostIdentity("studio", "post"))
-        val vm = CommentsViewModel(repository, SavedStateHandle(), target)
+        val target = CommentTarget.Post(PostIdentity("studio", "post"))
+        val vm = CommentsViewModel(repository, SavedStateHandle(), target).also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("Keep this comment"))
@@ -131,11 +144,11 @@ class CommentsViewModelTest {
     }
 
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
-    @After fun cleanup() { Dispatchers.resetMain() }
+    @After fun cleanup() { models.forEach(CommentsViewModel::dispose); Dispatchers.resetMain() }
 
     @Test fun startupDefersCommentReadsUntilReleasedAndUsesTheCurrentVideo() = runTest {
         val repository = GatedActions()
-        val vm = CommentsViewModel(repository, SavedStateHandle(), "first", loadOnStart = false)
+        val vm = CommentsViewModel(repository, SavedStateHandle(), "first", loadOnStart = false).also(models::add)
         vm.selectVideo("second")
         vm.refreshSession()
         advanceUntilIdle()
@@ -149,26 +162,26 @@ class CommentsViewModelTest {
 
     @Test fun explicitCommentInteractionDoesNotWaitForPlayback() = runTest {
         val repository = GatedActions()
-        val vm = CommentsViewModel(repository, SavedStateHandle(), "bunny", loadOnStart = false)
+        val vm = CommentsViewModel(repository, SavedStateHandle(), "bunny", loadOnStart = false).also(models::add)
         vm.onAction(CommentAction.Retry)
         advanceUntilIdle()
         assertEquals(1, repository.loadCalls)
         assertTrue(vm.uiState.value.content is CommentsContent.Ready)
     }
 
-    private class GatedActions : com.hhst.youtubelite.comments.domain.CommentActions,
+    private class GatedActions : CommentActions,
         CommentsRepository by FixtureCommentsRepository() {
         val requests = mutableListOf<CommentNavigationRequest>()
-        private val gates = ArrayDeque<kotlinx.coroutines.CompletableDeferred<Unit>>()
-        var loadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
-        fun nextGate() = kotlinx.coroutines.CompletableDeferred<Unit>().also { gates.add(it) }
-        override suspend fun perform(request: CommentNavigationRequest): com.hhst.youtubelite.comments.domain.CommentMutation {
+        private val gates = ArrayDeque<CompletableDeferred<Unit>>()
+        var loadGate: CompletableDeferred<Unit>? = null
+        fun nextGate() = CompletableDeferred<Unit>().also { gates.add(it) }
+        override suspend fun perform(request: CommentNavigationRequest): CommentMutation {
             requests += request
             gates.removeFirst().await()
-            return com.hhst.youtubelite.comments.domain.CommentMutation()
+            return CommentMutation()
         }
         var loadCalls = 0
-        override suspend fun comments(target: com.hhst.youtubelite.comments.domain.CommentTarget,
+        override suspend fun comments(target: CommentTarget,
             sort: CommentSort, cursor: String?): CommentsPage {
             loadCalls++
             loadGate?.let { it.await() }
@@ -177,11 +190,11 @@ class CommentsViewModelTest {
     }
 
     private fun repository(block: suspend (String?, CommentSort) -> CommentsPage) = object : CommentsRepository {
-        override suspend fun comments(target: com.hhst.youtubelite.comments.domain.CommentTarget, sort: CommentSort, cursor: String?) = block(cursor, sort)
+        override suspend fun comments(target: CommentTarget, sort: CommentSort, cursor: String?) = block(cursor, sort)
     }
 
     @Test fun firstPageLoadsTheLocalFixture() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         assertEquals(CommentsContent.Loading, vm.uiState.value.content)
         advanceUntilIdle()
         val ready = vm.uiState.value.content as CommentsContent.Ready
@@ -191,7 +204,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun newestSortRefetchesAndKeepsExpandedThreads() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         val topFirst = (vm.uiState.value.content as CommentsContent.Ready).threads.first().id
         vm.onAction(CommentAction.ToggleReplies("c3"))
@@ -206,7 +219,7 @@ class CommentsViewModelTest {
 
     @Test fun selectingTheActiveSortDoesNotRefetch() = runTest {
         var calls = 0
-        val vm = CommentsViewModel(repository { _, _ -> calls++; FixtureCommentsRepository().comments("bunny", CommentSort.Top, null) }, SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(repository { _, _ -> calls++; FixtureCommentsRepository().comments("bunny", CommentSort.Top, null) }, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.SelectSort(CommentSort.Top))
         advanceUntilIdle()
@@ -214,7 +227,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun paginationAppendsPagesUntilTheFixtureEnds() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         assertTrue((vm.uiState.value.content as CommentsContent.Ready).loadingMore)
@@ -234,7 +247,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun paginationFailureKeepsTheLoadedPageAndRetryRecovers() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(com.hhst.youtubelite.comments.data.CommentsScenario.LoadMoreError), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(CommentsScenario.LoadMoreError), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         advanceUntilIdle()
@@ -246,11 +259,11 @@ class CommentsViewModelTest {
 
     @Test fun disabledAndEmptyAndErrorStatesAreDistinct() = runTest {
         for ((scenario, expected) in listOf(
-            com.hhst.youtubelite.comments.data.CommentsScenario.Disabled to CommentsContent.Disabled,
-            com.hhst.youtubelite.comments.data.CommentsScenario.Empty to CommentsContent.Empty,
-            com.hhst.youtubelite.comments.data.CommentsScenario.Error to CommentsContent.Failed,
+            CommentsScenario.Disabled to CommentsContent.Disabled,
+            CommentsScenario.Empty to CommentsContent.Empty,
+            CommentsScenario.Error to CommentsContent.Failed,
         )) {
-            val vm = CommentsViewModel(FixtureCommentsRepository(scenario), SavedStateHandle(), "bunny")
+            val vm = CommentsViewModel(FixtureCommentsRepository(scenario), SavedStateHandle(), "bunny").also(models::add)
             advanceUntilIdle()
             assertEquals(expected, vm.uiState.value.content)
         }
@@ -261,7 +274,7 @@ class CommentsViewModelTest {
         val vm = CommentsViewModel(repository { _, _ ->
             if (fail) throw IOException("offline")
             FixtureCommentsRepository().comments("bunny", CommentSort.Top, null)
-        }, SavedStateHandle(), "bunny")
+        }, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         assertEquals(CommentsContent.Failed, vm.uiState.value.content)
         fail = false
@@ -272,7 +285,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun interactionsEmitTypedRequestsAndNeverChangeContent() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         val expectations = listOf(
             CommentAction.LikeThread("c1") to CommentNavigationRequest.LikeComment("bunny", "c1", VideoRating.Like, VideoRating.None),
@@ -295,7 +308,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun composerSubmitsTypedTextWithoutFakingAPostedComment() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         assertEquals(CommentsOverlay.Composer(), vm.uiState.value.overlay)
@@ -337,7 +350,7 @@ class CommentsViewModelTest {
                 )
             })
         }
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.OpenThreadMenu("c1"))
         assertEquals(CommentNavigationRequest.OpenCommentMenu("bunny", "c1"), vm.navigationRequests.first())
@@ -364,7 +377,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun publicCommentsNeverExposeOwnerOnlyMenuRows() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         assertEquals(
             listOf(CommentMenuAction.Reply, CommentMenuAction.Report),
@@ -383,7 +396,7 @@ class CommentsViewModelTest {
 
     @Test fun sortAndExpansionSurviveRecreation() = runTest {
         val handle = SavedStateHandle()
-        val vm = CommentsViewModel(FixtureCommentsRepository(), handle, "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), handle, "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.SelectSort(CommentSort.Newest))
         vm.onAction(CommentAction.ToggleReplies("c2"))
@@ -394,7 +407,7 @@ class CommentsViewModelTest {
             FixtureCommentsRepository(),
             SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }),
             "ignored",
-        )
+        ).also(models::add)
         assertEquals(CommentSort.Newest, restored.uiState.value.sort)
         assertEquals(setOf("c4"), restored.uiState.value.expanded)
         advanceUntilIdle()
@@ -403,7 +416,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun toggleRepliesOnlyExpandsExistingThreads() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c9"))
         assertTrue("c9" in vm.uiState.value.expanded)
@@ -413,12 +426,12 @@ class CommentsViewModelTest {
 
     @Test fun recreatingTheModelRestoresLoadedPagesBeforePublishingTheList() = runTest {
         val handle = SavedStateHandle()
-        val vm = CommentsViewModel(FixtureCommentsRepository(), handle, "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), handle, "bunny").also(models::add)
         advanceUntilIdle()
         repeat(2) { vm.onAction(CommentAction.LoadMore); advanceUntilIdle() }
         val expected = vm.uiState.value.content
         val restored = CommentsViewModel(FixtureCommentsRepository(),
-            SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }), "ignored")
+            SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }), "ignored").also(models::add)
         advanceUntilIdle()
         assertEquals(expected, restored.uiState.value.content)
         assertEquals("5.2K", restored.uiState.value.total)
@@ -427,11 +440,11 @@ class CommentsViewModelTest {
     @Test fun changingSortCancelsPaginationAndStartsWithTheNewFirstPage() = runTest {
         var cancelled = false
         val repo = repository { cursor, sort ->
-            if (cursor != null) try { kotlinx.coroutines.awaitCancellation() }
+            if (cursor != null) try { awaitCancellation() }
             finally { cancelled = true }
             FixtureCommentsRepository().comments("bunny", sort, cursor)
         }
-        val vm = CommentsViewModel(repo, SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(repo, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.LoadMore)
         runCurrent()
@@ -443,7 +456,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun threadAndReplyMenusKeepTheThreadAndCommentIdentitiesApart() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.OpenThreadMenu("c1"))
         assertEquals(CommentsOverlay.ThreadMenu("c1"), vm.uiState.value.overlay)
@@ -476,7 +489,7 @@ class CommentsViewModelTest {
     }
 
     @Test fun closingTheMenuKeepsThePanelExpansionAndLoadedPages() = runTest {
-        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.ToggleReplies("c1"))
         vm.onAction(CommentAction.OpenThreadMenu("c1"))
@@ -489,32 +502,32 @@ class CommentsViewModelTest {
 
     @Test fun openMenuSurvivesSavedStateReconstruction() = runTest {
         val handle = SavedStateHandle()
-        val vm = CommentsViewModel(FixtureCommentsRepository(), handle, "bunny")
+        val vm = CommentsViewModel(FixtureCommentsRepository(), handle, "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.OpenReplyMenu("c2", "c2r1"))
         var restored = CommentsViewModel(
             FixtureCommentsRepository(),
             SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }),
             "ignored",
-        )
+        ).also(models::add)
         assertEquals(CommentsOverlay.ReplyMenu("c2", "c2r1"), restored.uiState.value.overlay)
         vm.onAction(CommentAction.CloseMenu)
         restored = CommentsViewModel(
             FixtureCommentsRepository(),
             SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }),
             "ignored",
-        )
+        ).also(models::add)
         assertEquals(CommentsOverlay.None, restored.uiState.value.overlay)
     }
 
     @Test fun postSubmissionsRetainBothChannelAndPostIdentityAcrossRecreation() = runTest {
-        val target = com.hhst.youtubelite.comments.domain.CommentTarget.Post(com.hhst.youtubelite.post.domain.PostIdentity("studio", "post-2"))
+        val target = CommentTarget.Post(PostIdentity("studio", "post-2"))
         val handle = SavedStateHandle()
-        val vm = CommentsViewModel(com.hhst.youtubelite.post.data.FixturePostCommentsRepository(), handle, target)
+        val vm = CommentsViewModel(FixturePostCommentsRepository(), handle, target).also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("A post reply"))
-        val restored = CommentsViewModel(com.hhst.youtubelite.post.data.FixturePostCommentsRepository(), handle, "wrong-video")
+        val restored = CommentsViewModel(FixturePostCommentsRepository(), handle, "wrong-video").also(models::add)
         advanceUntilIdle()
         restored.onAction(CommentAction.SubmitDraft)
         val request = restored.navigationRequests.first()
@@ -524,17 +537,17 @@ class CommentsViewModelTest {
     }
 
     private fun actionsRepository(block: suspend (CommentNavigationRequest) -> Unit) = object :
-        CommentsRepository by FixtureCommentsRepository(), com.hhst.youtubelite.comments.domain.CommentActions {
-        override suspend fun perform(request: CommentNavigationRequest): com.hhst.youtubelite.comments.domain.CommentMutation {
+        CommentsRepository by FixtureCommentsRepository(), CommentActions {
+        override suspend fun perform(request: CommentNavigationRequest): CommentMutation {
             block(request)
-            return com.hhst.youtubelite.comments.domain.CommentMutation()
+            return CommentMutation()
         }
     }
 
     @Test fun postingKeepsDraftUntilConfirmedAndRejectsDuplicateSubmission() = runTest {
-        val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
         var calls = 0
-        val vm = CommentsViewModel(actionsRepository { calls++; reply.await() }, SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(actionsRepository { calls++; reply.await() }, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("Keep this draft"))
@@ -554,7 +567,7 @@ class CommentsViewModelTest {
     @Test fun failedPostingPreservesEditorAndDraftAcrossRecreation() = runTest {
         val saved = SavedStateHandle()
         val repository = actionsRepository { throw IOException("offline") }
-        val vm = CommentsViewModel(repository, saved, "bunny")
+        val vm = CommentsViewModel(repository, saved, "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("Do not discard"))
@@ -564,14 +577,14 @@ class CommentsViewModelTest {
         assertEquals("Do not discard", vm.uiState.value.draft)
         assertTrue(vm.uiState.value.overlay is CommentsOverlay.Composer)
         assertTrue(vm.actionNotices.first() is AppNotice.Failure)
-        val restored = CommentsViewModel(repository, saved, "bunny")
+        val restored = CommentsViewModel(repository, saved, "bunny").also(models::add)
         assertEquals("Do not discard", restored.uiState.value.draft)
         assertTrue(restored.uiState.value.overlay is CommentsOverlay.Composer)
     }
 
     @Test fun changingVideoCancelsPendingCommentWithoutChangingTheNewPanel() = runTest {
-        val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val vm = CommentsViewModel(actionsRepository { reply.await() }, SavedStateHandle(), "bunny")
+        val reply = CompletableDeferred<Unit>()
+        val vm = CommentsViewModel(actionsRepository { reply.await() }, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.Compose)
         vm.onAction(CommentAction.DraftChanged("Old video"))
@@ -589,7 +602,7 @@ class CommentsViewModelTest {
         val vm = CommentsViewModel(repository { _, sort ->
             val page = FixtureCommentsRepository().comments("bunny", CommentSort.Top, null)
             if (sort == CommentSort.Newest) page.copy(sortFallback = true) else page
-        }, SavedStateHandle(), "bunny")
+        }, SavedStateHandle(), "bunny").also(models::add)
         advanceUntilIdle()
         vm.onAction(CommentAction.SelectSort(CommentSort.Newest))
         advanceUntilIdle()
@@ -601,7 +614,7 @@ class CommentsViewModelTest {
 
     @Test fun changingSessionDropsTheComposerDraftAndOldRestoreDepth() = runTest {
         val state = SavedStateHandle()
-        val model = CommentsViewModel(FixtureCommentsRepository(), state, "bunny")
+        val model = CommentsViewModel(FixtureCommentsRepository(), state, "bunny").also(models::add)
         advanceUntilIdle()
         model.onAction(CommentAction.Compose)
         model.onAction(CommentAction.DraftChanged("Private draft"))
@@ -619,7 +632,7 @@ class CommentsViewModelTest {
         val actions = GatedActions()
         val notices = mutableListOf<AppNotice>()
         val gate1 = actions.nextGate()
-        val vm = CommentsViewModel(actions, SavedStateHandle(), "bunny")
+        val vm = CommentsViewModel(actions, SavedStateHandle(), "bunny").also(models::add)
         backgroundScope.launch { vm.actionNotices.collect { notices.add(it) } }
         advanceUntilIdle()
         vm.onAction(CommentAction.OpenThreadMenu("c1"))

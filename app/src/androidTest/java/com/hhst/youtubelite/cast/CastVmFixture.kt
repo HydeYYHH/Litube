@@ -1,6 +1,8 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.cast
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.cast.protocol.CastDeviceAuth
 import com.hhst.youtubelite.cast.protocol.CastV2Channel
@@ -42,8 +44,7 @@ internal object CastVmFixture {
             5 to nonce, 6 to 1L, 7 to bundle)
     }
     fun context(): SSLContext {
-        // receiver.p12 uses the legacy PKCS12 MAC/PBE encoding supported by API 24–28.
-        // Its TLS certificate and key match tls.der; this is test material only.
+        // receiver.p12 uses the legacy PKCS12 MAC/PBE encoding supported by API 24–28; its TLS certificate and key match tls.der — test material only.
         val store = KeyStore.getInstance("PKCS12")
         store.load(bytes("receiver.p12").inputStream(), "vm-fixture".toCharArray())
         val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())

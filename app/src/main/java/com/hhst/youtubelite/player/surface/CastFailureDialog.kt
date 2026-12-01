@@ -2,7 +2,7 @@ package com.hhst.youtubelite.player.surface
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.widget.Toast
+import com.hhst.youtubelite.ui.showMessage
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -26,6 +27,7 @@ import com.hhst.youtubelite.ui.components.AppTextButton
 @Composable
 internal fun CastFailureDialog(report: CastFailureReport, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
     val title = stringResource(R.string.cast_failed)
     val copied = stringResource(R.string.copied)
     AppAlertDialog(
@@ -46,7 +48,7 @@ internal fun CastFailureDialog(report: CastFailureReport, onDismiss: () -> Unit)
             AppTextButton(onClick = {
                 context.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText(title, report.text))
-                Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
+                view.showMessage(copied)
             }, modifier = Modifier.testTag("cast-failure-copy")) { Text(stringResource(R.string.copy_all)) }
         },
         dismissButton = {

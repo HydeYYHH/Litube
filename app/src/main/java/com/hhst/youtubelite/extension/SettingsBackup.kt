@@ -3,9 +3,12 @@ package com.hhst.youtubelite.extension
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
 import com.hhst.youtubelite.downloader.core.DownloadPrefs
+import com.hhst.youtubelite.downloader.core.DownloadSettings
+import com.hhst.youtubelite.ui.components.MainTab
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -24,6 +27,8 @@ data class SettingsBackupData(
     val preferences: Map<String, Boolean>? = null,
     val hapticStrength: Int? = null,
     val download: DownloadBackupData? = null,
+    val firstScreen: String? = null,
+    val keywordFilterTerms: List<String>? = null,
 )
 
 object SettingsBackup {
@@ -39,6 +44,8 @@ object SettingsBackup {
             version = VERSION,
             preferences = manager.allPreferences(),
             hapticStrength = manager.hapticStrength(),
+            firstScreen = manager.firstScreen().name,
+            keywordFilterTerms = manager.keywordFilterTerms(),
             download = DownloadBackupData(
                 wifiOnly = downloadPrefs.wifiOnly(),
                 maxConnections = downloadPrefs.maxConnections(),
@@ -59,12 +66,18 @@ object SettingsBackup {
             require(preferences.values.all { it.strictBoolean() != null })
         }
         root["hapticStrength"]?.takeUnless { it is JsonNull }?.let { require(it.integerIn(0..100)) }
+        root["keywordFilterTerms"]?.takeUnless { it is JsonNull }?.let { terms ->
+            require(terms is JsonArray && terms.all { it.strictString() != null })
+        }
+        root["firstScreen"]?.takeUnless { it is JsonNull }?.let { screen ->
+            require(MainTab.entries.any { it.name == screen.strictString() })
+        }
         root["download"]?.takeUnless { it is JsonNull }?.let { download ->
             require(download is JsonObject)
             download["wifiOnly"]?.takeUnless { it is JsonNull }?.let { require(it.strictBoolean() != null) }
             download["maxConnections"]?.takeUnless { it is JsonNull }?.let {
-                require(it.integerIn(com.hhst.youtubelite.downloader.core.DownloadSettings.MIN_CONNECTIONS..
-                    com.hhst.youtubelite.downloader.core.DownloadSettings.MAX_CONNECTIONS))
+                require(it.integerIn(DownloadSettings.MIN_CONNECTIONS..
+                    DownloadSettings.MAX_CONNECTIONS))
             }
             download["defaultQuality"]?.takeUnless { it is JsonNull }?.let {
                 require(it.strictString()?.length in 1..32)
@@ -89,12 +102,15 @@ object SettingsBackup {
         try {
             require(data.schema == SCHEMA && data.version == VERSION) { "invalid_settings_schema" }
             require(data.hapticStrength == null || data.hapticStrength in 0..100) { "invalid_haptic_strength" }
-            data.download?.maxConnections?.let {
-                require(it in com.hhst.youtubelite.downloader.core.DownloadSettings.MIN_CONNECTIONS..
-                    com.hhst.youtubelite.downloader.core.DownloadSettings.MAX_CONNECTIONS) { "invalid_connection_count" }
+            val firstScreen = data.firstScreen?.let { name ->
+                requireNotNull(MainTab.entries.firstOrNull { it.name == name }) { "invalid_first_screen" }
             }
-            if (data.preferences != null || data.hapticStrength != null)
-                manager.importPreferences(data.preferences.orEmpty(), data.hapticStrength)
+            data.download?.maxConnections?.let {
+                require(it in DownloadSettings.MIN_CONNECTIONS..
+                    DownloadSettings.MAX_CONNECTIONS) { "invalid_connection_count" }
+            }
+            if (data.preferences != null || data.hapticStrength != null || firstScreen != null || data.keywordFilterTerms != null)
+                manager.importPreferences(data.preferences.orEmpty(), data.hapticStrength, firstScreen, data.keywordFilterTerms)
             data.download?.let { download ->
                 download.wifiOnly?.let { downloadPrefs.setWifiOnly(it) }
                 download.maxConnections?.let { downloadPrefs.setMaxConnections(it) }

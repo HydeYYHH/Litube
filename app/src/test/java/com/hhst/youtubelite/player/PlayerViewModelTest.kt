@@ -1,49 +1,57 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player
 
+import com.hhst.youtubelite.data.media.signInTestAccount
+
 import android.content.ContextWrapper
 import android.view.SurfaceView
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.cast.CastController
 import com.hhst.youtubelite.cast.CastUiState
 import com.hhst.youtubelite.cast.DlnaController
 import com.hhst.youtubelite.cast.DlnaEngine
 import com.hhst.youtubelite.cast.protocol.CastV2Session
+import com.hhst.youtubelite.content.KeywordFilterRules
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.data.media.MemoryAuthStore
+import com.hhst.youtubelite.diagnostics.PlaybackFailureReport
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.MemoryPrefStore
 import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.extractor.VideoId
 import com.hhst.youtubelite.player.engine.CastSource
+import com.hhst.youtubelite.music.domain.MusicMetadata
 import com.hhst.youtubelite.player.engine.LoopMode
 import com.hhst.youtubelite.player.engine.PlaybackApi
 import com.hhst.youtubelite.player.engine.PlaybackSnapshot
+import com.hhst.youtubelite.player.engine.QualityUnavailableException
 import com.hhst.youtubelite.player.service.PlaybackCommandRouter
 import com.hhst.youtubelite.player.surface.GestureMath.GestureZone
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccessToken
-import com.liskovsoft.youtubeapi.videoinfo.V2.Account
-import com.liskovsoft.youtubeapi.videoinfo.V2.AccountToken
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
-import com.liskovsoft.youtubeapi.videoinfo.V2.HttpRequest
-import com.liskovsoft.youtubeapi.videoinfo.V2.SignInClient
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
 import com.yinnho.upnpcast.DLNACast
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -63,6 +71,398 @@ class PlayerViewModelTest {
     private lateinit var preferences: ExtensionManager
     private lateinit var cast: CastController
     private var previousCommandHandler: PlaybackCommandRouter.Handler? = null
+
+
+    @Test fun explicitPlayNextFromPlainWatchDoesNotRequireTheCurrentVideoInSavedQueue() = runTest {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        val plays = engine.playCalls.size
+        viewModel.onQueueAddNext(QueueItem(shortsId, title = "Requested next song",
+            music = MusicMetadata()))
+        assertEquals("Queue edits must not restart the current video", plays, engine.playCalls.size)
+        viewModel.onNext()
+        assertEquals("The explicit next intent must be playable", shortsId, VideoId.parse(engine.playCalls.last()))
+    }
+
+    @Test fun appendDuringExplicitVideoPlaylistKeepsTheRemainingPlaylistBeforeTheAppend() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(listOf(QueueItem(watchId, title = "Playlist first"),
+            QueueItem(shortsId, title = "Playlist second")))
+        engine.settle(watchId)
+        val plays = engine.playCalls.size
+        viewModel.onQueueAdd(QueueItem("ccccccccccc", title = "Appended last"))
+        assertEquals(plays, engine.playCalls.size)
+        viewModel.onNext()
+        assertEquals("Appending must keep the next playlist item", shortsId, VideoId.parse(engine.playCalls.last()))
+        engine.settle(shortsId)
+        viewModel.onNext()
+        assertEquals("The appended item follows the remaining list", "ccccccccccc", VideoId.parse(engine.playCalls.last()))
+    }
+
+    @Test fun playNextBindsToActualPlainPlaybackRatherThanTheSavedCursor() = runTest {
+        bindViewModel()
+        queue.setEnabled(true)
+        queue.add(QueueItem("ccccccccccc", title = "Saved cursor"))
+        viewModel.onQueueEntry("ccccccccccc")
+        engine.settle("ccccccccccc")
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        assertNull(viewModel.uiState.value.queueEntryId)
+        viewModel.onQueueAddNext(QueueItem(shortsId, title = "Requested next"))
+        viewModel.onNext()
+        assertEquals("Explicit next must follow the actual current playback", shortsId, VideoId.parse(engine.playCalls.last()))
+    }
+
+    @Test fun unrelatedPlaybackKeepsSavedCursorWithoutShowingItAsNowPlaying() = runTest {
+        bindViewModel()
+        queue.setEnabled(true)
+        queue.add(QueueItem(watchId, watchUrl, "Queued"))
+        viewModel.onQueueEntry(watchId)
+        engine.settle(watchId)
+        assertEquals(watchId, viewModel.uiState.value.queueEntryId)
+        viewModel.openVideo(shortsId)
+        engine.settle(shortsId)
+        assertEquals(watchId, queue.state.value.currentEntryId)
+        assertNull(viewModel.uiState.value.queueEntryId)
+        queue.add(QueueItem("ccccccccccc", title = "Later"))
+        assertNull(viewModel.uiState.value.queueEntryId)
+        viewModel.onQueueEntry(watchId)
+        engine.settle(watchId)
+        assertEquals(watchId, viewModel.uiState.value.queueEntryId)
+        assertEquals(watchId, VideoId.parse(engine.playCalls.last()))
+    }
+
+    @Test fun duplicateMusicOccurrencesAndOwnerChangesKeepTheActualEntryBinding() = runTest {
+        var owner = QueueOwner.DEVICE
+        val identity = MutableStateFlow(0L)
+        bindViewModel(ownerProvider = { owner }, identity = identity)
+        val metadata = MusicMetadata()
+        viewModel.startPlaylist(listOf(QueueItem(watchId, title = "Song", entryId = "one", music = metadata),
+            QueueItem(watchId, title = "Song", entryId = "two", music = metadata)))
+        engine.settle(watchId)
+        assertEquals("one", viewModel.uiState.value.queueEntryId)
+        viewModel.onQueueEntry("two")
+        engine.settle(watchId)
+        assertEquals("two", viewModel.uiState.value.queueEntryId)
+        owner = QueueOwner.account("other")
+        identity.value += 1
+        assertNull(viewModel.uiState.value.queueEntryId)
+        assertEquals(watchId, viewModel.uiState.value.videoId)
+    }
+
+    @Test fun mixedQueueUsesOneEngineAndRestartsEachRepeatedSongOccurrence() = runTest {
+        bindViewModel()
+        val metadata = MusicMetadata()
+        viewModel.startPlaylist(listOf(
+            QueueItem(watchId, title = "Song", entryId = "one", music = metadata),
+            QueueItem(watchId, title = "Song", entryId = "two", music = metadata),
+            QueueItem(shortsId, title = "Video", entryId = "three")))
+        engine.settle(watchId)
+        assertEquals(metadata, viewModel.uiState.value.music)
+        viewModel.skipToNext()
+        assertEquals("two", viewModel.uiState.value.queueEntryId)
+        assertTrue(engine.playCalls.last().endsWith("&t=0"))
+        engine.settle(watchId)
+        viewModel.skipToNext()
+        assertEquals(shortsId, VideoId.parse(engine.playCalls.last()))
+        assertNull(viewModel.uiState.value.music)
+        // Continuous queue playback keeps the selected Song presentation.
+        assertTrue(engine.audioOnlyEnabled)
+    }
+
+
+    private fun mixedProgram() = listOf(
+        QueueItem(watchId, title = "First song", entryId = "song-a",
+            music = MusicMetadata()),
+        QueueItem(shortsId, title = "Ordinary video", entryId = "plain-b"),
+        QueueItem("ccccccccccc", title = "Last song", entryId = "song-c",
+            music = MusicMetadata()))
+
+    @Test fun explicitLibraryVideoSelectionLeavesTheExistingMixedMusicPresentation() = runTest {
+        bindViewModel()
+        preferences.setEnabled(PreferenceKeys.MUSIC_AUDIO_ONLY, true)
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.onQueueEntry("plain-b", preserveMusicPlayer = false)
+        engine.settle(shortsId)
+        assertFalse(viewModel.uiState.value.isMusicPlayer)
+        assertFalse(engine.audioOnlyEnabled)
+        assertTrue(engine.outputVisible)
+        assertEquals("plain-b", viewModel.uiState.value.queueEntryId)
+        assertNull(queue.state.value.items.single { it.entryId == "plain-b" }.music)
+    }
+
+    @Test fun explicitLibrarySelectionAfterReplacingTheMusicQueueUsesEachEntryKind() = runTest {
+        bindViewModel()
+        preferences.setEnabled(PreferenceKeys.MUSIC_AUDIO_ONLY, true)
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        queue.clear()
+        queue.add(QueueItem(shortsId, title = "New video", entryId = "new-video"))
+        viewModel.onQueueEntry("new-video", preserveMusicPlayer = false)
+        engine.settle(shortsId)
+        assertFalse(viewModel.uiState.value.isMusicPlayer)
+        assertFalse(engine.audioOnlyEnabled)
+        assertEquals("new-video", viewModel.uiState.value.queueEntryId)
+        queue.add(QueueItem(watchId, title = "New song", entryId = "new-song",
+            music = MusicMetadata()))
+        viewModel.onQueueEntry("new-song", preserveMusicPlayer = false)
+        engine.settle(watchId)
+        assertTrue(viewModel.uiState.value.isMusicPlayer)
+        assertTrue(engine.audioOnlyEnabled)
+        assertEquals("new-song", viewModel.uiState.value.queueEntryId)
+    }
+
+    @Test fun mixedMusicQueueKeepsSongOutputWithoutChangingVideoIdentity() = runTest {
+        bindViewModel()
+        preferences.setEnabled(PreferenceKeys.MUSIC_AUDIO_ONLY, true)
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.onQueueEntry("plain-b")
+        engine.settle(shortsId)
+        assertNull(queue.state.value.items.single { it.entryId == "plain-b" }.music)
+        assertNull(viewModel.uiState.value.music)
+        assertEquals("plain-b", viewModel.uiState.value.queueEntryId)
+        assertTrue(engine.audioOnlyEnabled)
+        assertFalse(engine.outputVisible)
+        assertEquals("song-c", viewModel.previewMusicNeighbor(true)?.entryId)
+        assertEquals("song-a", viewModel.previewMusicNeighbor(false)?.entryId)
+    }
+
+    @Test fun mixedMusicQueueKeepsVideoModeAcrossDifferentItems() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.onMusicVideoView(true)
+        viewModel.skipToNext()
+        engine.settle(shortsId)
+        assertTrue(viewModel.uiState.value.musicVideoView)
+        assertFalse(engine.audioOnlyEnabled)
+        assertTrue(engine.outputVisible)
+        viewModel.playMusicNeighbor("song-c", forward = true)
+        engine.settle("ccccccccccc")
+        assertTrue(viewModel.uiState.value.musicVideoView)
+        assertTrue(engine.outputVisible)
+        assertEquals("song-c", viewModel.uiState.value.queueEntryId)
+    }
+
+    @Test fun aPlainVideoInsideMusicCanChangeModeAndSwitchBackToSong() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.skipToNext()
+        engine.settle(shortsId)
+        viewModel.onMusicVideoView(true)
+        assertTrue(viewModel.uiState.value.musicVideoView)
+        assertFalse(engine.audioOnlyEnabled)
+        viewModel.onMusicVideoView(false)
+        assertFalse(viewModel.uiState.value.musicVideoView)
+        assertTrue(engine.audioOnlyEnabled)
+        viewModel.playMusicNeighbor("song-c", forward = true)
+        engine.settle("ccccccccccc")
+        assertFalse(viewModel.uiState.value.musicVideoView)
+        assertTrue(engine.audioOnlyEnabled)
+    }
+
+    @Test fun directVideoEntryLeavesTheMixedMusicPresentationAtItsCurrentPosition() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.skipToNext()
+        engine.settle(shortsId, 42_000L)
+        viewModel.openVideo(shortsId)
+        assertFalse(engine.audioOnlyEnabled)
+        assertTrue(engine.outputVisible)
+        assertNull(viewModel.previewMusicNeighbor(true))
+        assertEquals(42_000L, engine.reloadPositions.last())
+    }
+
+    @Test fun plainVideoCompletionContinuesInsideTheMusicProgram() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.skipToNext()
+        engine.settle(shortsId)
+        engine.finish()
+        runCurrent()
+        assertEquals("ccccccccccc", VideoId.parse(engine.playCalls.last()))
+        assertEquals("song-c", viewModel.uiState.value.queueEntryId)
+        assertTrue(engine.audioOnlyEnabled)
+    }
+
+    @Test fun musicResumeCanRestoreThePlainVideoOccurrenceInItsSavedProgram() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(mixedProgram())
+        engine.settle(watchId)
+        viewModel.skipToNext()
+        engine.settle(shortsId)
+        engine.stop()
+        assertTrue(viewModel.resumeMusicPlayer())
+        assertEquals(shortsId, VideoId.parse(engine.playCalls.last()))
+        assertEquals("plain-b", viewModel.uiState.value.queueEntryId)
+        assertTrue(engine.audioOnlyEnabled)
+    }
+
+    @Test fun aProgramStartedWithAnOrdinaryVideoStillUsesTheVideoPlayer() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(mixedProgram().drop(1))
+        engine.settle(shortsId)
+        assertFalse(engine.audioOnlyEnabled)
+        assertTrue(engine.outputVisible)
+        assertNull(viewModel.previewMusicNeighbor(true))
+    }
+
+    @Test fun musicLinkSubmitsItsStartPositionBeforePreparation() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(
+            listOf(QueueItem(watchId, title = "Song", music = MusicMetadata())),
+            startSeconds = 60L,
+        )
+        assertEquals(60_000L, VideoId.startPositionMs(engine.playCalls.single()))
+        assertEquals(watchId, engine.snapshot.value.videoId)
+        assertFalse(engine.snapshot.value.prepared)
+    }
+
+    @Test fun closedMusicOpensTheSameVideoWithAFreshSourceAndPlayIntent() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(listOf(QueueItem(watchId, title = "Song",
+            music = MusicMetadata())))
+        engine.settle(watchId, 5_000L)
+        viewModel.onMiniClose()
+        assertFalse(viewModel.uiState.value.visible)
+        viewModel.openVideo(watchId)
+        assertEquals(listOf(0L), engine.reloadPositions)
+        assertNull(viewModel.uiState.value.music)
+        assertFalse(engine.audioOnlyEnabled)
+        assertTrue(engine.snapshot.value.userWantsPlay)
+    }
+
+    @Test fun anActivePausedSongKeepsItsPositionAndPauseWhenOpenedAsVideo() = runTest {
+        bindViewModel()
+        viewModel.startPlaylist(listOf(QueueItem(watchId, title = "Song",
+            music = MusicMetadata())))
+        engine.settle(watchId, 5_000L)
+        engine.pause()
+        viewModel.openVideo(watchId)
+        assertEquals(listOf(5_000L), engine.reloadPositions)
+        assertNull(viewModel.uiState.value.music)
+        assertFalse(engine.snapshot.value.userWantsPlay)
+    }
+
+    @Test fun clearingMusicQueueCannotFallThroughToWatchRecommendations() = runTest {
+        var relatedRequests = 0
+        bindViewModel(nextVideo = { relatedRequests++; shortsId })
+        viewModel.startPlaylist(
+            listOf(QueueItem(watchId, title = "Song", music = MusicMetadata())),
+        )
+        engine.settle(watchId)
+        viewModel.onQueueClear()
+        engine.finish()
+        runCurrent()
+        assertEquals(0, relatedRequests)
+        assertEquals(1, engine.playCalls.size)
+    }
+
+    @Test fun changingFiltersUpdatesQueueNavigationAndStopsNewlyBlockedMetadata() = runTest {
+        val original = KeywordFilters.state.value.rules
+        try {
+            bindViewModel()
+            queue.setEnabled(true)
+            queue.add(QueueItem(watchId, watchUrl, "Allowed first"))
+            queue.add(QueueItem(shortsId, VideoId.watchUrl(shortsId), "Blocked second"))
+            val last = "ccccccccccc"
+            queue.add(QueueItem(last, VideoId.watchUrl(last), "Allowed last"))
+            viewModel.openVideo(watchId)
+            engine.metadata("Allowed first", "Safe author", listOf("Visible caption", "Blocked caption"))
+            engine.settle(watchId)
+            KeywordFilters.update(KeywordFilterRules(true, listOf("blocked")))
+            runCurrent()
+            assertEquals(listOf(watchId, last), viewModel.uiState.value.queueItems.map { it.videoId })
+            assertEquals(listOf("Visible caption"), viewModel.subtitleCuesState.value)
+            viewModel.skipToNext()
+            assertEquals(VideoId.watchUrl(last), engine.playCalls.last())
+            engine.metadata("Allowed last", "Safe author", listOf("Visible caption", "Blocked caption"))
+            runCurrent()
+            assertEquals(listOf("Visible caption"), viewModel.subtitleCuesState.value)
+            engine.metadata("Blocked late metadata", "Safe author")
+            runCurrent()
+            assertEquals(listOf(watchId), viewModel.uiState.value.queueItems.map { it.videoId })
+            assertFalse(viewModel.uiState.value.visible)
+            assertEquals("", viewModel.uiState.value.title)
+            assertNull(viewModel.uiState.value.author)
+            assertEquals(1, engine.stopCalls)
+            assertFalse(engine.snapshot.value.userWantsPlay)
+            KeywordFilters.update(KeywordFilterRules())
+            runCurrent()
+            assertEquals(3, viewModel.uiState.value.queueItems.size)
+            assertEquals(2, engine.playCalls.size)
+        } finally { KeywordFilters.update(original) }
+    }
+
+    @Test fun filteringHiddenPausedPlaybackClearsTheRetainedEngineSource() = runTest {
+        filterHiddenPlayback(casting = false)
+    }
+
+    @Test fun filteringHiddenPausedCastingEndsItsReceiverAndDoesNotResumeFromALateEcho() = runTest {
+        filterHiddenPlayback(casting = true)
+    }
+
+    private fun TestScope.filterHiddenPlayback(casting: Boolean) {
+        val original = KeywordFilters.state.value.rules
+        try {
+            KeywordFilters.update(KeywordFilterRules())
+            bindViewModel()
+            viewModel.openVideo(watchId)
+            engine.settle(watchId)
+            engine.metadata("Blocked retained title", "Allowed author")
+            if (casting) installChromecastSession()
+            engine.pause()
+            viewModel.onMiniClose()
+            runCurrent()
+            assertFalse(viewModel.uiState.value.visible)
+            assertFalse(engine.snapshot.value.userWantsPlay)
+            assertEquals(watchId, engine.snapshot.value.videoId)
+            assertTrue(engine.snapshot.value.prepared)
+
+            engine.beforeStop = {
+                engine.metadata("Blocked retained title", "Allowed author", listOf("Late old cue"))
+            }
+            KeywordFilters.update(KeywordFilterRules(true, listOf("blocked")))
+            runCurrent()
+
+            assertEquals(1, engine.stopCalls)
+            assertNull(engine.snapshot.value.videoId)
+            assertFalse(engine.snapshot.value.prepared)
+            assertEquals("", viewModel.uiState.value.title)
+            assertFalse(viewModel.uiState.value.casting)
+            assertNull(cast.state.value.linkUrl)
+            val pending = cast.javaClass.getDeclaredField("currentSession").apply { isAccessible = true }.get(cast)
+            assertNull(pending)
+            if (casting) {
+                cast.onSessionEnded!!.invoke()
+                cast.onSessionFailed!!.invoke()
+                runCurrent()
+                assertEquals(0, engine.resumeCalls)
+                assertEquals(1, engine.stopCalls)
+            }
+        } finally {
+            KeywordFilters.update(original)
+        }
+    }
+
+    @Test fun anUnsupportedExplicitQualityShowsFeedbackAndPreservesCurrentPlayback() {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        engine.settle(watchId, 12_000)
+        val previous = engine.snapshot.value
+        engine.qualityUnavailable = true
+        viewModel.onQuality("2160p")
+        assertEquals("This quality is not supported on this device", viewModel.hintState.value)
+        assertEquals(previous, engine.snapshot.value)
+        assertTrue(engine.snapshot.value.isPlaying)
+        assertNull(engine.snapshot.value.error)
+    }
 
     @Before
     fun setMainDispatcher() {
@@ -128,7 +528,7 @@ class PlayerViewModelTest {
     @Test fun dismissedFailureStaysClosedUntilAnotherFailureAndCanBeReopened() {
         bindViewModel()
         viewModel.openVideo(watchId)
-        val report = com.hhst.youtubelite.diagnostics.PlaybackFailureReport("first", watchId, "Failed", "diagnostics")
+        val report = PlaybackFailureReport("first", watchId, "Failed", "diagnostics")
         engine.fail(report)
         assertTrue(viewModel.uiState.value.failureDialogVisible)
         viewModel.dismissPlaybackFailure()
@@ -160,7 +560,7 @@ class PlayerViewModelTest {
     }
 
     @Test fun pausedOrReplacedPlaybackRejectsDelayedNativeAutoplay() {
-        val answer = kotlinx.coroutines.CompletableDeferred<String?>()
+        val answer = CompletableDeferred<String?>()
         bindViewModel { answer.await() }
         viewModel.openVideo(watchId)
         engine.settle(watchId)
@@ -262,7 +662,6 @@ class PlayerViewModelTest {
     private val watchId = "watchAAAAA1"
     private val shortsId = "shortszzzz1"
     private val watchUrl = "https://www.youtube.com/watch?v=$watchId"
-    private val shortsUrl = "https://m.youtube.com/shorts/$shortsId"
 
     @Test fun attachingToAnAlreadyPreparedEngineInitializesNavigationBeforeCollecting() {
         bindViewModel(prepared = true)
@@ -279,8 +678,10 @@ class PlayerViewModelTest {
         identity: Flow<Long>? = null,
         ownerProvider: (() -> QueueOwner)? = null,
         dlna: DlnaController? = null,
+        sleepClockMs: () -> Long = System::currentTimeMillis,
         nextVideo: (suspend (String) -> String?)? = null,
     ) {
+        if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
         engine = FakeEngine()
         if (prepared) engine.settle(watchId)
         val cache = MemJsonCache()
@@ -288,9 +689,9 @@ class PlayerViewModelTest {
         queue = if (ownerProvider != null) QueueRepository(cache, ownerProvider) else QueueRepository(cache)
         preferences = ExtensionManager(MemoryPrefStore())
         viewModel = if (identity == null) {
-            PlayerViewModel(engine, queue, preferences, cache, cast, dlna = dlna, nextVideo = nextVideo)
+            PlayerViewModel(engine, queue, preferences, cache, cast, dlna = dlna, nextVideo = nextVideo, sleepClockMs = sleepClockMs)
         } else {
-            PlayerViewModel(engine, queue, preferences, cache, cast, dlna = dlna, nextVideo = nextVideo, identityChanges = identity)
+            PlayerViewModel(engine, queue, preferences, cache, cast, dlna = dlna, nextVideo = nextVideo, identityChanges = identity, sleepClockMs = sleepClockMs)
         }
     }
 
@@ -361,17 +762,9 @@ class PlayerViewModelTest {
         assertEquals(listOf(watchUrl), engine.playCalls)
     }
 
-    @Test fun recoveringCredentialsActivatesTheAccountQueueWithoutRestartingPlayback() {
-        val originalFactory = MediaSession.tokenFactory
-        try {
+    @Test fun signingInActivatesTheAccountQueueWithoutRestartingPlayback() {
+                try {
             MediaSession.initialize(MemoryAuthStore())
-            val http = object : HttpClient {
-                override fun execute(request: HttpRequest) =
-                    HttpReply(200, """{"access_token":"recovered","expires_in":3600}""", emptyMap())
-            }
-            MediaSession.tokenFactory = { initial, client -> AccountToken(initial, client, http) }
-            MediaSession.completeSignIn(SignInClient("id", "secret", "device"), AccessToken("", "refresh", 0),
-                listOf(Account("owner", "Owner", "", "", true, false, null)))
             val generation = MediaSession.snapshot().generation
             bindViewModel(ownerProvider = {
                 val context = MediaSession.snapshot()
@@ -386,9 +779,9 @@ class PlayerViewModelTest {
             assertTrue(viewModel.uiState.value.hasPrevious)
             val plays = engine.playCalls.toList()
 
-            MediaSession.freshContext()
+            signInTestAccount()
 
-            assertEquals(generation, MediaSession.snapshot().generation)
+            assertTrue(MediaSession.snapshot().generation > generation)
             assertEquals(QueueOwner.account("owner"), viewModel.uiState.value.queueOwner)
             assertTrue(viewModel.uiState.value.queueItems.isEmpty())
             assertFalse(viewModel.uiState.value.hasPrevious)
@@ -398,7 +791,6 @@ class PlayerViewModelTest {
             assertEquals(plays, engine.playCalls)
         } finally {
             if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
-            MediaSession.tokenFactory = originalFactory
             MediaSession.initialize(MemoryAuthStore())
         }
     }
@@ -476,6 +868,31 @@ class PlayerViewModelTest {
         assertTrue(engine.snapshot.value.ended)
     }
 
+    @Test fun reopeningAClosedVideoResumesItsPreparedSource() {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        engine.settle(watchId, 42_000)
+        viewModel.enterMiniPlayer()
+        viewModel.onMiniClose()
+        assertFalse(engine.snapshot.value.isPlaying)
+        viewModel.openVideo(watchId)
+        assertTrue(viewModel.uiState.value.visible)
+        assertTrue(engine.snapshot.value.isPlaying)
+        assertEquals(42_000L, engine.snapshot.value.positionMs)
+        assertEquals(listOf(watchUrl), engine.playCalls)
+    }
+
+    @Test fun reopeningAClosedVideoWithExplicitZeroResumesAtZero() {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        engine.settle(watchId, 42_000)
+        viewModel.onMiniClose()
+        viewModel.openVideo(watchId, 0L)
+        assertTrue(engine.snapshot.value.isPlaying)
+        assertEquals(0L, engine.snapshot.value.positionMs)
+        assertEquals(listOf(watchUrl), engine.playCalls)
+    }
+
     @Test fun shortReentryPreservesManualPauseAndAvoidsReload() {
         bindViewModel()
         viewModel.onShortsOpened()
@@ -488,6 +905,31 @@ class PlayerViewModelTest {
         assertEquals(listOf(watchUrl + "&t=0"), engine.playCalls)
         assertEquals(9_000L, engine.snapshot.value.positionMs)
         assertFalse(engine.snapshot.value.isPlaying)
+    }
+
+    @Test fun aFreshShortsHostStartsThePreparedFirstItemAfterThePreviousHostClosed() {
+        bindViewModel()
+        viewModel.onShortsOpened()
+        viewModel.openShort(watchId)
+        engine.settle(watchId, 9_000)
+        viewModel.onShortsClosed()
+        assertFalse(engine.snapshot.value.isPlaying)
+        viewModel.onShortsOpened()
+        viewModel.openShort(watchId)
+        assertTrue(engine.snapshot.value.isPlaying)
+        assertEquals(9_000L, engine.snapshot.value.positionMs)
+        assertEquals(listOf(watchUrl + "&t=0"), engine.playCalls)
+    }
+
+    @Test fun aFreshShortsHostPlaysAMatchingPreparedWatchItem() {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        engine.settle(watchId, 9_000)
+        engine.pause()
+        viewModel.onShortsOpened()
+        viewModel.openShort(watchId)
+        assertTrue(engine.snapshot.value.isPlaying)
+        assertEquals(listOf(watchUrl), engine.playCalls)
     }
 
     @Test fun shortsAlwaysPauseOutsideTheirHost() {
@@ -537,8 +979,8 @@ class PlayerViewModelTest {
         engine.settle(watchId)
         preferences.setEnabled(PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER, true)
         preferences.setEnabled(PreferenceKeys.ENABLE_BACKGROUND_PLAY, true)
-        // ContentActivity may resume before ShortsActivity stops: the browse hook
-        // must end the shorts presentation, not park it as a mini player.
+        // ContentActivity may resume before ShortsActivity stops: the browse hook must end
+        // the shorts presentation, not park it as a mini player.
         viewModel.onBrowseOpened()
         assertFalse(viewModel.uiState.value.visible)
         assertFalse(viewModel.uiState.value.mini)
@@ -589,7 +1031,9 @@ class PlayerViewModelTest {
         engine.settle(watchId)
         viewModel.onMiniSwipeRequested()
         assertFalse(viewModel.uiState.value.mini)
+        val previous = viewModel
         bindViewModel()
+        assertFalse(requireNotNull(previous.viewModelScope.coroutineContext[Job]).isActive)
         viewModel.openVideo(watchId)
         engine.settle(watchId)
         viewModel.setFullscreenManual(true)
@@ -848,6 +1292,97 @@ class PlayerViewModelTest {
         assertEquals(listOf(true, true), engine.cancelPendingCalls)
     }
 
+    @Test fun lockingKeepsControlsToggleableAndUnlockingRestoresControls() {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        viewModel.setFullscreen(true)
+        viewModel.setLocked(true)
+        assertTrue(viewModel.uiState.value.locked)
+        assertTrue(viewModel.uiState.value.controlsVisible)
+
+        viewModel.onHideControls()
+        assertTrue(viewModel.uiState.value.locked)
+        assertFalse(viewModel.uiState.value.controlsVisible)
+
+        viewModel.onToggleControls()
+        assertTrue(viewModel.uiState.value.locked)
+        assertTrue(viewModel.uiState.value.controlsVisible)
+
+        viewModel.setLocked(false)
+        assertFalse(viewModel.uiState.value.locked)
+        assertTrue(viewModel.uiState.value.controlsVisible)
+    }
+
+    @Test fun closingMiniRejectsALateEndOfTheQueuedVideo() {
+        bindViewModel()
+        queue.setEnabled(true)
+        queue.add(QueueItem(watchId, watchUrl, "Current"))
+        queue.add(QueueItem("bbbbbbbbbbb", VideoId.watchUrl("bbbbbbbbbbb"), "Next"))
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        viewModel.enterMiniPlayer()
+        viewModel.onMiniClose()
+
+        engine.finish()
+
+        assertEquals(listOf(watchUrl), engine.playCalls)
+        assertFalse(viewModel.uiState.value.visible)
+        assertFalse(engine.snapshot.value.userWantsPlay)
+    }
+
+    @Test fun closingMiniRejectsALateEndOfThePlaylistVideo() {
+        bindViewModel()
+        viewModel.startPlaylist(listOf(
+            QueueItem(watchId, watchUrl, "Current"),
+            QueueItem("bbbbbbbbbbb", VideoId.watchUrl("bbbbbbbbbbb"), "Next"),
+        ))
+        engine.settle(watchId)
+        viewModel.enterMiniPlayer()
+        viewModel.onMiniClose()
+
+        engine.finish()
+
+        assertEquals(listOf(watchUrl), engine.playCalls)
+        assertFalse(viewModel.uiState.value.visible)
+        assertFalse(engine.snapshot.value.userWantsPlay)
+    }
+
+    @Test fun pausingRejectsALateEndWithoutConsumingTheQueue() {
+        bindViewModel()
+        queue.setEnabled(true)
+        queue.add(QueueItem(watchId, watchUrl, "Current"))
+        queue.add(QueueItem("bbbbbbbbbbb", VideoId.watchUrl("bbbbbbbbbbb"), "Next"))
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        viewModel.onPlayPause()
+
+        engine.finish()
+
+        assertEquals(listOf(watchUrl), engine.playCalls)
+        assertFalse(engine.snapshot.value.userWantsPlay)
+        viewModel.onPlayPause()
+        engine.finish()
+        assertEquals(listOf(watchUrl, VideoId.watchUrl("bbbbbbbbbbb")), engine.playCalls)
+    }
+
+    @Test fun hidingForBackgroundPlaybackStillAdvancesTheQueue() {
+        bindViewModel()
+        preferences.setEnabled(PreferenceKeys.ENABLE_BACKGROUND_PLAY, true)
+        queue.setEnabled(true)
+        queue.add(QueueItem(watchId, watchUrl, "Current"))
+        queue.add(QueueItem("bbbbbbbbbbb", VideoId.watchUrl("bbbbbbbbbbb"), "Next"))
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        viewModel.stopOnExit()
+        assertFalse(viewModel.uiState.value.visible)
+        assertTrue(engine.snapshot.value.userWantsPlay)
+
+        engine.finish()
+
+        assertEquals(listOf(watchUrl, VideoId.watchUrl("bbbbbbbbbbb")), engine.playCalls)
+    }
+
     @Test fun explicitStopEndsAudioOnlyBackgroundAndReopeningLoadsFreshMedia() {
         bindViewModel()
         preferences.setEnabled(PreferenceKeys.ENABLE_BACKGROUND_PLAY, true)
@@ -1009,8 +1544,8 @@ class PlayerViewModelTest {
         .get(cast) as MutableStateFlow<CastUiState>
 
     private fun installChromecastSession(connected: Boolean = true) {
-        // A session that has not opened a socket still exercises the controller's
-        // real endSession callback and remote/proxy teardown without network IO.
+        // A session that has not opened a socket still exercises the controller's real
+        // endSession callback and remote/proxy teardown without network IO.
         val session = CastV2Session.forDefaultMediaReceiver("127.0.0.1", 8009,
             object : CastV2Session.Listener {
                 override fun onConnected() = Unit
@@ -1039,11 +1574,103 @@ class PlayerViewModelTest {
         assertFalse(viewModel.uiState.value.visible)
     }
 
+    @Test fun audioQualitySelectionAndActiveBitrateMergeFromSnapshot() = runTest {
+        bindViewModel()
+        viewModel.openVideo(watchId)
+        val format = Format(bitrate = 128_000, audioOnly = true, mimeType = "audio/mp4")
+        engine.publishAudio(format, listOf(256_000, 128_000, 48_000))
+        viewModel.onAudioQuality(128_000)
+        assertEquals(128_000, engine.audioQualityBitrate)
+        assertEquals(128_000, viewModel.uiState.value.audioBitrate)
+        assertEquals(128_000, viewModel.uiState.value.audioQualityBitrate)
+        assertEquals(listOf(256_000, 128_000, 48_000), viewModel.uiState.value.audioQualities)
+    }
+
     @Test fun openingANewVideoRestoresOutputVisibilityAfterTheActivityStartsHidden() {
         bindViewModel()
         viewModel.setVideoVisible(false)
         viewModel.openVideo(watchId)
         assertTrue(engine.outputVisible)
+    }
+
+    @Test fun sleepTimerFadesVolumeLocallyAndPausesAtExpiry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        bindViewModel(sleepClockMs = { testScheduler.currentTime })
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        runCurrent()
+        viewModel.onSleepTimerMinutes(1)
+        runCurrent()
+        assertEquals(60_000L, viewModel.uiState.value.sleepTimerRemainingMs)
+        assertTrue(viewModel.uiState.value.sleepTimerActive)
+        advanceTimeBy(58_500L)
+        runCurrent()
+        assertTrue(engine.snapshot.value.isPlaying)
+        assertTrue(engine.volumeScales.any { it < 1f })
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertFalse(engine.snapshot.value.isPlaying)
+        assertEquals(1f, engine.volumeScales.last())
+        assertNull(viewModel.uiState.value.sleepTimerRemainingMs)
+        assertFalse(viewModel.uiState.value.sleepTimerActive)
+    }
+
+    @Test fun sleepTimerSkipsLocalVolumeFadeWhileCastingAndStillPauses() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        bindViewModel(sleepClockMs = { testScheduler.currentTime })
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        installChromecastSession(connected = true)
+        runCurrent()
+        viewModel.onSleepTimerMinutes(1)
+        advanceTimeBy(60_500L)
+        runCurrent()
+        assertFalse(engine.snapshot.value.isPlaying)
+        assertTrue(engine.volumeScales.all { it == 1f })
+        assertNull(viewModel.uiState.value.sleepTimerRemainingMs)
+    }
+
+    @Test fun sleepTimerExtendAddsFiveMinutesAndRestoresVolumeDuringFade() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        bindViewModel(sleepClockMs = { testScheduler.currentTime })
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        runCurrent()
+        viewModel.onSleepTimerMinutes(1)
+        advanceTimeBy(58_500L)
+        runCurrent()
+        assertTrue(engine.volumeScales.last() < 1f)
+        viewModel.onSleepTimerExtend(5)
+        runCurrent()
+        assertEquals(1f, engine.volumeScales.last())
+        assertTrue((viewModel.uiState.value.sleepTimerRemainingMs ?: 0L) > 60_000L)
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertTrue(engine.snapshot.value.isPlaying)
+        advanceTimeBy(300_000L)
+        runCurrent()
+        assertFalse(engine.snapshot.value.isPlaying)
+        assertNull(viewModel.uiState.value.sleepTimerRemainingMs)
+    }
+
+    @Test fun sleepTimerEndOfTrackStopsPlaybackAndPreventsAutoAdvance() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        bindViewModel(sleepClockMs = { testScheduler.currentTime })
+        queue.setEnabled(true)
+        queue.add(QueueItem(watchId, watchUrl, "First"))
+        queue.add(QueueItem("bbbbbbbbbbb", VideoId.watchUrl("bbbbbbbbbbb"), "Second"))
+        viewModel.openVideo(watchId)
+        engine.settle(watchId)
+        runCurrent()
+        viewModel.onSleepTimerEndOfTrack()
+        assertTrue(viewModel.uiState.value.sleepTimerEndOfTrack)
+        assertTrue(viewModel.uiState.value.sleepTimerActive)
+        engine.finish()
+        runCurrent()
+        assertFalse(engine.snapshot.value.isPlaying)
+        assertEquals(listOf(watchUrl), engine.playCalls)
+        assertFalse(viewModel.uiState.value.sleepTimerEndOfTrack)
+        assertFalse(viewModel.uiState.value.sleepTimerActive)
     }
 
     /** Records playback commands; only [settle] marks the snapshot prepared so recast waiters resume when the test decides. */
@@ -1052,20 +1679,38 @@ class PlayerViewModelTest {
         override val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
 
         val playCalls = mutableListOf<String>()
+        val reloadPositions = mutableListOf<Long>()
+        val volumeScales = mutableListOf<Float>()
         var resumeCalls = 0
+        var qualityUnavailable = false
         var stopCalls = 0
+        var beforeStop: (() -> Unit)? = null
         val cancelPendingCalls = mutableListOf<Boolean>()
         var audioOnlyEnabled = false
             private set
+        var audioQualityBitrate: Int? = null
+            private set
+        fun publishAudio(format: Format, qualities: List<Int>) {
+            _snapshot.value = _snapshot.value.copy(
+                prepared = true,
+                audioFormat = format,
+                audioQualities = qualities,
+            )
+        }
         var castSourceLoader: (suspend () -> CastSource?)? = null
         var muxedSourceLoader: (suspend () -> CastSource?)? = null
         var attachCastCalls = 0
         var outputVisible = true
             private set
         override fun setVideoVisible(visible: Boolean) { outputVisible = visible }
-        override fun setAudioOnly(enabled: Boolean) { audioOnlyEnabled = enabled }
+        override fun setAudioOnly(enabled: Boolean, rebuildIfNeeded: Boolean) { audioOnlyEnabled = enabled }
+        override fun setVolumeScale(scale: Float) { volumeScales += scale }
 
-        fun fail(report: com.hhst.youtubelite.diagnostics.PlaybackFailureReport) {
+        fun metadata(title: String, author: String?, captions: List<String> = emptyList()) {
+            _snapshot.value = _snapshot.value.copy(title = title, author = author, subtitleCues = captions)
+        }
+
+        fun fail(report: PlaybackFailureReport) {
             _snapshot.value = _snapshot.value.copy(error = report.summary, failureReport = report,
                 positionMs = _snapshot.value.positionMs + 1, prepared = false, isPlaying = false)
         }
@@ -1091,7 +1736,7 @@ class PlayerViewModelTest {
         override var onEnded: (() -> Unit)? = null
         override var onCastError: (() -> Unit)? = null
         override var onCastManifestReload: (() -> Unit)? = null
-        override var onWatchContext: ((videoId: String, tracking: com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking?, sessionGeneration: Long) -> Unit)? = null
+        override var onWatchContext: ((videoId: String, tracking: PlayerTracking?, sessionGeneration: Long) -> Unit)? = null
 
         override fun play(urlOrId: String) {
             playCalls += urlOrId
@@ -1103,15 +1748,19 @@ class PlayerViewModelTest {
                 userWantsPlay = true,
             )
         }
+        override fun playAt(urlOrId: String, positionMs: Long, playWhenReady: Boolean, reload: Boolean) {
+            if (reload) reloadPositions += positionMs
+            super<PlaybackApi>.playAt(urlOrId, positionMs, playWhenReady, reload)
+        }
         override fun retry() = Unit
-        override fun stop() { stopCalls++; _snapshot.value = PlaybackSnapshot() }
+        override fun stop() { stopCalls++; beforeStop?.invoke(); _snapshot.value = PlaybackSnapshot() }
         override fun setVideoSurface(surface: SurfaceView?) = Unit
         override fun playOrPause() { if (_snapshot.value.userWantsPlay) pause() else play() }
         override fun play() { resumeCalls++; _snapshot.value = _snapshot.value.copy(isPlaying = true, userWantsPlay = true) }
         override fun pause() { _snapshot.value = _snapshot.value.copy(isPlaying = false, userWantsPlay = false) }
         override fun cancelPending(pausePlayback: Boolean) {
             cancelPendingCalls += pausePlayback
-            if (pausePlayback) _snapshot.value = _snapshot.value.copy(isPlaying = false)
+            if (pausePlayback) _snapshot.value = _snapshot.value.copy(isPlaying = false, userWantsPlay = false)
         }
 
         override fun pauseLocal() {
@@ -1124,7 +1773,13 @@ class PlayerViewModelTest {
         override fun setSpeed(speed: Float) { _snapshot.value = _snapshot.value.copy(speed = speed) }
         override fun setSpeedHold(active: Boolean) = Unit
         override fun setLoopMode(mode: LoopMode) { _snapshot.value = _snapshot.value.copy(loopMode = mode) }
-        override fun setQuality(label: String?) = Unit
+        override fun setQuality(label: String?) {
+            if (qualityUnavailable) throw QualityUnavailableException()
+        }
+        override fun setAudioQuality(bitrate: Int?) {
+            audioQualityBitrate = bitrate
+            _snapshot.value = _snapshot.value.copy(audioQualityBitrate = bitrate)
+        }
         override fun setSubtitle(trackKey: String?): Boolean = true
         override fun setAudioTrack(trackKey: String?) = Unit
         override fun currentCastSource(): CastSource? = null

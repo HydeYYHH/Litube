@@ -4,4 +4,12 @@
         <item quantity="one">و %1$d پیوند دیگر</item>
         <item quantity="other">و %1$d پیوند دیگر</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s بازدید</item>
+        <item quantity="other">%1$s بازدید</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s ویدیو</item>
+        <item quantity="other">%1$s ویدیو</item>
+    </plurals>
 </resources>

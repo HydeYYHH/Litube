@@ -3,4 +3,10 @@
     <plurals name="channel_more_links">
         <item quantity="other">以及另外 %1$d 个链接</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="other">%1$s 次观看</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="other">%1$s 个视频</item>
+    </plurals>
 </resources>

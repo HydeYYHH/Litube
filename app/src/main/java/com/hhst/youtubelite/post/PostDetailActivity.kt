@@ -1,16 +1,10 @@
 package com.hhst.youtubelite.post
 
-import com.hhst.youtubelite.comments.presentation.bindCommentNotices
-import com.hhst.youtubelite.ui.observeAccountChanges
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
-import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.getValue
@@ -25,28 +19,37 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.account.SignInActivity
 import com.hhst.youtubelite.channel.ChannelActivity
-import com.hhst.youtubelite.home.HomeActivity
-import com.hhst.youtubelite.post.domain.PostDestination
+import com.hhst.youtubelite.comments.domain.CommentAction
+import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
+import com.hhst.youtubelite.comments.domain.CommentTarget
+import com.hhst.youtubelite.comments.domain.CommentsOverlay
+import com.hhst.youtubelite.comments.openCommentLink
+import com.hhst.youtubelite.comments.presentation.CommentsViewModel
+import com.hhst.youtubelite.comments.presentation.bindCommentNotices
+import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.data.media.ContentSource
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.gallery.GalleryActivity
 import com.hhst.youtubelite.post.data.PostScenario
 import com.hhst.youtubelite.post.domain.PostDetailAction
 import com.hhst.youtubelite.post.domain.PostDetailNavigationRequest
 import com.hhst.youtubelite.post.domain.PostDetailOverlay
 import com.hhst.youtubelite.post.domain.PostIdentity
-import com.hhst.youtubelite.comments.domain.CommentAction
-import com.hhst.youtubelite.comments.domain.CommentsOverlay
-import com.hhst.youtubelite.comments.domain.CommentTarget
-import com.hhst.youtubelite.comments.domain.CommentNavigationRequest
-import com.hhst.youtubelite.comments.openCommentLink
-import com.hhst.youtubelite.comments.presentation.CommentsViewModel
 import com.hhst.youtubelite.post.presentation.PostDetailScreen
 import com.hhst.youtubelite.post.presentation.PostDetailViewModel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.first
+import com.hhst.youtubelite.ui.ContentActivity
+import com.hhst.youtubelite.ui.components.MainTab
+import com.hhst.youtubelite.ui.components.MainTabs
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.observeAccountChanges
 import com.hhst.youtubelite.ui.renderNotice
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import org.koin.java.KoinJavaComponent
 
-class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
+class PostDetailActivity : ContentActivity() {
     lateinit var postDetailViewModel: PostDetailViewModel
         private set
     lateinit var postCommentsViewModel: CommentsViewModel
@@ -61,24 +64,23 @@ class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
     var lastCommentRequest: CommentNavigationRequest? = null
         private set
     private val authorizationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == RESULT_OK && ::postDetailViewModel.isInitialized) {
-            postDetailViewModel.refreshAuthorization(com.hhst.youtubelite.data.media.MediaSession.signedIn())
+            postDetailViewModel.refreshAuthorization(MediaSession.signedIn())
             postCommentsViewModel.refreshAuthorization()
         }
     }
 
     private fun authorizePost() {
-        authorizationLauncher.launch(Intent(this, com.hhst.youtubelite.account.ChatWebSignInActivity::class.java)
-            .putExtra(com.hhst.youtubelite.account.ChatWebSignInActivity.EXTRA_POST_AUTHORIZATION, true))
+        authorizationLauncher.launch(Intent(this, SignInActivity::class.java))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
-        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.light(Color.WHITE, Color.WHITE))
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
+        enableThemedEdgeToEdge()
         val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID)
         val postId = intent.getStringExtra(EXTRA_POST_ID)
         if (postId.isNullOrBlank() && !fixtures) {
@@ -93,7 +95,7 @@ class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == PostDetailViewModel::class.java)
                 return PostDetailViewModel(
-                    if (fixtures) ContentSource.fixtureCatalog!!.post(scenario) else sources.posts,
+                    ContentSource.fixtureCatalog?.takeIf { fixtures }?.post(scenario) ?: sources.posts(),
                     extras.createSavedStateHandle(),
                     identity,
                     scenario,
@@ -106,7 +108,7 @@ class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == CommentsViewModel::class.java)
                 return CommentsViewModel(
-                    if (fixtures) ContentSource.fixtureCatalog!!.postComments() else sources.comments(),
+                    ContentSource.fixtureCatalog?.takeIf { fixtures }?.postComments() ?: sources.comments(),
                     extras.createSavedStateHandle(),
                     CommentTarget.Post(identity),
                 ) as T
@@ -114,9 +116,9 @@ class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
         })[CommentsViewModel::class.java]
         bindCommentNotices(postCommentsViewModel)
         if (!fixtures) {
-            postDetailViewModel.updateSignedIn(com.hhst.youtubelite.data.media.MediaSession.snapshot().signedIn)
+            postDetailViewModel.updateSignedIn(MediaSession.snapshot().signedIn)
             observeAccountChanges {
-                postDetailViewModel.refreshSession(com.hhst.youtubelite.data.media.MediaSession.snapshot().signedIn)
+                postDetailViewModel.refreshSession(MediaSession.snapshot().signedIn)
                 postCommentsViewModel.refreshSession()
             }
         }
@@ -155,12 +157,13 @@ class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
                         is PostDetailNavigationRequest.Channel -> launchNavigation(
                             ChannelActivity.intent(this@PostDetailActivity, request.channelId)
                         )
-                        is PostDetailNavigationRequest.Destination -> com.hhst.youtubelite.ui.components.MainTabs.intent(
-                            this@PostDetailActivity, com.hhst.youtubelite.ui.components.MainTab.valueOf(request.destination.name), postDetailViewModel.uiState.value.signedIn)?.let { launchNavigation(it); finish() }
+                        is PostDetailNavigationRequest.Destination -> MainTabs.intent(
+                            this@PostDetailActivity, MainTab.valueOf(request.destination.name), postDetailViewModel.uiState.value.signedIn)?.let {
+                            launchNavigation(it)
+                            finishForNavigation()
+                        }
                         is PostDetailNavigationRequest.Feedback -> Unit
-                        // The comments panel is VM overlay state and the Report menu hides in
-                        // production, so both are fixture-only typed exits here. No `else`: a new
-                        // request type must fail to compile here.
+                        // The comments panel is VM overlay state and the Report menu hides in production, so both are fixture-only typed exits here. No `else`: a new request type must fail to compile here.
                         is PostDetailNavigationRequest.Comments, is PostDetailNavigationRequest.MenuAction -> Unit
                     }
                 }
@@ -176,14 +179,14 @@ class PostDetailActivity : com.hhst.youtubelite.ui.ContentActivity() {
                 else if (state.overlay != PostDetailOverlay.None) postDetailViewModel.onAction(PostDetailAction.CloseOverlay)
                 else finish()
             }
-            BackHandler(onBack = back)
+            BackHandler(enabled = state.commentsOpen || state.overlay != PostDetailOverlay.None, onBack = back)
             PostDetailScreen(
                 state,
                 { action ->
                     when {
                         !fixtures && action is PostDetailAction.OpenImage -> {
                             state.post?.images?.takeIf { it.isNotEmpty() }?.let {
-                                com.hhst.youtubelite.gallery.GalleryActivity.open(this@PostDetailActivity, it, action.index)
+                                GalleryActivity.open(this@PostDetailActivity, it, action.index)
                             }
                         }
                         else -> postDetailViewModel.onAction(action)

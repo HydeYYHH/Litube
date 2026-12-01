@@ -5,4 +5,14 @@
         <item quantity="few">și încă %1$d link-uri</item>
         <item quantity="other">și încă %1$d de link-uri</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="one">%1$s vizionare</item>
+        <item quantity="few">%1$s vizionări</item>
+        <item quantity="other">%1$s de vizionări</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="one">%1$s videoclip</item>
+        <item quantity="few">%1$s videoclipuri</item>
+        <item quantity="other">%1$s de videoclipuri</item>
+    </plurals>
 </resources>

@@ -1,13 +1,11 @@
 package com.hhst.youtubelite.extractor
 
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import com.google.common.util.concurrent.SettableFuture
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
+import com.hhst.youtubelite.downloader.net.DownloadBitrate
+import com.liskovsoft.youtubeapi.videoinfo.V2.transportError
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ExecutionException
@@ -15,8 +13,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
-import android.webkit.WebView
-import com.google.common.util.concurrent.SettableFuture
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 class YoutubeExtractionHost(
     private val sessions: YoutubeSessionProvider,
@@ -29,10 +29,8 @@ class YoutubeExtractionHost(
     private val clientOrder: AdaptiveClientOrder,
     private val playback: MscPlayback = MscPlayback(solver, tokens),
 ) : PlaybackHost {
-    private val watchdog = Executors.newSingleThreadScheduledExecutor { Thread(it, "youtube-cancellation").apply { isDaemon = true } }
     private data class CachedStream(val stream: Stream, val expires: Long, val bytes: Int, val session: YoutubeWebSession)
     private val streams = LinkedHashMap<String, CachedStream>(16, .75f, true)
-    private val json = Json
     private data class Refresh(val session: SettableFuture<YoutubeWebSession>, var at: Long)
     private val refreshes = LinkedHashMap<String, Refresh>()
 
@@ -63,7 +61,6 @@ class YoutubeExtractionHost(
     }
     override fun scopeHint(): String = sessions.captureStamp()
     override fun recoveryScope(): String = sessions.recoveryScope()
-    override fun installBrowserCapture(view: WebView, generation: () -> Long) = browserResponses.install(view, generation)
     override fun resolve(videoId: String, context: ExtractionContext, demand: PlaybackDemand?, fresh: Boolean): MscPlayback.Resolved =
         playback.resolve(videoId, context, demand, fresh, deferredClients(videoId))
     override fun chapters(videoId: String, context: ExtractionContext): List<Chapter> = playback.chapters(videoId, context)
@@ -102,7 +99,7 @@ class YoutubeExtractionHost(
         val started = System.nanoTime()
         val cached = if (fresh) null else cachedSession(videoId, catalog, demand)
         val session = try { cached ?: if (fresh) refreshedSession(videoId, deadline, taskCurrent)
-            else (if (!catalog) sessions.captureNative(deadline, taskCurrent) else null)
+            else sessions.captureNative(deadline, taskCurrent)
                 ?: sessions.captureBounded(videoId, false, deadline, taskCurrent) } catch (failure: IOException) {
             scopedDiagnostics.event("page", "WEB", "CAPTURE_FAILED", (System.nanoTime() - started) / 1_000_000,
                 (failure as? PageHttpException)?.status ?: 0)
@@ -121,7 +118,7 @@ class YoutubeExtractionHost(
             diagnostics = scopedDiagnostics,
             webConfiguration = { original ->
                 val prepared = sessions.captureBounded(videoId, false, original.deadlineNanos, original.current)
-                if (prepared.account != WebAccount.ANONYMOUS) throw IOException("SESSION_ACCOUNT_CHANGED")
+                if (prepared.requestContext != original.session.requestContext) throw IOException("SESSION_ACCOUNT_CHANGED")
                 original.withSession(prepared) { sessions.isCurrent(prepared) }.also {
                     diagnostics.bind(it, diagnosticContext)
                 }
@@ -146,7 +143,7 @@ class YoutubeExtractionHost(
                     return PageResponse(200, emptyMap(), it, url)
                 }
             }
-            val builder = okhttp3.Request.Builder().url(url)
+            val builder = Request.Builder().url(url)
             headers.forEach { (name, values) -> values.forEach { builder.addHeader(name, it) } }
             if (body != null) {
                 val type = headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value?.firstOrNull()
@@ -157,51 +154,50 @@ class YoutubeExtractionHost(
             val call = client.newCall(ExtractionDiagnostics.diagnosticContext(context)
                 ?.let { DiagnosticNetwork.tag(request, it) } ?: request)
             val requestStarted = System.nanoTime()
+            val target = URI(url)
+            val path = target.path.orEmpty()
+            val kind = when {
+                path.startsWith("/s/player/") -> "player-source"
+                path == "/watch" || path == "/" -> "page"
+                path.startsWith("/youtubei/") -> "innertube"
+                else -> "token-transport"
+            }
+            var status = 0
             val remaining = minOf(context.remainingMillis().coerceAtLeast(0), 10_000)
             if (remaining <= 0) throw IOException("REQUEST_DEADLINE")
             call.timeout().timeout(remaining, TimeUnit.MILLISECONDS)
-            val cancel = watchdog.scheduleAtFixedRate({
+            val unregister = sessions.subscribeInvalidation {
                 if (System.nanoTime() >= context.deadlineNanos || runCatching { context.check() }.isFailure) call.cancel()
-            }, 100, 100, TimeUnit.MILLISECONDS)
+            }
             try {
                 return call.execute().use { response ->
+                    status = response.code
                     val source = response.body?.source() ?: throw IOException("EMPTY_RESPONSE")
-                    val target = URI(url)
                     val isPage = target.scheme == "https" && target.host == "www.youtube.com" && target.path in setOf("/", "/watch")
                     val limit = if (url.contains("/s/player/") || isPage) 8L * 1024 * 1024 else 2L * 1024 * 1024
                     if (source.request(limit + 1)) throw IOException("RESPONSE_TOO_LARGE")
                     val text = source.readUtf8()
                     context.check()
-                    val path = target.path.orEmpty()
-                    val kind = when {
-                        path.startsWith("/s/player/") -> "player-source"
-                        path == "/watch" || path == "/" -> "page"
-                        path.startsWith("/youtubei/") -> "innertube"
-                        else -> "token-transport"
-                    }
-                    diagnostics.forContext(context).event("request", kind, method, (System.nanoTime() - requestStarted) / 1_000_000, response.code)
                     PageResponse(response.code, response.headers.toMultimap(), text, response.request.url.toString())
                 }
-            } finally { cancel.cancel(false) }
+            } catch (failure: Exception) {
+                diagnostics.forContext(context).event("request-failure", kind,
+                    PlaybackDiagnosticCodes.code(transportError(failure).code),
+                    (System.nanoTime() - requestStarted) / 1_000_000, status)
+                throw failure
+            } finally {
+                unregister()
+                diagnostics.forContext(context).event("request", kind, method,
+                    (System.nanoTime() - requestStarted) / 1_000_000, status)
+            }
         }
     }
 
     private val initializer = Executors.newSingleThreadExecutor { Thread(it, "youtube-init").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
-    private val initQueued = AtomicBoolean()
     private val warmQueued = AtomicBoolean()
     @Volatile private var initialized = ""
     @Volatile private var initFailed = ""
     @Volatile private var initFailedAt = 0L
-
-    init { sessions.onBrowserConfiguration = ::scheduleInitialize }
-
-    /** Coalesces browser configuration bursts into one background initialization. */
-    fun scheduleInitialize() {
-        if (initQueued.compareAndSet(false, true)) initializer.execute {
-            initQueued.set(false)
-            runCatching { initialize() }
-        }
-    }
 
     override fun initialize(): Boolean {
         val session = sessions.captureCached() ?: return false
@@ -225,6 +221,15 @@ class YoutubeExtractionHost(
      */
     override fun warm(videoId: String) {
         if (videoId.isBlank()) return
+        // Direct clients (VISIONOS) work from the native session without fetching a 1.5 MB
+        // desktop /watch HTML document. Only warm web config when native bootstrap is missing
+        // or the direct client was recently refused for this video.
+        if (StreamClient.VISIONOS !in deferredClients(videoId)) {
+            val nativeReady = runCatching {
+                sessions.captureNative(System.nanoTime() + TimeUnit.SECONDS.toNanos(2)) { true } != null
+            }.getOrDefault(false)
+            if (nativeReady) return
+        }
         if (!warmQueued.compareAndSet(false, true)) return
         initializer.execute {
             try {
@@ -239,6 +244,17 @@ class YoutubeExtractionHost(
 
     /** Cache view scoped to the task's session, account and demand. */
     override fun cache(inner: Cache, context: () -> ExtractionContext): Cache = object : Cache {
+        private fun <T> timed(stage: String, work: () -> T): T {
+            val active = context()
+            val started = System.nanoTime()
+            var completed = false
+            try {
+                return work().also { completed = true }
+            } finally {
+                diagnostics.forContext(active).event(stage, "ENGINE", if (completed) "COMPLETE" else "FAILED",
+                    (System.nanoTime() - started) / 1_000_000, 0)
+            }
+        }
         private fun key(id: String) = context().session.scope() + ":" + id
         private var accountSession = ""
         private var accountKey = ""
@@ -251,8 +267,11 @@ class YoutubeExtractionHost(
             return "$accountKey:$id"
         }
         private fun streamKey(id: String) = key(id) + ":" + context().catalog + ":" + context().demandKey.ifEmpty { "0:null:false:" }
-        override fun getMetadata(videoId: String) = inner.getMetadata(metadataKey(videoId))
-        override fun putMetadata(videoId: String, metadata: Metadata) { context().check(); inner.putMetadata(metadataKey(videoId), metadata) }
+        override fun getMetadata(videoId: String) = timed("cache-metadata-read") { inner.getMetadata(metadataKey(videoId)) }
+        override fun putMetadata(videoId: String, metadata: Metadata) = timed("cache-metadata-write") {
+            context().check()
+            inner.putMetadata(metadataKey(videoId), metadata)
+        }
         override fun getChapters(videoId: String) = inner.getChapters(metadataKey(videoId))
         override fun putChapters(videoId: String, chapters: ChapterList) { context().check(); inner.putChapters(metadataKey(videoId), chapters) }
         override fun getStream(videoId: String): Stream? {
@@ -267,7 +286,7 @@ class YoutubeExtractionHost(
                 }
             }
         }
-        override fun putStream(videoId: String, stream: Stream) {
+        override fun putStream(videoId: String, stream: Stream) = timed("cache-stream-write") {
             val active = context()
             val key = streamKey(videoId)
             synchronized(streams) {
@@ -281,8 +300,7 @@ class YoutubeExtractionHost(
                     listOfNotNull(stream.hlsUrl?.let(::urlExpiry), stream.dashUrl?.let(::urlExpiry)))
                     .minOrNull()
                 val expiration = signed ?: (now + STREAM_FALLBACK_MS)
-                val bytes = json.encodeToString(stream).toByteArray().size +
-                    json.encodeToString(stream.manifests).toByteArray().size
+                val bytes = estimateStreamBytes(stream)
                 streams[key] = CachedStream(stream, expiration - 30_000, bytes, active.session)
                 streams.entries.removeAll { it.value.expires <= now }
                 var totalBytes = streams.values.sumOf { it.bytes }
@@ -293,7 +311,7 @@ class YoutubeExtractionHost(
             }
         }
         private fun urlExpiry(url: String?): Long? = url
-            ?.let { com.hhst.youtubelite.downloader.net.DownloadBitrate.queryParam(it, "expire") }
+            ?.let { DownloadBitrate.queryParam(it, "expire") }
             ?.toLongOrNull()
             ?.let { it * 1000L }
 
@@ -301,6 +319,21 @@ class YoutubeExtractionHost(
             val key = streamKey(videoId)
             synchronized(streams) { streams.remove(key) }
         }
+    }
+
+    private fun estimateStreamBytes(stream: Stream): Int {
+        var total = 256
+        total += (stream.hlsUrl?.length ?: 0) + (stream.dashUrl?.length ?: 0)
+        for (format in stream.formats) {
+            total += 160 + format.url.length + (format.mimeType?.length ?: 0) + (format.codec?.length ?: 0)
+        }
+        for (manifest in stream.manifests) {
+            total += 96 + manifest.url.length
+        }
+        for (subtitle in stream.subtitles) {
+            total += 96 + subtitle.url.length + subtitle.languageCode.length
+        }
+        return total
     }
 
     private companion object {

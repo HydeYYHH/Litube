@@ -12,6 +12,7 @@ import com.hhst.youtubelite.comments.domain.CommentReply
 import com.hhst.youtubelite.comments.domain.CommentSort
 import com.hhst.youtubelite.comments.domain.CommentTarget
 import com.hhst.youtubelite.comments.domain.CommentThread
+import com.hhst.youtubelite.comments.domain.CommentTranslation
 import com.hhst.youtubelite.comments.domain.CommentsContent
 import com.hhst.youtubelite.comments.domain.CommentsOverlay
 import com.hhst.youtubelite.comments.domain.CommentsPage
@@ -19,6 +20,8 @@ import com.hhst.youtubelite.comments.domain.CommentsRepository
 import com.hhst.youtubelite.comments.domain.CommentsUiState
 import com.hhst.youtubelite.comments.domain.adjustedCommentCount
 import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.content.KeywordContent
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.diagnostics.writeFailureNotice
 import com.hhst.youtubelite.post.domain.PostAuthorizationRequiredException
 import com.hhst.youtubelite.post.domain.PostIdentity
@@ -26,6 +29,7 @@ import com.hhst.youtubelite.watch.domain.SignInRequiredException
 import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
 import com.hhst.youtubelite.watch.domain.VideoRating
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -89,6 +93,7 @@ class CommentsViewModel(
             overlay = restoredOverlay,
             draft = draft.takeIf { restoredOverlay is CommentsOverlay.Composer }.orEmpty(),
             supportedMenuActions = (repository as? CommentActions)?.supportedMenuActions ?: CommentMenuAction.entries.toSet(),
+            translationAvailable = repository.supportsTranslation,
         ),
     )
     val uiState = _state.asStateFlow()
@@ -110,15 +115,15 @@ class CommentsViewModel(
     private var sessionGeneration = 0L
     private var authorizationRefreshFailed = false
     private val replyJobs = mutableMapOf<String, Job>()
-    /** Cursors requested in the current load cycle; a repeat means the server loops. */
+    private val translationJobs = mutableMapOf<String, Job>()
     private val consumedCursors = mutableSetOf<String>()
     /** Pause automatic pagination when distinct cursors keep returning no new comments. */
     private var emptyAppends = 0
-    /** Threads whose first replies page was requested in this load cycle. */
     private val repliesStarted = mutableSetOf<String>()
     private val replyCursors = mutableMapOf<String, MutableSet<String>>()
     /** The first read was cancelled while the panel was closed; the next open restarts it. */
     private var firstLoadCancelled = false
+    private var keywordRevision = KeywordFilters.state.value.revision
 
     init {
         when (val content = this.target) {
@@ -137,6 +142,17 @@ class CommentsViewModel(
         savedState[KEY_EXPANDED] = ArrayList(expanded)
         persistOverlay(restoredOverlay)
         load()
+        viewModelScope.launch {
+            KeywordFilters.state.collect { state ->
+                if (state.revision != keywordRevision) {
+                    keywordRevision = state.revision
+                    val visible = (_state.value.content as? CommentsContent.Ready)?.threads.orEmpty().mapNotNull(KeywordContent::thread)
+                    overlay(visibleOverlay(_state.value.overlay, visible))
+                    savedState[KEY_LOADED] = 0
+                    load()
+                }
+            }
+        }
     }
 
     fun selectVideo(id: String) {
@@ -152,7 +168,8 @@ class CommentsViewModel(
         savedState[KEY_DRAFT] = ""
         savedState[KEY_LOADED] = 0
         _state.value = CommentsUiState(videoId = id, target = target,
-            supportedMenuActions = actions?.supportedMenuActions ?: CommentMenuAction.entries.toSet())
+            supportedMenuActions = actions?.supportedMenuActions ?: CommentMenuAction.entries.toSet(),
+            translationAvailable = repository.supportsTranslation)
         persistOverlay(CommentsOverlay.None)
         load()
     }
@@ -170,12 +187,12 @@ class CommentsViewModel(
     /** Web authorization does not change the account or discard the pending comment draft. */
     fun refreshAuthorization() {
         sessionGeneration++
+        cancelTranslations()
         actionJob?.cancel()
         _state.update { it.copy(actionPending = false, pendingAction = null) }
         val retained = _state.value.content as? CommentsContent.Ready
         if (retained == null) { load(); return }
-        // Restore all loaded pages before publishing; a first-page replacement would clamp
-        // a deep viewport to the top even though the LazyListState itself survives.
+        // Restore all loaded pages before publishing; a first-page replacement would clamp a deep viewport to the top.
         loadJob?.cancel()
         pageJob?.cancel()
         replyJobs.values.forEach(Job::cancel)
@@ -187,7 +204,9 @@ class CommentsViewModel(
         authorizationRefreshFailed = false
         val requestGeneration = ++generation
         val requestedSort = _state.value.sort
-        _state.update { it.copy(refreshing = true, content = retained.copy(loadingMore = false)) }
+        _state.update { it.copy(refreshing = true, content = retained.copy(loadingMore = false, nextCursor = null,
+            threads = retained.threads.map { thread -> thread.copy(repliesNextCursor = null,
+                repliesLoading = false, repliesFailed = false) })) }
         loadJob = viewModelScope.launch {
             try {
                 val threads = linkedMapOf<String, CommentThread>()
@@ -201,20 +220,16 @@ class CommentsViewModel(
                     if (requestGeneration != generation) return@launch
                     if (first == null) first = page
                     val previousSize = threads.size
-                    page.threads.forEach { threads[it.id] = it }
+                    page.threads.mapNotNull(KeywordContent::thread).forEach { threads[it.id] = it }
                     emptyPages = if (threads.size > previousSize) 0 else emptyPages + 1
                     cursor?.let(consumedCursors::add)
                     cursor = page.nextCursor?.takeIf { visited.add(it) }
                 } while (cursor != null && threads.size < retained.threads.size && emptyPages < MAX_EMPTY_APPENDS)
                 val opening = requireNotNull(first)
-                val old = retained.threads.associateBy { it.id }
                 val content = when {
                     opening.turnedOff -> CommentsContent.Disabled
                     threads.isEmpty() && cursor == null -> CommentsContent.Empty
-                    else -> CommentsContent.Ready(threads.values.map { fresh ->
-                        old[fresh.id]?.let { previous -> fresh.copy(replies = previous.replies,
-                            repliesNextCursor = previous.repliesNextCursor, repliesFailed = previous.repliesFailed) } ?: fresh
-                    }, cursor)
+                    else -> CommentsContent.Ready(threads.values.toList(), cursor)
                 }
                 savedState[KEY_LOADED] = threads.size
                 if (opening.sortFallback && requestedSort == CommentSort.Newest) {
@@ -222,12 +237,14 @@ class CommentsViewModel(
                     _state.update { it.copy(sort = CommentSort.Top) }
                     notices.send(AppNotice.Message("Newest comments aren't offered here. Showing top comments."))
                 }
-                _state.update { it.copy(content = content, total = if (content == CommentsContent.Empty) "0" else opening.total) }
+                _state.update { it.copy(content = content, refreshing = false,
+                    total = if (content == CommentsContent.Empty) "0" else opening.total) }
                 _state.value.expanded.forEach { requestReplies(it) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (requestGeneration == generation) {
                     authorizationRefreshFailed = true
+                    recordCommentsReadFailure(CommentsReadStage.AUTHORIZATION_REFRESH, requestedSort, error)
                     notices.send(writeFailureNotice("comments_refresh", error))
                 }
             } finally {
@@ -286,6 +303,7 @@ class CommentsViewModel(
             }
             is CommentAction.OpenAuthor -> navigation.trySend(CommentNavigationRequest.OpenAuthor(action.channelId))
             is CommentAction.OpenLink -> navigation.trySend(CommentNavigationRequest.OpenLink(action.link))
+            is CommentAction.Translate -> translate(action)
             is CommentAction.Reply -> openComposer(
                 action.threadId,
                 action.commentId.takeUnless { it == action.threadId },
@@ -347,6 +365,67 @@ class CommentsViewModel(
 
     private fun findThread(threadId: String): CommentThread? =
         (_state.value.content as? CommentsContent.Ready)?.threads?.firstOrNull { it.id == threadId }
+
+    private fun translate(action: CommentAction.Translate) {
+        if (!repository.supportsTranslation || translationJobs[action.commentId]?.isActive == true ||
+            !Regex("[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}").matches(action.language)) return
+        val thread = findThread(action.threadId) ?: return
+        val reply = if (action.commentId == thread.id) null
+            else thread.replies.firstOrNull { it.id == action.commentId } ?: return
+        val body = reply?.body ?: thread.body
+        if (body.isBlank()) return
+        val previous = (if (reply == null) thread.translation else reply.translation)
+            ?.takeIf { it.language == action.language }
+        if (previous?.text != null) {
+            updateTranslation(action, body, previous.copy(showing = !previous.showing))
+            return
+        }
+        val currentTarget = target
+        val currentSession = sessionGeneration
+        val currentLoad = generation
+        updateTranslation(action, body, CommentTranslation(action.language, loading = true))
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val text = repository.translate(currentTarget, action.commentId, body, action.language)
+                currentCoroutineContext().ensureActive()
+                if (currentTarget != target || currentSession != sessionGeneration || currentLoad != generation) return@launch
+                check(text.isNotBlank()) { "empty_comment_translation" }
+                updateTranslation(action, body, CommentTranslation(action.language, text = text, showing = true))
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (currentTarget == target && currentSession == sessionGeneration && currentLoad == generation)
+                    updateTranslation(action, body, CommentTranslation(action.language, failed = true))
+            } finally {
+                if (translationJobs[action.commentId] === currentCoroutineContext()[Job])
+                    translationJobs.remove(action.commentId)
+            }
+        }
+        translationJobs[action.commentId] = job
+        job.start()
+    }
+
+    private fun updateTranslation(action: CommentAction.Translate, body: String, value: CommentTranslation) {
+        updateThread(action.threadId) { thread ->
+            if (thread.id == action.commentId) {
+                if (thread.body == body) thread.copy(translation = value) else thread
+            } else thread.copy(replies = thread.replies.map { reply ->
+                if (reply.id == action.commentId && reply.body == body) reply.copy(translation = value) else reply
+            })
+        }
+    }
+
+    private fun cancelTranslations(clear: Boolean = true) {
+        translationJobs.values.forEach(Job::cancel)
+        translationJobs.clear()
+        fun settled(value: CommentTranslation?) = if (clear) null else value?.copy(loading = false)
+        _state.update { state ->
+            val content = state.content as? CommentsContent.Ready ?: return@update state
+            state.copy(content = content.copy(threads = content.threads.map { thread ->
+                thread.copy(translation = settled(thread.translation),
+                    replies = thread.replies.map { it.copy(translation = settled(it.translation)) })
+            }))
+        }
+    }
 
     private fun owned(threadId: String, commentId: String): Boolean {
         val thread = findThread(threadId) ?: return false
@@ -411,39 +490,59 @@ class CommentsViewModel(
     private fun dispatch(request: CommentNavigationRequest) {
         val service = actions ?: run { navigation.trySend(request); return }
         if (_state.value.actionPending) return
-        if (authorizationRefreshFailed && target is CommentTarget.Post) refreshAuthorization()
+        if (authorizationRefreshFailed) refreshAuthorization()
         val requestedTarget = target
         val closesEditor = request is CommentNavigationRequest.SubmitComment ||
             request is CommentNavigationRequest.SubmitReply || request is CommentNavigationRequest.EditComment ||
             request is CommentNavigationRequest.DeleteComment
+        val optimisticRating = captureAndApplyOptimisticRating(request)
         _state.update { it.copy(actionPending = true, pendingAction = request) }
-        // The write is bound to the identity it started under: a result (or the
-        // cancellation unwind) from a switched session must not clear the new
-        // session's pending state or publish into it.
+        // The write is bound to the identity it started under: a result from a switched session must not publish into it.
         val requestSession = sessionGeneration
         val opening = loadJob
         fun stale() = sessionGeneration != requestSession || target != requestedTarget
+        fun rollbackOptimistic() {
+            if (optimisticRating != null && !stale()) {
+                _state.update { state ->
+                    if (state.content === optimisticRating.optimisticContent) {
+                        state.copy(content = optimisticRating.previousContent)
+                    } else {
+                        val ready = state.content as? CommentsContent.Ready ?: return@update state
+                        val restored = ready.threads.map { thread ->
+                            if (thread.id == optimisticRating.id) thread.copy(rating = optimisticRating.previousRating, likes = optimisticRating.previousLikes)
+                            else if (thread.replies.any { it.id == optimisticRating.id }) thread.copy(replies = thread.replies.map { reply ->
+                                if (reply.id == optimisticRating.id) reply.copy(rating = optimisticRating.previousRating, likes = optimisticRating.previousLikes) else reply
+                            }) else thread
+                        }
+                        state.copy(content = ready.copy(threads = restored))
+                    }
+                }
+            }
+        }
         actionJob = viewModelScope.launch {
             try {
-                // Post action tokens come from the authorized opening read. A tap immediately
-                // after returning from authorization must wait for that read to finish.
-                if (requestedTarget is CommentTarget.Post) opening?.join()
+                opening?.join()
                 currentCoroutineContext().ensureActive()
                 if (stale()) return@launch
                 if (authorizationRefreshFailed) throw UnconfirmedActionException()
                 val mutation = service.perform(request)
                 currentCoroutineContext().ensureActive()
                 if (stale()) return@launch
-                applyMutation(request, mutation)
+                applyMutation(request, mutation, optimisticAlreadyApplied = optimisticRating != null)
                 _state.update { it.copy(actionPending = false, pendingAction = null) }
                 if (closesEditor) closeComposer()
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                rollbackOptimistic()
+                throw cancelled
+            }
             catch (_: PostAuthorizationRequiredException) {
+                rollbackOptimistic()
                 if (!stale()) authorizations.send(Unit)
             }
-            catch (_: SignInRequiredException) { if (!stale()) notices.send(AppNotice.SignIn) }
-            catch (_: UnsupportedOperationException) { if (!stale()) notices.send(AppNotice.Message("This action is not available.")) }
+            catch (_: SignInRequiredException) { rollbackOptimistic(); if (!stale()) notices.send(AppNotice.SignIn) }
+            catch (_: UnsupportedOperationException) { rollbackOptimistic(); if (!stale()) notices.send(AppNotice.Message("This action is not available.")) }
             catch (error: Exception) {
+                rollbackOptimistic()
                 if (!stale()) notices.send(writeFailureNotice(
                     "comment_${request::class.simpleName.orEmpty()}", error))
             }
@@ -451,8 +550,49 @@ class CommentsViewModel(
         }
     }
 
+    private data class OptimisticRatingRollback(
+        val id: String,
+        val previousRating: VideoRating,
+        val previousLikes: String,
+        val previousContent: CommentsContent.Ready,
+        val optimisticContent: CommentsContent.Ready,
+    )
+
+    private fun captureAndApplyOptimisticRating(request: CommentNavigationRequest): OptimisticRatingRollback? {
+        val (id, desired) = when (request) {
+            is CommentNavigationRequest.LikeComment -> request.commentId to request.rating
+            is CommentNavigationRequest.DislikeComment -> request.commentId to request.rating
+            else -> return null
+        }
+        val ready = _state.value.content as? CommentsContent.Ready ?: return null
+        val baseline = ready.threads.firstNotNullOfOrNull { thread ->
+            if (thread.id == id) thread.rating to thread.likes
+            else thread.replies.firstOrNull { it.id == id }?.let { it.rating to it.likes }
+        } ?: return null
+        val (previousRating, previousLikes) = baseline
+        val optimisticLikes = adjustedCommentCount(
+            previousLikes,
+            (if (desired == VideoRating.Like) 1 else 0) - (if (previousRating == VideoRating.Like) 1 else 0),
+        )
+        val updatedThreads = ready.threads.map { thread ->
+            if (thread.id == id) thread.copy(rating = desired, likes = optimisticLikes)
+            else if (thread.replies.any { it.id == id }) thread.copy(replies = thread.replies.map { reply ->
+                if (reply.id == id) reply.copy(rating = desired, likes = optimisticLikes) else reply
+            }) else thread
+        }
+        val optimisticContent = ready.copy(threads = updatedThreads)
+        _state.update { state ->
+            if (state.content === ready) state.copy(content = optimisticContent) else state
+        }
+        return OptimisticRatingRollback(id, previousRating, previousLikes, ready, optimisticContent)
+    }
+
     /** Apply the confirmed change to the current list, preserving pagination and replies loaded during the write. */
-    private fun applyMutation(request: CommentNavigationRequest, mutation: CommentMutation) {
+    private fun applyMutation(
+        request: CommentNavigationRequest,
+        mutation: CommentMutation,
+        optimisticAlreadyApplied: Boolean = false,
+    ) {
         val changed = mutation.comment
         _state.update { state ->
             val ready = state.content as? CommentsContent.Ready
@@ -485,11 +625,15 @@ class CommentsViewModel(
                         else -> error("Not a rating")
                     }
                     updateComment(id) { previous, likes ->
-                        val rating = changed?.takeIf { it.id == id }?.rating
-                            ?: desired
-                        val count = changed?.takeIf { it.id == id }?.likes ?: adjustedCommentCount(likes,
-                            (if (rating == VideoRating.Like) 1 else 0) - (if (previous == VideoRating.Like) 1 else 0))
-                        rating to count
+                        val authoritative = changed?.takeIf { it.id == id }
+                        if (optimisticAlreadyApplied && authoritative == null) {
+                            desired to likes
+                        } else {
+                            val rating = authoritative?.rating ?: desired
+                            val count = authoritative?.likes ?: adjustedCommentCount(likes,
+                                (if (rating == VideoRating.Like) 1 else 0) - (if (previous == VideoRating.Like) 1 else 0))
+                            rating to count
+                        }
                     }
                 }
                 is CommentNavigationRequest.DeleteComment -> {
@@ -526,13 +670,15 @@ class CommentsViewModel(
                 }
                 else -> Unit // Reporting does not change the visible conversation.
             }
+            threads = threads.mapNotNull(KeywordContent::thread)
             val content = when {
                 threads.isNotEmpty() -> (ready ?: CommentsContent.Ready(emptyList())).copy(threads = threads)
                 ready != null && ready.nextCursor != null -> ready.copy(threads = threads)
                 ready != null -> CommentsContent.Empty
                 else -> state.content
             }
-            state.copy(content = content, expanded = expanded, total = total)
+            state.copy(content = content, expanded = expanded.intersect(threads.map { it.id }.toSet()), total = total,
+                overlay = visibleOverlay(state.overlay, threads))
         }
         val state = _state.value
         savedState[KEY_EXPANDED] = ArrayList(state.expanded)
@@ -608,19 +754,24 @@ class CommentsViewModel(
 
     /** Expansion auto-fetches only the first replies page; further pages are explicit. */
     private fun requestReplies(commentId: String, next: Set<String> = _state.value.expanded) {
+        if (authorizationRefreshFailed) { refreshAuthorization(); return }
+        if (_state.value.refreshing) return
         val thread = findThread(commentId) ?: return
         if (commentId !in next || replyJobs[commentId]?.isActive == true) return
+        if (!thread.canLoadReplies) return
         if (thread.repliesFailed) {
             // Retry exactly the page that failed, not the whole thread.
             fetchReplies(commentId, thread.repliesNextCursor)
             return
         }
-        if (thread.replies.isNotEmpty() || commentId in repliesStarted || thread.replyKey == null) return
+        if (thread.replies.isNotEmpty() || commentId in repliesStarted) return
         repliesStarted += commentId
         fetchReplies(commentId, null)
     }
 
     private fun loadMoreReplies(commentId: String) {
+        if (authorizationRefreshFailed) { refreshAuthorization(); return }
+        if (_state.value.refreshing) return
         val thread = findThread(commentId) ?: return
         if (commentId !in _state.value.expanded) return
         val cursor = thread.repliesNextCursor ?: return
@@ -632,43 +783,60 @@ class CommentsViewModel(
         val thread = findThread(commentId) ?: return
         val requestGeneration = generation
         updateThread(commentId) { it.copy(repliesLoading = true, repliesFailed = false) }
-        replyJobs[commentId] = viewModelScope.launch {
-            val page = try {
-                repository.repliesPage(target, thread, cursor)
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = currentCoroutineContext()[Job]
+            try {
+                val page = repository.repliesPage(target, thread, cursor)
+                currentCoroutineContext().ensureActive()
+                if (requestGeneration != generation) return@launch
+                // A repeated or self-pointing cursor ends the thread instead of looping.
+                val visited = replyCursors.getOrPut(commentId) { mutableSetOf() }
+                (cursor ?: thread.replyKey)?.let(visited::add)
+                val nextCursor = page.nextCursor?.takeUnless { it == cursor || !visited.add(it) }
+                // Publishing an idle row permits the next user action immediately.
+                if (replyJobs[commentId] !== currentJob) return@launch
+                replyJobs.remove(commentId)
+                updateThread(commentId) { current ->
+                    current.copy(
+                        replies = (current.replies + page.replies).distinctBy { it.id },
+                        repliesNextCursor = nextCursor,
+                        repliesLoading = false,
+                        repliesFailed = false,
+                    )
+                }
             } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation && replyJobs[commentId] === currentJob) repliesStarted -= commentId
                 throw cancelled
-            } catch (_: Exception) {
-                if (requestGeneration == generation) {
+            } catch (error: Exception) {
+                if (requestGeneration == generation && replyJobs[commentId] === currentJob) {
+                    recordCommentsReadFailure(if (cursor == null) CommentsReadStage.INITIAL_REPLIES
+                        else CommentsReadStage.CONTINUATION_REPLIES, _state.value.sort, error)
+                    replyJobs.remove(commentId)
                     updateThread(commentId) { it.copy(repliesLoading = false, repliesFailed = true) }
                 }
-                return@launch
-            }
-            currentCoroutineContext().ensureActive()
-            if (requestGeneration != generation) return@launch
-            // A repeated or self-pointing cursor ends the thread instead of looping.
-            val visited = replyCursors.getOrPut(commentId) { mutableSetOf() }
-            (cursor ?: thread.replyKey)?.let(visited::add)
-            val nextCursor = page.nextCursor?.takeUnless { it == cursor || !visited.add(it) }
-            updateThread(commentId) { current ->
-                current.copy(
-                    replies = (current.replies + page.replies).distinctBy { it.id },
-                    repliesNextCursor = nextCursor,
-                    repliesLoading = false,
-                    repliesFailed = false,
-                )
+            } finally {
+                if (requestGeneration == generation && replyJobs[commentId] === currentJob) {
+                    replyJobs.remove(commentId)
+                    updateThread(commentId) { it.copy(repliesLoading = false) }
+                }
             }
         }
+        replyJobs[commentId] = job
+        job.start()
     }
 
     private fun updateThread(id: String, transform: (CommentThread) -> CommentThread) {
         _state.update { state ->
             val content = state.content as? CommentsContent.Ready ?: return@update state
-            state.copy(content = content.copy(threads = content.threads.map { if (it.id == id) transform(it) else it }))
+            val threads = content.threads.map { if (it.id == id) transform(it) else it }.mapNotNull(KeywordContent::thread)
+            state.copy(content = content.copy(threads = threads), overlay = visibleOverlay(state.overlay, threads),
+                expanded = state.expanded.intersect(threads.map { it.id }.toSet()))
         }
     }
 
     private fun load() {
         if (!loadsEnabled) return
+        cancelTranslations()
         authorizationRefreshFailed = false
         replyJobs.values.forEach(Job::cancel)
         replyJobs.clear()
@@ -685,8 +853,7 @@ class CommentsViewModel(
         val restoreTarget = savedState.get<Int>(KEY_LOADED) ?: 0
         _state.update { it.copy(content = CommentsContent.Loading, refreshing = false) }
         loadJob = viewModelScope.launch {
-            // The first page publishes immediately; restore then walks forward one
-            // page at a time, each published as it arrives, never blocking the first paint.
+            // The first page publishes immediately; restore then walks forward, never blocking the first paint.
             if (!fetchPage(null, requestedSort, requestGeneration, firstPage = true)) return@launch
             while (requestGeneration == generation) {
                 val ready = _state.value.content as? CommentsContent.Ready ?: break
@@ -708,11 +875,12 @@ class CommentsViewModel(
             return false
         }
         val page = try {
-            repository.comments(target, sort, cursor)
+            repository.comments(target, sort, cursor).let { it.copy(threads = it.threads.mapNotNull(KeywordContent::thread)) }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             if (requestGeneration != generation) return false
+            recordCommentsReadFailure(if (firstPage) CommentsReadStage.INITIAL else CommentsReadStage.CONTINUATION, sort, error)
             _state.update { state ->
                 val ready = state.content as? CommentsContent.Ready
                 if (ready != null) state.copy(content = ready.copy(loadingMore = false, loadMoreFailed = true))
@@ -762,7 +930,22 @@ class CommentsViewModel(
         return true
     }
 
+    private fun visibleOverlay(value: CommentsOverlay, threads: List<CommentThread>): CommentsOverlay {
+        fun visible(threadId: String, replyId: String? = null): Boolean = threads.firstOrNull { it.id == threadId }
+            ?.let { replyId == null || replyId == it.id || it.replies.any { reply -> reply.id == replyId } } == true
+        val keep = when (value) {
+            CommentsOverlay.None, CommentsOverlay.SortMenu -> true
+            is CommentsOverlay.ThreadMenu -> visible(value.threadId)
+            is CommentsOverlay.ReplyMenu -> visible(value.threadId, value.replyId)
+            is CommentsOverlay.DeleteConfirm -> visible(value.threadId, value.replyId)
+            is CommentsOverlay.Composer -> value.threadId?.let { visible(it, value.replyId) } ?: true
+        }
+        return if (keep) value else CommentsOverlay.None
+    }
+
     private fun loadMore() {
+        if (authorizationRefreshFailed) { refreshAuthorization(); return }
+        if (_state.value.refreshing) return
         val ready = _state.value.content as? CommentsContent.Ready ?: return
         if (ready.loadingMore || ready.nextCursor == null || loadJob?.isActive == true || pageJob?.isActive == true) return
         val requestGeneration = generation
@@ -775,6 +958,7 @@ class CommentsViewModel(
 
     /** Panel closed or the target switched: in-flight reads stop; loaded content stays. */
     fun cancelTransient() {
+        cancelTranslations(clear = false)
         if (_state.value.refreshing) authorizationRefreshFailed = true
         val inFlightReplies = replyJobs.filterValues { it.isActive }.keys.toSet()
         loadJob?.cancel()
@@ -799,13 +983,13 @@ class CommentsViewModel(
         } else if (firstLoadCancelled && loadJob?.isActive != true && _state.value.content == CommentsContent.Loading) {
             load()
         } else {
-            // Closing cancels a first reply read without collapsing its thread.
-            // Resume that read on reopening; settled/failed pages remain untouched.
+            // Closing cancels a first reply read without collapsing its thread; resume it on reopening, settled/failed pages untouched.
             _state.value.expanded.filter { findThread(it)?.repliesFailed != true }.forEach { requestReplies(it) }
         }
     }
 
     fun dispose() {
+        cancelTranslations()
         cancelTransient()
         viewModelScope.cancel()
         navigation.close()

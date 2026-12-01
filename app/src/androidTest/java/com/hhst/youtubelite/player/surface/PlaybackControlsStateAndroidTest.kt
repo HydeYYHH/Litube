@@ -1,14 +1,18 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.surface
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -21,21 +25,24 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.player.PlayerUiState
+import com.hhst.youtubelite.shorts.presentation.ShortPlaybackControls
 import com.hhst.youtubelite.ui.theme.AppTheme
+import com.hhst.youtubelite.watch.presentation.rememberWatchTransitionFrame
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class PlaybackControlsStateAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -49,7 +56,7 @@ class PlaybackControlsStateAndroidTest {
         val ready = mutableStateOf(false)
         var displayed: Bitmap? = null
         compose.setContent {
-            displayed = com.hhst.youtubelite.watch.presentation.rememberWatchTransitionFrame(
+            displayed = rememberWatchTransitionFrame(
                 video.value, null, ready.value)
         }
         compose.runOnIdle { assertNull(displayed); ready.value = true }
@@ -66,7 +73,7 @@ class PlaybackControlsStateAndroidTest {
         val ready = mutableStateOf(true)
         var displayed: Bitmap? = null
         compose.setContent {
-            displayed = com.hhst.youtubelite.watch.presentation.rememberWatchTransitionFrame(
+            displayed = rememberWatchTransitionFrame(
                 video.value, handoff.value, ready.value)
         }
         compose.runOnIdle { assertNull(displayed); handoff.value = captured; ready.value = false }
@@ -90,7 +97,7 @@ class PlaybackControlsStateAndroidTest {
             videoWidth = 640, videoHeight = 360,
         ))
         val entry = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(android.graphics.Color.GREEN)
+            eraseColor(AndroidColor.GREEN)
         }
         val frame = mutableStateOf<Bitmap?>(null)
         var output: SurfaceView? = null
@@ -101,7 +108,7 @@ class PlaybackControlsStateAndroidTest {
                     state.value, remember { mutableStateOf(0L) }, remember { mutableStateOf(0L) },
                     remember { mutableStateOf(null) }, remember { mutableStateOf(null) },
                     remember { mutableStateOf(emptyList()) }, callbacks, { output = it }, {},
-                    managedByHost = true, transitionFrame = frame.value, chromeAlpha = { 0f },
+                    managedByHost = true, transitionFrame = frame.value, chromeReveal = { 0f },
                 )
             }
         } }
@@ -109,7 +116,7 @@ class PlaybackControlsStateAndroidTest {
         val original = requireNotNull(output)
         compose.runOnIdle {
             val canvas = requireNotNull(original.holder.lockCanvas())
-            try { canvas.drawColor(android.graphics.Color.RED) }
+            try { canvas.drawColor(AndroidColor.RED) }
             finally { original.holder.unlockCanvasAndPost(canvas) }
         }
         fun assertCompositedColor(message: String, expected: Int) {
@@ -127,7 +134,7 @@ class PlaybackControlsStateAndroidTest {
             }
             compose.runOnIdle { assertSame(message, original, output) }
         }
-        assertCompositedColor("The real surface starts with the old red buffer", android.graphics.Color.RED)
+        assertCompositedColor("The real surface starts with the old red buffer", AndroidColor.RED)
         compose.runOnIdle {
             // Watch already matched this artwork to the replacement video; PlayerSurface receives the validated frame, not an unscoped poster.
             state.value = state.value.copy(videoId = "replacement-video", loading = true,
@@ -136,12 +143,12 @@ class PlaybackControlsStateAndroidTest {
         }
         compose.onNodeWithTag("player-frame-shutter").assertIsDisplayed()
         compose.onNodeWithTag("player-handoff-frame").assertIsDisplayed()
-        assertCompositedColor("Loading must retain the valid entry/bridge over the shutter", android.graphics.Color.GREEN)
+        assertCompositedColor("Loading must retain the valid entry/bridge over the shutter", AndroidColor.GREEN)
         compose.runOnIdle { state.value = state.value.copy(casting = true) }
-        assertCompositedColor("The casting mask remains above a valid transition frame", android.graphics.Color.BLACK)
+        assertCompositedColor("The casting mask remains above a valid transition frame", AndroidColor.BLACK)
         compose.runOnIdle { state.value = state.value.copy(casting = false); frame.value = null }
         compose.onNodeWithTag("player-handoff-frame").assertDoesNotExist()
-        assertCompositedColor("Without a valid frame the shutter must hide the old video", android.graphics.Color.BLACK)
+        assertCompositedColor("Without a valid frame the shutter must hide the old video", AndroidColor.BLACK)
         // Prove black came from the shutter, not an empty/rebuilt SurfaceView: PixelCopy reads the still-red native buffer underneath.
         val native = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
         val copied = CountDownLatch(1)
@@ -149,17 +156,17 @@ class PlaybackControlsStateAndroidTest {
         PixelCopy.request(original, native, { result -> copyResult = result; copied.countDown() }, Handler(Looper.getMainLooper()))
         assertTrue("The retained native buffer must be readable", copied.await(5, TimeUnit.SECONDS))
         assertEquals(PixelCopy.SUCCESS, copyResult)
-        assertEquals(android.graphics.Color.RED, native.getPixel(4, 4))
+        assertEquals(AndroidColor.RED, native.getPixel(4, 4))
         native.recycle()
         compose.runOnIdle { state.value = state.value.copy(loading = false, prepared = true,
             firstFrameRendered = true, hasRenderedVideoFrame = true) }
         compose.onNodeWithTag("player-frame-shutter").assertDoesNotExist()
-        assertCompositedColor("The current video's first frame reveals the mounted surface", android.graphics.Color.RED)
+        assertCompositedColor("The current video's first frame reveals the mounted surface", AndroidColor.RED)
     }
 
     @Test @SdkSuppress(minSdkVersion = 26)
     fun aFittedTransitionFrameAlsoCoversTheLetterboxArea() {
-        val frame = Bitmap.createBitmap(16, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
+        val frame = Bitmap.createBitmap(16, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.GREEN) }
         compose.setContent {
             Box(Modifier.size(320.dp, 180.dp).background(Color.Red)) { PlayerTransitionFrame(frame) }
         }
@@ -172,9 +179,9 @@ class PlaybackControlsStateAndroidTest {
     fun transitionFrameMatchesEveryResizeModeInWideAndTallViewports() {
         // Red edges distinguish stretching from cropping; green in the middle distinguishes cropped video from black letterbox or a leaked backdrop.
         val frame = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(android.graphics.Color.RED)
-            android.graphics.Canvas(this).drawRect(8f, 8f, 56f, 56f,
-                android.graphics.Paint().apply { color = android.graphics.Color.GREEN })
+            eraseColor(AndroidColor.RED)
+            Canvas(this).drawRect(8f, 8f, 56f, 56f,
+                Paint().apply { color = AndroidColor.GREEN })
         }
         val viewport = mutableStateOf(IntSize(320, 180))
         val resize = mutableStateOf(ResizeMode.Fit)
@@ -295,7 +302,7 @@ class PlaybackControlsStateAndroidTest {
                     remember { mutableStateOf(emptyList()) }, callbacks, { surfaces++ }, {},
                     pip = true, showPipLoadingIndicator = !shorts.value,
                 )
-                if (shorts.value) com.hhst.youtubelite.shorts.presentation.ShortPlaybackControls(
+                if (shorts.value) ShortPlaybackControls(
                     playing = false, onToggle = {}, onHoldStart = {}, onHoldEnd = {}, loading = true,
                     active = active.value,
                 ) {}
@@ -330,6 +337,50 @@ class PlaybackControlsStateAndroidTest {
         compose.runOnIdle { state.value = state.value.copy(loading = true, isPlaying = false) }
         compose.onNodeWithTag("player-buffering").assertIsDisplayed()
         compose.onNodeWithContentDescription(pause).assertDoesNotExist()
+    }
+
+    @Test fun lockedIconAutoHidesAndReappearsOnTap() {
+        compose.mainClock.autoAdvance = false
+        val state = mutableStateOf(PlayerUiState(
+            visible = true, fullscreen = true, isPlaying = true, locked = true, controlsVisible = true,
+        ))
+        val callbacks = proxyActions("lock-auto-hide") { method, _ ->
+            when (method) {
+                "onHideControls" -> state.value = state.value.copy(controlsVisible = false)
+                "onToggleControls" -> state.value = state.value.copy(controlsVisible = !state.value.controlsVisible)
+            }
+        }
+        compose.setContent { AppTheme {
+            Box(Modifier.size(320.dp, 180.dp)) {
+                PlayerSurface(
+                    state.value, remember { mutableStateOf(0L) }, remember { mutableStateOf(0L) },
+                    remember { mutableStateOf(null) }, remember { mutableStateOf(null) },
+                    remember { mutableStateOf(emptyList()) }, callbacks, {}, {},
+                    managedByHost = true, modifier = Modifier.testTag("lock-surface"),
+                )
+            }
+        } }
+        val unlock = compose.activity.getString(R.string.unlock_screen)
+        try {
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithContentDescription(unlock).assertIsDisplayed()
+            compose.onNodeWithTag("player-center-controls").assertDoesNotExist()
+
+            compose.mainClock.advanceTimeBy(3_050L)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithContentDescription(unlock).assertDoesNotExist()
+
+            compose.onNodeWithTag("lock-surface").performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(350L)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithContentDescription(unlock).assertIsDisplayed()
+
+            compose.mainClock.advanceTimeBy(3_050L)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithContentDescription(unlock).assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     private fun exercise(mini: Boolean) {

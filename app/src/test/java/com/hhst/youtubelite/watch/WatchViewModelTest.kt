@@ -1,12 +1,28 @@
 package com.hhst.youtubelite.watch
 
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.channel.data.FixtureChannelRepository
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.content.KeywordFilteredContentException
+import com.hhst.youtubelite.content.KeywordFilterRules
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.home.domain.FeedMenuEndpoint
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveDestination
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import com.hhst.youtubelite.watch.data.FixtureWatchRepository
 import com.hhst.youtubelite.watch.data.WatchScenario
 import com.hhst.youtubelite.watch.domain.*
 import com.hhst.youtubelite.watch.presentation.WatchViewModel
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
+import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -14,20 +30,76 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import com.hhst.youtubelite.core.AppNotice
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WatchViewModelTest {
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
-    @After fun cleanup() { Dispatchers.resetMain() }
+    @After fun cleanup() { KeywordFilters.update(KeywordFilterRules()); Dispatchers.resetMain() }
 
     private fun repository(block: suspend (String) -> WatchPage) = object : WatchRepository {
         override suspend fun watch(videoId: String) = block(videoId)
+    }
+
+    @Test fun aFilteredProvisionalNeverRendersOrStartsThePageReadAndCanLoadAfterTheRuleIsDisabled() = runTest {
+        KeywordFilters.update(KeywordFilterRules(true, listOf("muted")))
+        var reads = 0
+        val vm = WatchViewModel(repository { reads++; FixtureWatchRepository.samplePage(it) },
+            SavedStateHandle(), "bunny", provisional = WatchProvisional("bunny", title = "Muted title"))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.filtered)
+        assertNull(vm.uiState.value.provisional)
+        assertEquals(WatchContent.Failed, vm.uiState.value.content)
+        assertEquals(0, reads)
+        KeywordFilters.update(KeywordFilterRules())
+        vm.onAction(WatchAction.Retry)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.filtered)
+        assertTrue(vm.uiState.value.content is WatchContent.Ready)
+        assertEquals(1, reads)
+    }
+
+    @Test fun aFilteredRefreshClearsPreviouslyReadyContentAndOpenPanels() = runTest {
+        var blocked = false
+        val vm = WatchViewModel(repository {
+            if (blocked) throw KeywordFilteredContentException()
+            FixtureWatchRepository.samplePage(it)
+        }, SavedStateHandle(), "bunny")
+        advanceUntilIdle()
+        vm.onAction(WatchAction.OpenComments("bunny"))
+        assertTrue(vm.uiState.value.commentsOpen)
+        blocked = true
+        vm.onAction(WatchAction.Retry)
+        advanceUntilIdle()
+        assertEquals(WatchContent.Failed, vm.uiState.value.content)
+        assertTrue(vm.uiState.value.filtered)
+        assertFalse(vm.uiState.value.commentsOpen)
+        assertEquals(WatchOverlay.None, vm.uiState.value.overlay)
+        assertNull(vm.uiState.value.provisional)
+    }
+
+    @Test fun lateDisplayFilteringRetiresTheCardMenuAndAnInflightPageCannotRestoreHiddenContent() = runTest {
+        val page = FixtureWatchRepository.samplePage("bunny")
+        val vm = WatchViewModel(repository { page }, SavedStateHandle(), "bunny")
+        advanceUntilIdle()
+        val related = page.related.first()
+        vm.onAction(WatchAction.OpenItemMenu(related.id))
+        vm.onAction(WatchAction.FilteredRelated(related.id))
+        assertEquals(WatchOverlay.None, vm.uiState.value.overlay)
+        assertFalse((vm.uiState.value.content as WatchContent.Ready).page.related.any { it.id == related.id })
+        val delayed = CompletableDeferred<WatchPage>()
+        val loading = WatchViewModel(repository { withContext(NonCancellable) { delayed.await() } }, SavedStateHandle(), "bunny")
+        runCurrent()
+        loading.onAction(WatchAction.FilteredContent)
+        delayed.complete(page)
+        advanceUntilIdle()
+        assertTrue(loading.uiState.value.filtered)
+        assertEquals(WatchContent.Failed, loading.uiState.value.content)
     }
 
     @Test fun deferredPageLoadsOnlyTheCurrentVideoAfterPlaybackStarts() = runTest {
@@ -77,8 +149,8 @@ class WatchViewModelTest {
 
     @Test fun deferredFeedbackCapabilitiesAppearForTheOpenMenu() = runTest {
         val page = FixtureWatchRepository.samplePage("bunny")
-        val card = page.related.first().copy(menuEndpoint = com.hhst.youtubelite.home.domain.FeedMenuEndpoint("panel", "params"))
-        val pending = kotlinx.coroutines.CompletableDeferred<WatchRelated>()
+        val card = page.related.first().copy(menuEndpoint = FeedMenuEndpoint("panel", "params"))
+        val pending = CompletableDeferred<WatchRelated>()
         val repo = object : WatchRepository {
             override suspend fun watch(videoId: String) = page.copy(related = listOf(card))
             override suspend fun menu(video: WatchRelated) = pending.await()
@@ -97,12 +169,12 @@ class WatchViewModelTest {
 
     @Test fun closingTheMenuCancelsItsDeferredRead() = runTest {
         val page = FixtureWatchRepository.samplePage("bunny")
-        val card = page.related.first().copy(menuEndpoint = com.hhst.youtubelite.home.domain.FeedMenuEndpoint("panel", "params"))
+        val card = page.related.first().copy(menuEndpoint = FeedMenuEndpoint("panel", "params"))
         var cancelled = false
         val repo = object : WatchRepository {
             override suspend fun watch(videoId: String) = page.copy(related = listOf(card))
             override suspend fun menu(video: WatchRelated): WatchRelated {
-                try { kotlinx.coroutines.awaitCancellation() }
+                try { awaitCancellation() }
                 finally { cancelled = true }
             }
         }
@@ -146,7 +218,7 @@ class WatchViewModelTest {
         val repository = object : WatchRepository {
             override suspend fun watch(videoId: String) = first.copy(nextKey = "next")
             override suspend fun next(videoId: String, cursor: String): RelatedPage {
-                if (fail) throw java.io.IOException("offline")
+                if (fail) throw IOException("offline")
                 return RelatedPage(listOf(first.related.first().copy(id = "new")), null)
             }
         }
@@ -180,7 +252,7 @@ class WatchViewModelTest {
     }
 
     @Test fun confirmingARatingKeepsTheLatestCommentPreview() = runTest {
-        val result = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val result = CompletableDeferred<Unit>()
         val actions = object : VideoActions {
             override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) { result.await() }
             override suspend fun subscribe(channelId: String, subscribed: Boolean) = Unit
@@ -204,7 +276,7 @@ class WatchViewModelTest {
     }
 
     @Test fun ratingChangesOnlyAfterConfirmationAndBlocksDuplicateTaps() = runTest {
-        val result = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val result = CompletableDeferred<Unit>()
         var calls = 0
         val actions = object : VideoActions {
             override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) { calls++; result.await() }
@@ -216,14 +288,56 @@ class WatchViewModelTest {
         vm.onAction(WatchAction.Like)
         runCurrent()
         assertEquals(1, calls)
-        assertTrue(vm.uiState.value.actionPending)
-        assertEquals(WatchAction.Like, vm.uiState.value.pendingVideoAction)
-        assertEquals(VideoRating.None, (vm.uiState.value.content as WatchContent.Ready).page.video.rating)
+        assertTrue(vm.uiState.value.ratingPending)
+        assertEquals(WatchAction.Like, vm.uiState.value.pendingRatingAction)
+        // Optimistic UI reflects the toggle immediately while blocking duplicate taps.
+        assertEquals(VideoRating.Like, (vm.uiState.value.content as WatchContent.Ready).page.video.rating)
         result.complete(Unit)
         advanceUntilIdle()
         assertEquals(VideoRating.Like, (vm.uiState.value.content as WatchContent.Ready).page.video.rating)
-        assertFalse(vm.uiState.value.actionPending)
-        assertNull(vm.uiState.value.pendingVideoAction)
+        assertFalse(vm.uiState.value.ratingPending)
+        assertNull(vm.uiState.value.pendingRatingAction)
+    }
+
+    @Test fun ratingAndSubscriptionRunTogetherAndKeepBothResultsWhenRatingFinishesFirst() =
+        concurrentRatingAndSubscription(subscriptionFirst = false)
+
+    @Test fun ratingAndSubscriptionRunTogetherAndKeepBothResultsWhenSubscriptionFinishesFirst() =
+        concurrentRatingAndSubscription(subscriptionFirst = true)
+
+    private fun concurrentRatingAndSubscription(subscriptionFirst: Boolean) = runTest {
+        val rated = CompletableDeferred<Unit>()
+        val subscriptionResult = CompletableDeferred<Unit>()
+        var ratings = 0
+        var subscriptions = 0
+        val actions = object : VideoActions {
+            override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) { ratings++; rated.await() }
+            override suspend fun subscribe(channelId: String, subscribed: Boolean) { subscriptions++; subscriptionResult.await() }
+        }
+        val vm = WatchViewModel(repository { FixtureWatchRepository.samplePage(it).let { p ->
+            p.copy(video = p.video.copy(rating = VideoRating.None, subscribed = false))
+        } }, SavedStateHandle(), "bunny", videoActions = actions)
+        advanceUntilIdle()
+        vm.onAction(WatchAction.Like)
+        vm.onAction(WatchAction.Subscribe)
+        vm.onAction(WatchAction.Dislike)
+        vm.onAction(WatchAction.Subscribe)
+        runCurrent()
+        assertEquals(1, ratings)
+        assertEquals(1, subscriptions)
+        assertTrue(vm.uiState.value.ratingPending)
+        assertTrue(vm.uiState.value.subscriptionPending)
+        if (subscriptionFirst) subscriptionResult.complete(Unit) else rated.complete(Unit)
+        runCurrent()
+        assertEquals(!subscriptionFirst, vm.uiState.value.subscriptionPending)
+        assertEquals(subscriptionFirst, vm.uiState.value.ratingPending)
+        if (subscriptionFirst) rated.complete(Unit) else subscriptionResult.complete(Unit)
+        advanceUntilIdle()
+        val video = (vm.uiState.value.content as WatchContent.Ready).page.video
+        assertEquals(VideoRating.Like, video.rating)
+        assertTrue(video.subscribed)
+        assertFalse(vm.uiState.value.ratingPending)
+        assertFalse(vm.uiState.value.subscriptionPending)
     }
 
     @Test fun failedRatingKeepsTheServerStateAndRequestsSignIn() = runTest {
@@ -240,7 +354,7 @@ class WatchViewModelTest {
     }
 
     @Test fun switchingVideosCancelsAnUnfinishedRating() = runTest {
-        val result = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val result = CompletableDeferred<Unit>()
         val actions = object : VideoActions {
             override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) { result.await() }
             override suspend fun subscribe(channelId: String, subscribed: Boolean) = Unit
@@ -257,13 +371,13 @@ class WatchViewModelTest {
     }
 
     @Test fun cancelledAccountActionCannotClearTheNewAccountsPendingAction() = runTest {
-        val oldResult = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val newResult = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val oldResult = CompletableDeferred<Unit>()
+        val newResult = CompletableDeferred<Unit>()
         var calls = 0
         val actions = object : VideoActions {
             override suspend fun rate(videoId: String, rating: VideoRating, previous: VideoRating) {
                 val result = if (++calls == 1) oldResult else newResult
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { result.await() }
+                withContext(NonCancellable) { result.await() }
             }
             override suspend fun subscribe(channelId: String, subscribed: Boolean) = Unit
         }
@@ -275,14 +389,14 @@ class WatchViewModelTest {
         runCurrent()
         vm.onAction(WatchAction.Dislike)
         runCurrent()
-        assertTrue(vm.uiState.value.actionPending)
+        assertTrue(vm.uiState.value.ratingPending)
         oldResult.complete(Unit)
         runCurrent()
-        assertTrue(vm.uiState.value.actionPending)
-        assertEquals(VideoRating.None, (vm.uiState.value.content as WatchContent.Ready).page.video.rating)
+        assertTrue(vm.uiState.value.ratingPending)
+        assertEquals(VideoRating.Dislike, (vm.uiState.value.content as WatchContent.Ready).page.video.rating)
         newResult.complete(Unit)
         advanceUntilIdle()
-        assertFalse(vm.uiState.value.actionPending)
+        assertFalse(vm.uiState.value.ratingPending)
         assertEquals(VideoRating.Dislike, (vm.uiState.value.content as WatchContent.Ready).page.video.rating)
     }
 
@@ -299,7 +413,7 @@ class WatchViewModelTest {
     }
 
     @Test fun pastBroadcastFixturesKeepTheirListMetadata() {
-        com.hhst.youtubelite.channel.data.FixtureChannelRepository.sampleLive().past.forEach { broadcast ->
+        FixtureChannelRepository.sampleLive().past.forEach { broadcast ->
             val video = FixtureWatchRepository.sampleVideo(broadcast.id)
             assertEquals(broadcast.id, video.id)
             assertEquals(broadcast.title, video.title)
@@ -415,12 +529,12 @@ class WatchViewModelTest {
         vm.onAction(WatchAction.Save)
         assertEquals(WatchOverlay.Save("harbour"), vm.uiState.value.overlay)
         vm.onAction(WatchAction.SaveDestinationSelected(
-            com.hhst.youtubelite.saves.domain.SaveDestination.Playlist("LL", "Liked videos")))
+            SaveDestination.Playlist("LL", "Liked videos")))
         assertEquals(WatchNavigationRequest.SaveToPlaylist("harbour", "LL", "Liked videos"), vm.navigationRequests.first())
         assertEquals(WatchOverlay.None, vm.uiState.value.overlay)
 
         vm.onAction(WatchAction.Save)
-        vm.onAction(WatchAction.SaveDestinationSelected(com.hhst.youtubelite.saves.domain.SaveDestination.WatchLater))
+        vm.onAction(WatchAction.SaveDestinationSelected(SaveDestination.WatchLater))
         assertEquals(WatchNavigationRequest.SaveToWatchLater("harbour"), vm.navigationRequests.first())
 
         vm.onAction(WatchAction.Save)
@@ -514,17 +628,14 @@ class WatchViewModelTest {
     }
 
     @Test fun playerAndColumnFollowTheBreakpointMatrix() {
-        // Phone / grid / stacked: the player is fixed at the column's 16:9.
         assertEquals(390f, WatchLayout.columnWidth(390f, 775f), 0.01f)
         assertEquals(390f * 9f / 16f, WatchLayout.playerHeight(390f, 775f), 0.01f)
         assertTrue(WatchLayout.pinnedPlayer(390f, 775f))
         assertTrue(WatchLayout.pinnedPlayer(840f, 725f))
-        // Wide-short: the player scrolls with the content.
         assertFalse(WatchLayout.pinnedPlayer(844f, 342f))
         assertTrue(WatchLayout.wideShort(844f, 342f))
         assertFalse(WatchLayout.wideShort(415f, 342f))
         assertFalse(WatchLayout.wideShort(931f, 600f))
-        // Sidebar needs width ≥931 AND landscape.
         assertTrue(WatchLayout.sidebar(931f, 744f))
         assertTrue(WatchLayout.sidebar(1600f, 915f))
         assertFalse(WatchLayout.sidebar(1000f, 1200f))
@@ -580,14 +691,14 @@ class WatchViewModelTest {
     }
 
     @Test fun metadataIncludesIdentityAndSeparateActions() {
-        assertEquals(0f, WatchLayout.TopBarHeight, 0.01f)
-        assertEquals(70f, WatchLayout.InfoBlockHeight, 0.01f)
-        assertEquals(166f, WatchLayout.MetadataSectionHeight, 0.01f)
-        assertEquals(48f, WatchLayout.ActionBarHeight, 0.01f)
-        assertEquals(113f, WatchLayout.CommentsSectionHeight, 0.01f)
-        assertEquals(92f, WatchLayout.CommentsCardHeight, 0.01f)
-        assertEquals(200f, WatchLayout.ListCoverWidth, 0.01f)
-        assertEquals(112f, WatchLayout.ListCoverHeight, 0.01f)
+        assertEquals(0f, WatchLayout.TOP_BAR_HEIGHT, 0.01f)
+        assertEquals(70f, WatchLayout.INFO_BLOCK_HEIGHT, 0.01f)
+        assertEquals(166f, WatchLayout.METADATA_SECTION_HEIGHT, 0.01f)
+        assertEquals(48f, WatchLayout.ACTION_BAR_HEIGHT, 0.01f)
+        assertEquals(113f, WatchLayout.COMMENTS_SECTION_HEIGHT, 0.01f)
+        assertEquals(92f, WatchLayout.COMMENTS_CARD_HEIGHT, 0.01f)
+        assertEquals(200f, WatchLayout.LIST_COVER_WIDTH, 0.01f)
+        assertEquals(112f, WatchLayout.LIST_COVER_HEIGHT, 0.01f)
     }
 
     @Test fun fixtureKeepsEnglishMetadataAndLocalArtwork() {
@@ -613,13 +724,13 @@ class WatchViewModelTest {
     }
 
     private class FakeSaveRepository(
-        var choicesResult: List<com.hhst.youtubelite.saves.domain.SaveChoice> = listOf(
-            com.hhst.youtubelite.saves.domain.SaveChoice("WL", "Watch later", false),
-            com.hhst.youtubelite.saves.domain.SaveChoice("PL1", "Music", true),
+        var choicesResult: List<SaveChoice> = listOf(
+            SaveChoice("WL", "Watch later", false),
+            SaveChoice("PL1", "Music", true),
         ),
         var choicesError: Exception? = null,
         var writeError: Exception? = null,
-    ) : com.hhst.youtubelite.saves.domain.SaveRepository {
+    ) : SaveRepository {
         val writes = ArrayList<Triple<String, String, Boolean>>()
         var watchLaterCalls = 0
         override suspend fun choices(videoId: String) = choicesError?.let { throw it } ?: choicesResult
@@ -631,9 +742,9 @@ class WatchViewModelTest {
             writeError?.let { throw it }
             watchLaterCalls++
         }
-        override suspend fun create(title: String, description: String, videoId: String): com.hhst.youtubelite.saves.domain.SaveChoice {
+        override suspend fun create(title: String, description: String, videoId: String): SaveChoice {
             writeError?.let { throw it }
-            return com.hhst.youtubelite.saves.domain.SaveChoice("PLnew", title, true)
+            return SaveChoice("PLnew", title, true)
         }
         override suspend fun savePlaylistToLibrary(playlistId: String) {
             writeError?.let { throw it }
@@ -751,14 +862,14 @@ class WatchViewModelTest {
 
     @Test fun trafficChallengeReportsVerificationAndRetriesOnceOnCompletion() = runTest {
         var challenged = false
-        val challenge = com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-            com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION,
+        val challenge = RequestError(
+            RequestFailure.VERIFICATION,
             "traffic_challenge", 302, detail = "https://www.google.com/sorry/index?q=x")
         val vm = WatchViewModel(repository {
             if (challenged) FixtureWatchRepository.samplePage(it)
             else {
                 challenged = true
-                throw com.hhst.youtubelite.data.media.MediaException(challenge)
+                throw MediaException(challenge)
             }
         }, SavedStateHandle(), "bunny")
         advanceUntilIdle()
@@ -772,9 +883,9 @@ class WatchViewModelTest {
 
     @Test fun authFailureNeverReportsVerification() = runTest {
         val vm = WatchViewModel(repository {
-            throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.AUTH, "http_403", 403))
+            throw MediaException(
+                RequestError(
+                    RequestFailure.AUTH, "http_403", 403))
         }, SavedStateHandle(), "bunny")
         advanceUntilIdle()
         assertEquals(WatchContent.Failed, vm.uiState.value.content)
@@ -785,9 +896,9 @@ class WatchViewModelTest {
         var calls = 0
         val url = "https://www.google.com/sorry/index?q=old-read"
         val vm = WatchViewModel(repository {
-            if (++calls == 1) throw com.hhst.youtubelite.data.media.MediaException(
-                com.liskovsoft.youtubeapi.videoinfo.V2.RequestError(
-                    com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure.VERIFICATION, "traffic_challenge", detail = url))
+            if (++calls == 1) throw MediaException(
+                RequestError(
+                    RequestFailure.VERIFICATION, "traffic_challenge", detail = url))
             FixtureWatchRepository.samplePage(it)
         }, SavedStateHandle(), "bunny")
         advanceUntilIdle()
@@ -801,7 +912,7 @@ class WatchViewModelTest {
     }
 
     @Test fun provisionalSummaryPaintsTheLoadingPageAndYieldsToRealContent() = runTest {
-        val result = kotlinx.coroutines.CompletableDeferred<WatchPage>()
+        val result = CompletableDeferred<WatchPage>()
         val vm = WatchViewModel(repository { result.await() }, SavedStateHandle(), "bunny",
             provisional = WatchProvisional(videoId = "bunny", title = "Cached title",
                 channel = "Known channel", channelId = "ch-1", artwork = "https://img/bunny",

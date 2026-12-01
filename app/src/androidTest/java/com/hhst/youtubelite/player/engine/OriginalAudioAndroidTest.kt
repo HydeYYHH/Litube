@@ -1,15 +1,18 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.engine
 
 import android.os.SystemClock
-import androidx.media3.common.C
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.core.JsonCache
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.extractor.*
@@ -20,8 +23,8 @@ import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
 import org.junit.Assert.*
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 import org.koin.core.context.GlobalContext
 
 class OriginalAudioAndroidTest {
@@ -107,7 +110,7 @@ class OriginalAudioAndroidTest {
             awaitSelected("audioOne001", "Spanish dubbed")
             instrumentation.runOnMainSync { engine.play("audioTwo002") }
             awaitSelected("audioTwo002", "English original")
-            DeviceEvidence.writeJson("youtube-original-audio.json", com.hhst.youtubelite.core.TestJson.any(observations))
+            DeviceEvidence.writeJson("youtube-original-audio.json", TestJson.any(observations))
         } finally {
             instrumentation.runOnMainSync { if (initialized) { engine.stop(); player.release() } }
             scope.cancel()

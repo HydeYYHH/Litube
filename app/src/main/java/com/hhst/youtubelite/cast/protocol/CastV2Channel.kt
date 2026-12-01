@@ -26,17 +26,7 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import org.json.JSONObject
 
-/**
- * One CASTV2 socket per receiver: TLS to port 8009, length-prefixed frames, virtual
- * connections (`CONNECT`/`CLOSE`) and the PING/PONG heartbeat; app-level logic lives in
- * [CastV2Session].
- *
- * Threading: sends serialize on one writer executor (any-thread safe); inbound messages
- * dispatch on the reader thread — listeners must not block and must post to main for UI.
- *
- * Lifecycle: exactly one terminal callback per channel (`onError` or `onClosed`);
- * messages arriving after it are dropped silently.
- */
+/** One CASTV2 socket per receiver; exactly one terminal callback (`onError` or `onClosed`), messages after it are dropped. */
 class CastV2Channel(
     private val host: String,
     private val port: Int,
@@ -91,7 +81,6 @@ class CastV2Channel(
 
     private val connectedDestinations = ConcurrentHashMap.newKeySet<String>()
 
-    /** Terminal-state latch: set by exactly one of [fail]/[close]; gates callbacks + sends. */
     private val terminated = AtomicBoolean()
 
     @Volatile
@@ -156,8 +145,7 @@ class CastV2Channel(
             authenticator.authenticate(socket, inStream, outStream)
             diagnostics.phase("device_auth_succeeded")
             synchronized(transportLock) {
-                // Auth can finish after a local close aborted the transport;
-                // never restart its reader or heartbeat.
+                // Auth can finish after a local close aborted the transport; never restart its reader or heartbeat.
                 if (terminated.get()) return
                 socket.soTimeout = 0
                 lastInboundMs = SystemClock.elapsedRealtime()
@@ -275,11 +263,7 @@ class CastV2Channel(
         doSend(SENDER_ID, RECEIVER_ID, NS_HEARTBEAT, "{\"type\":\"PING\"}")
     }
 
-    /**
-     * Close locally: best-effort CLOSE to connected destinations, then kill socket and threads;
-     * a separate deadline aborts a blocked write (including the CLOSE itself). Idempotent;
-     * `onClosed` fires once unless `onError` already did.
-     */
+    /** Best-effort CLOSE then kill socket/threads; a separate deadline aborts a blocked write. Idempotent; `onClosed` fires once unless `onError` already did. */
     fun close() {
         if (!terminated.compareAndSet(false, true)) return
         closeDeadline = closeWorker.schedule({ finishLocalClose() }, CLOSE_GRACE_MS, TimeUnit.MILLISECONDS)
@@ -305,7 +289,6 @@ class CastV2Channel(
             try {
                 out.flush()
             } catch (e: Exception) {
-                // ignore
             }
         }
         finishLocalClose()
@@ -344,7 +327,6 @@ class CastV2Channel(
             try {
                 it.close() // also unblocks the reader's readFramed()
             } catch (e: Exception) {
-                // ignore
             }
         }
         if (readerThread != null && readerThread != Thread.currentThread()) {

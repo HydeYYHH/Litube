@@ -15,7 +15,9 @@ import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 
 internal class DlnaRequestException(
     val stage: String,
@@ -56,11 +58,7 @@ internal class DlnaTransport(private val client: OkHttpClient) {
 
     suspend fun play(): Boolean { action("Play", "<Speed>1</Speed>"); return true }
 
-    /**
-     * SetURI/Play can acknowledge before opening the media (notably Kodi). Track duration
-     * may be zero/NOT_IMPLEMENTED; track URIs can be omitted or rewritten by TVs.
-     * Prefer a matching track, with stable PLAYING as the incomplete-metadata fallback.
-     */
+    /** SetURI/Play can acknowledge before opening media (Kodi); prefer a matching track, stable PLAYING as incomplete-metadata fallback. */
     suspend fun awaitMediaReady(url: String, timeoutMs: Long = 20_000) {
         var observed: DLNACast.PlaybackState? = null
         val ready = withTimeoutOrNull(timeoutMs) {
@@ -87,8 +85,7 @@ internal class DlnaTransport(private val client: OkHttpClient) {
     }
     suspend fun pause(): Boolean { action("Pause"); return true }
 
-    /** Some renderers accept Pause before a late media-open/seek resumes playback.
-     * Confirm a stable paused state; retry only while still PLAYING. */
+    /** Some renderers accept Pause before a late media-open/seek resumes playback; confirm stable paused, retry only while still PLAYING. */
     suspend fun pauseAndConfirm(): Boolean = withTimeout(4_000) {
         pause()
         var lastRequest = System.nanoTime()
@@ -133,8 +130,7 @@ internal class DlnaTransport(private val client: OkHttpClient) {
             }
             if (!paused) throw error
         }
-        // Kodi rejects Seek unless PLAYING, including while PAUSED_PLAYBACK. Only after an
-        // explicit state-related rejection, resume for the seek and restore the user's pause.
+        // Kodi rejects Seek unless PLAYING, including while PAUSED_PLAYBACK; resume for the seek then restore pause.
         var failure: Throwable? = null
         try {
             play()
@@ -181,18 +177,31 @@ internal class DlnaTransport(private val client: OkHttpClient) {
         else -> DLNACast.PlaybackState.ERROR
     }
 
+    /** Read-only capability query; ConnectionManager has no AVTransport InstanceID argument. */
+    suspend fun supportsDash(target: DlnaRenderer): Boolean = DlnaProtocolInfo.supportsDash(sinkProtocolInfo(target).orEmpty())
+
+    suspend fun sinkProtocolInfo(target: DlnaRenderer): String? {
+        val service = target.connectionManagerType ?: return null
+        val control = target.connectionManagerControl ?: return null
+        return serviceAction("GetProtocolInfo", service, control, "")["Sink"]?.takeIf(String::isNotBlank)
+    }
+
     private suspend fun action(name: String, parameters: String = ""): Map<String, String> {
         val target = renderer ?: throw IOException("No renderer selected")
+        return serviceAction(name, target.serviceType, target.control, "<InstanceID>0</InstanceID>$parameters")
+    }
+
+    private suspend fun serviceAction(name: String, serviceType: String, control: HttpUrl,
+        parameters: String): Map<String, String> {
         val body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
             "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
-            "<s:Body><u:$name xmlns:u=\"${xml(target.serviceType)}\"><InstanceID>0</InstanceID>" +
+            "<s:Body><u:$name xmlns:u=\"${xml(serviceType)}\">" +
             "$parameters</u:$name></s:Body></s:Envelope>"
-        val request = Request.Builder().url(target.control)
-            .header("SOAPAction", "\"${target.serviceType}#$name\"")
-            // Many embedded renderers close SOAP sockets without advertising it; do not
-            // reuse a description/SetURI socket for Play (or replay after a stale-socket EOF).
+        val request = Request.Builder().url(control)
+            .header("SOAPAction", "\"$serviceType#$name\"")
+            // Many embedded renderers close SOAP sockets without advertising it; do not reuse a description/SetURI socket for Play.
             .header("Connection", "close")
-            .post(body.toRequestBody("text/xml; charset=utf-8".toMediaType())).build()
+            .post(soapBody(body)).build()
         val (status, bytes) = read(request, name)
         return try {
             DlnaDescription.values(bytes)
@@ -202,30 +211,45 @@ internal class DlnaTransport(private val client: OkHttpClient) {
         }
     }
 
-    private suspend fun read(request: Request, stage: String): Pair<Int, ByteArray> = try {
-        client.newCall(request).readCancellable { response ->
-            val bytes = response.body?.byteStream()?.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (output.size() <= DlnaDescription.MAX_BYTES) {
-                    val count = input.read(buffer, 0, minOf(buffer.size, DlnaDescription.MAX_BYTES + 1 - output.size()))
-                    if (count < 0) break
-                    output.write(buffer, 0, count)
+    private suspend fun read(request: Request, stage: String): Pair<Int, ByteArray> {
+        var status: Int? = null
+        return try {
+            client.newCall(request).readCancellable { response ->
+                status = response.code
+                val bytes = response.body?.byteStream()?.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (output.size() <= DlnaDescription.MAX_BYTES) {
+                        val count = input.read(buffer, 0, minOf(buffer.size, DlnaDescription.MAX_BYTES + 1 - output.size()))
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                } ?: byteArrayOf()
+                if (bytes.size > DlnaDescription.MAX_BYTES) throw IOException("Device response exceeds size limit")
+                val fault = runCatching { DlnaDescription.values(bytes) }.getOrDefault(emptyMap())
+                if (!response.isSuccessful || "errorCode" in fault || "faultcode" in fault) {
+                    throw DlnaRequestException(stage, request.url, response.code, fault["errorCode"],
+                        fault["errorDescription"] ?: fault["faultstring"] ?: "HTTP ${response.code}")
                 }
-                output.toByteArray()
-            } ?: byteArrayOf()
-            if (bytes.size > DlnaDescription.MAX_BYTES) throw IOException("Device response exceeds size limit")
-            val fault = runCatching { DlnaDescription.values(bytes) }.getOrDefault(emptyMap())
-            if (!response.isSuccessful || "errorCode" in fault || "faultcode" in fault) {
-                throw DlnaRequestException(stage, request.url, response.code, fault["errorCode"],
-                    fault["errorDescription"] ?: fault["faultstring"] ?: "HTTP ${response.code}")
+                response.code to bytes
             }
-            response.code to bytes
+        } catch (error: DlnaRequestException) {
+            throw error
+        } catch (error: IOException) {
+            throw DlnaRequestException(stage, request.url, status,
+                detail = error.message ?: error.javaClass.simpleName).also { it.initCause(error) }
         }
-    } catch (error: DlnaRequestException) {
-        throw error
-    } catch (error: IOException) {
-        throw DlnaRequestException(stage, request.url, detail = error.message ?: error.javaClass.simpleName).also { it.initCause(error) }
+    }
+
+    private fun soapBody(value: String): RequestBody {
+        val body = value.toRequestBody("text/xml; charset=\"utf-8\"".toMediaType())
+        return object : RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        }
     }
 
     private fun xml(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

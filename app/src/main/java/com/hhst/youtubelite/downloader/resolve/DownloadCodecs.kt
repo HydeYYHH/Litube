@@ -1,12 +1,13 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.downloader.resolve
 
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.downloader.core.MediaCombo
 import com.hhst.youtubelite.extractor.Format
 
-/** Mux whitelist backed by [MediaCombo]. */
 object DownloadCodecs {
 
     private fun videoSampleMime(format: Format): String? = mimeFromCodec(format.codec, video = true)

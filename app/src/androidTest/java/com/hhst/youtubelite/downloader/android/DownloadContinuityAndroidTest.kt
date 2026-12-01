@@ -25,13 +25,16 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
+/** Title stays during the 240ms transition; assert continuity only on the list with another batch. */
 class DownloadContinuityAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @Before fun reset() { resetOverlayState() }
+    private fun runningListRow() = compose.onNode(hasText("Running clip") and hasAnyAncestor(
+        hasScrollAction() and hasAnyDescendant(hasText("Waiting clip"))))
 
     @Test fun firstReadAndReturningFromDetailsNeverFlashAnEmptyList() {
         val harness = DownloadAndroidHarness()
-        runBlocking { harness.seedList() }
+        runBlocking { harness.seedTasks() }
         val firstRead = CompletableDeferred<Unit>()
         val anotherRead = CompletableDeferred<Unit>()
         val batchRead = CompletableDeferred<Unit>()
@@ -57,7 +60,7 @@ class DownloadContinuityAndroidTest {
         compose.onNodeWithText(empty).assertDoesNotExist()
         compose.runOnIdle { firstRead.complete(Unit) }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Running clip").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Running clip").assertIsDisplayed().performClick()
+        runningListRow().assertIsDisplayed().performClick()
         compose.mainClock.autoAdvance = false
         repeat(3) {
             compose.mainClock.advanceTimeByFrame()
@@ -71,7 +74,7 @@ class DownloadContinuityAndroidTest {
         repeat(4) {
             compose.mainClock.advanceTimeByFrame()
             compose.onNodeWithText(empty).assertDoesNotExist()
-            compose.onNodeWithText("Running clip").assertIsDisplayed()
+            runningListRow().assertIsDisplayed()
         }
         compose.runOnIdle { assertEquals("The manager keeps its list subscription while details are open", 1, subscriptions) }
         compose.mainClock.autoAdvance = true

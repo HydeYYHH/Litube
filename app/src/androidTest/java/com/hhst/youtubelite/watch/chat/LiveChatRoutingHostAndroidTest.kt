@@ -1,17 +1,19 @@
 package com.hhst.youtubelite.watch.chat
 
+import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.watch.WatchActivity
+import com.hhst.youtubelite.watch.data.WatchScenario
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,9 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Host-level live routing: the comment slot renders the live chat panel only for a live page with a
- * chat continuation; a page without a continuation never fabricates a chat. Routing comes from
- * WatchActivity's combined watch/player state, not from the panel itself.
+ * Live chat renders only for a live page with a chat continuation, never fabricated otherwise; routing comes from WatchActivity's combined state, not the panel itself.
  */
 @RunWith(AndroidJUnit4::class)
 class LiveChatRoutingHostAndroidTest {
@@ -43,7 +43,7 @@ class LiveChatRoutingHostAndroidTest {
     private fun launch(videoId: String, chatKey: String? = null) {
         val intent = Intent(ApplicationProvider.getApplicationContext(), WatchActivity::class.java)
             .putExtra(WatchActivity.EXTRA_VIDEO_ID, videoId)
-            .putExtra(WatchActivity.EXTRA_SCENARIO, com.hhst.youtubelite.watch.data.WatchScenario.Content.argument)
+            .putExtra(WatchActivity.EXTRA_SCENARIO, WatchScenario.Content.argument)
         chatKey?.let { intent.putExtra(WatchActivity.EXTRA_CHAT_KEY, it) }
         watch = ActivityScenario.launch(intent)
         awaitNode("watch-metadata")
@@ -58,7 +58,7 @@ class LiveChatRoutingHostAndroidTest {
 
     private fun systemBack() {
         InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(
-            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK,
+            AccessibilityService.GLOBAL_ACTION_BACK,
         )
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }

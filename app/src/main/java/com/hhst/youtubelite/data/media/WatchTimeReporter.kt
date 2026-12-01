@@ -186,7 +186,7 @@ class WatchTimeReporter(private val client: MediaClient, private val scope: Coro
                                 }
                             }
                             // Media may come from an anonymous client. Its tracking cannot
-                            // be promoted to an account view by adding an OAuth header.
+                            // be promoted to an account view by adding authentication headers.
                             val tracking = if (context.signedIn) session.accountTracking
                                 ?: loadAccountTracking(session.videoId, context, guarded).also { session.accountTracking = it }
                                 else requireNotNull(session.tracking)

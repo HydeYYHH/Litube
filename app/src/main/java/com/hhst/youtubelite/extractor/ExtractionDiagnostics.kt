@@ -6,14 +6,15 @@ import java.util.WeakHashMap
 
 class ExtractionDiagnostics : EngineDiagnostics {
     data class Event(val sequence: Long, val stage: String, val profile: String, val detail: String,
-                     val elapsedMillis: Long, val httpStatus: Int)
+                     val elapsedMillis: Long, val httpStatus: Int, val recordedAtNanos: Long = System.nanoTime())
     private val events = ArrayDeque<Event>()
     private var sequence = 0L
     private val contexts = WeakHashMap<ExtractionContext, DiagnosticContext>()
     @Synchronized fun bind(context: ExtractionContext, diagnostic: DiagnosticContext) { contexts[context] = diagnostic }
     @Synchronized fun contextOf(context: ExtractionContext): DiagnosticContext? = contexts[context]
     private class Scoped(val context: DiagnosticContext, val owner: ExtractionDiagnostics) : EngineDiagnostics {
-        override fun event(stage: String, profile: String, detail: String, elapsed: Long, status: Int) = owner.record(stage, profile, detail, elapsed, status, context)
+        override fun event(stage: String, profile: String, detail: String, elapsedMillis: Long, httpStatus: Int) =
+            owner.record(stage, profile, detail, elapsedMillis, httpStatus, context)
     }
     fun scoped(context: DiagnosticContext): EngineDiagnostics = Scoped(context, this)
     companion object { fun diagnosticContext(context: ExtractionContext): DiagnosticContext? = (context.diagnostics as? Scoped)?.context }

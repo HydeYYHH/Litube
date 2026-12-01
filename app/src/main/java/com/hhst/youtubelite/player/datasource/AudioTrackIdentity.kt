@@ -69,8 +69,7 @@ object AudioTrackIdentity {
         val locale = format.audioLocale.orEmpty()
         val type = format.audioTrackType.orEmpty()
         if (locale.isNotBlank()) return "loc:$locale|$type"
-        // Some extraction clients supply a display name without an id/locale.
-        // Those are still distinct, selectable tracks, not anonymous Default.
+        // Some extraction clients supply a display name without an id/locale; those are still distinct tracks, not anonymous Default.
         format.audioTrackName?.trim()?.takeIf { it.isNotEmpty() }?.let {
             return if (type.isBlank()) "name:$it" else "name:$it|$type"
         }
@@ -114,7 +113,6 @@ object AudioTrackIdentity {
         }.filter { it.key.isNotBlank() }
     }
 
-    /** Blank when the playlist gave it no identity. */
     fun renditionKey(language: String?, label: String?): String {
         val lang = language?.trim().orEmpty()
         val name = label?.trim().orEmpty()
@@ -122,10 +120,7 @@ object AudioTrackIdentity {
         return "hls:$lang:$name"
     }
 
-    /**
-     * Menu rows for playlist audio renditions. A single rendition stays off the
-     * list: the Default row already means that track.
-     */
+    /** A single rendition stays off the menu: the Default row already means that track. */
     fun renditionChoices(entries: List<Pair<String?, String?>>): List<AudioTrackChoice> {
         val unique = LinkedHashMap<String, AudioTrackChoice>()
         for ((language, label) in entries) {

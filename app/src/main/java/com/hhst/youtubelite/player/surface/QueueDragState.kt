@@ -48,7 +48,7 @@ internal class QueueDragState(
         val key = row.key as? String ?: return false
         settleJob?.cancel()
         settlingKey = null
-        originalOrder = items.map { it.videoId }
+        originalOrder = items.map { it.entryId }
         grabOffset = y - row.offset
         draggedHeight = row.size
         pointerY = y
@@ -71,7 +71,7 @@ internal class QueueDragState(
 
     fun reorderVisible() {
         val key = draggingKey ?: return
-        val from = items.indexOfFirst { it.videoId == key }
+        val from = items.indexOfFirst { it.entryId == key }
         val info = list.layoutInfo
         val row = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return
         // Wait for the previous move to be measured before choosing another target.
@@ -88,15 +88,11 @@ internal class QueueDragState(
         list.requestScrollToItem(first, scroll)
     }
 
-    /**
-     * [owner] is the queue owner at release time: a mismatch with drag-start
-     * means the identity switched mid-drag, so the commit is cancelled —
-     * the dragged index never lands in another owner's list.
-     */
+    /** [owner] is the queue owner at release time: a mismatch with drag-start means the identity switched mid-drag, so the commit is cancelled — the dragged index never lands in another owner's list. */
     fun finish(source: List<QueueItem>, owner: QueueOwner?, cancelled: Boolean, onMove: (Int, Int, QueueOwner?) -> Unit) {
         val key = draggingKey ?: return
         val releaseTop = pointerY - grabOffset
-        val changed = items.map { it.videoId } != originalOrder
+        val changed = items.map { it.entryId } != originalOrder
         val move = if (!cancelled && changed && dragOwner == owner) queueMoveAgainst(source, items, key) else null
         val first = list.firstVisibleItemIndex
         val scroll = list.firstVisibleItemScrollOffset
@@ -122,15 +118,15 @@ internal class QueueDragState(
 
 /** Rebase a drop against surviving neighbors when the source changes during a drag. */
 internal fun queueMoveAgainst(source: List<QueueItem>, reordered: List<QueueItem>, key: String): Pair<Int, Int>? {
-    val from = source.indexOfFirst { it.videoId == key }
-    val at = reordered.indexOfFirst { it.videoId == key }
+    val from = source.indexOfFirst { it.entryId == key }
+    val at = reordered.indexOfFirst { it.entryId == key }
     if (from < 0 || at < 0) return null
-    val without = source.filterNot { it.videoId == key }
+    val without = source.filterNot { it.entryId == key }
     val next = reordered.drop(at + 1).firstNotNullOfOrNull { item ->
-        without.indexOfFirst { it.videoId == item.videoId }.takeIf { it >= 0 }
+        without.indexOfFirst { it.entryId == item.entryId }.takeIf { it >= 0 }
     }
     val previous = reordered.take(at).asReversed().firstNotNullOfOrNull { item ->
-        without.indexOfFirst { it.videoId == item.videoId }.takeIf { it >= 0 }
+        without.indexOfFirst { it.entryId == item.entryId }.takeIf { it >= 0 }
     }
     val to = next ?: previous?.plus(1) ?: return null
     return (from to to).takeIf { from != to }

@@ -3,16 +3,20 @@ package com.hhst.youtubelite.library
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
- * Debug-only interactive sign-in host: opens the mobile site in the same isolated WebView data
- * directory the reference sampler uses, so the session persists for later read-only sampling.
- * Gated behind `-e signin 1`.
+ * Debug-only interactive sign-in host: opens the mobile site in the same isolated WebView data directory
+ * the reference sampler uses, so the session persists for later read-only sampling. Gated behind `-e signin 1`.
  */
 class SignInHostAndroidTest {
     @Test fun openSignInAndWaitForTheSession() {
@@ -30,7 +34,7 @@ class SignInHostAndroidTest {
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.textZoom = 100
-                    webViewClient = android.webkit.WebViewClient()
+                    webViewClient = WebViewClient()
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 }
                 activity.setContentView(web)
@@ -42,7 +46,7 @@ class SignInHostAndroidTest {
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(4_000)
                 val state = runCatching {
-                    org.json.JSONObject(
+                    JSONObject(
                         web.evaluateJavascriptReturnJson()
                     )
                 }.getOrNull()
@@ -52,16 +56,16 @@ class SignInHostAndroidTest {
                 }
             }
             val cookies = CookieManager.getInstance().getCookie("https://m.youtube.com") ?: ""
-            val result = org.json.JSONObject()
+            val report = JSONObject()
                 .put("signedIn", signedIn)
                 .put("hasSessionCookie", cookies.contains("SID=") || cookies.contains("SAPISID="))
-            DeviceSignInEvidence.writeJson("sign-in-result.json", result.toString(2))
+            DeviceSignInEvidence.writeJson("sign-in-result.json", report.toString(2))
         }
     }
 
     private fun WebView.evaluateJavascriptReturnJson(): String {
-        var value = "{}"
-        val latch = java.util.concurrent.CountDownLatch(1)
+        var json = "{}"
+        val latch = CountDownLatch(1)
         val script = """(function(){return JSON.stringify({signedIn:
             !!document.querySelector('ytm-account-item-renderer, img#avatar-img, button[aria-label="Account"]')
             || document.body.innerText.includes('Sign out')});})()"""
@@ -70,18 +74,18 @@ class SignInHostAndroidTest {
             if (text.startsWith("\"") && text.endsWith("\"") && text.length >= 2) {
                 text = text.substring(1, text.length - 1).replace("\\\"", "\"")
             }
-            value = text
+            json = text
             latch.countDown()
         }
-        latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
-        return value
+        latch.await(5, TimeUnit.SECONDS)
+        return json
     }
 }
 
-private object DeviceSignInEvidence {
-    fun writeJson(fileName: String, json: String) {
-        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = java.io.File(ctx.filesDir, "device-evidence").apply { mkdirs() }
-        java.io.File(directory, fileName).writeText(json)
+    private object DeviceSignInEvidence {
+        fun writeJson(fileName: String, json: String) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val directory = File(context.filesDir, "device-evidence").apply { mkdirs() }
+        File(directory, fileName).writeText(json)
     }
 }

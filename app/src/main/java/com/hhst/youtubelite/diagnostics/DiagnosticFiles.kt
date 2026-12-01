@@ -28,7 +28,7 @@ class DiagnosticFiles(private val directory: File, private val clock: () -> Long
         val result = linkedMapOf<String, String>(); var skipped = 0
         var remaining = maxBytes.coerceAtLeast(0)
         snapshotTruncatedBytes = 0
-        files().sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { critical(it) }).forEach { file ->
+        files().sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { isCritical(it) }).forEach { file ->
             val length = file.length()
             if (deadline() || remaining == 0L) {
                 skipped++; snapshotTruncatedBytes += length; return@forEach
@@ -56,7 +56,7 @@ class DiagnosticFiles(private val directory: File, private val clock: () -> Long
         }
         result to skipped
     } ?: (emptyMap<String, String>() to 1)
-    private fun critical(file: File) = file.name.contains("critical") || file.name.startsWith("incidents-")
+    private fun isCritical(file: File) = file.name.contains("critical") || file.name.startsWith("incidents-")
     private fun <T> locked(work: () -> T): T = requireNotNull(locked({ false }, work))
     private fun <T> locked(deadline: () -> Boolean, work: () -> T): T? {
         while (!localLock.tryLock()) { if (deadline()) return null; Thread.sleep(5) }
@@ -86,14 +86,14 @@ class DiagnosticFiles(private val directory: File, private val clock: () -> Long
     }.getOrDefault(false)
     private fun pruneLocked(maxBytes: Long, retentionMs: Long, incoming: Long = 0, ordinaryIncoming: Long = 0) {
         files().filter { it.lastModified() < clock() - retentionMs }.forEach(::deleteClosed)
-        val remaining = files().sortedWith(compareBy<File> { critical(it) }.thenBy { it.lastModified() })
+        val remaining = files().sortedWith(compareBy<File> { isCritical(it) }.thenBy { it.lastModified() })
         var total = remaining.sumOf { it.length() } + incoming
-        var ordinary = remaining.filterNot(::critical).sumOf { it.length() } + ordinaryIncoming
+        var ordinary = remaining.filterNot(::isCritical).sumOf { it.length() } + ordinaryIncoming
         for (file in remaining) {
             if (total <= maxBytes && ordinary <= minOf(NORMAL_BYTES, maxBytes)) break
-            if (ordinary > minOf(NORMAL_BYTES, maxBytes) && total <= maxBytes && critical(file)) continue
+            if (ordinary > minOf(NORMAL_BYTES, maxBytes) && total <= maxBytes && isCritical(file)) continue
             val length = file.length()
-            if (deleteClosed(file)) { total -= length; if (!critical(file)) ordinary -= length }
+            if (deleteClosed(file)) { total -= length; if (!isCritical(file)) ordinary -= length }
         }
     }
     /** Dropped-row count when protected active segments leave no room. */
@@ -101,7 +101,7 @@ class DiagnosticFiles(private val directory: File, private val clock: () -> Long
         var dropped = 0
         val initial = files()
         var totalBytes = initial.sumOf { it.length() }
-        var ordinaryBytes = initial.filterNot(::critical).sumOf { it.length() }
+        var ordinaryBytes = initial.filterNot(::isCritical).sumOf { it.length() }
         records.forEach { record ->
             if (deadline()) { dropped++; return@forEach }
             val line = (DiagnosticJson.encode(record) + "\n").toByteArray(Charsets.UTF_8)
@@ -115,7 +115,7 @@ class DiagnosticFiles(private val directory: File, private val clock: () -> Long
                 pruneLocked(MAX_BYTES, RETENTION_MS, line.size.toLong(), if (priority) 0 else line.size.toLong())
                 val remaining = files()
                 totalBytes = remaining.sumOf { it.length() }
-                ordinaryBytes = remaining.filterNot(::critical).sumOf { it.length() }
+                ordinaryBytes = remaining.filterNot(::isCritical).sumOf { it.length() }
             }
             if (totalBytes + line.size > MAX_BYTES || (!priority && ordinaryBytes + line.size > NORMAL_BYTES)) {
                 dropped++; return@forEach
@@ -181,9 +181,9 @@ object DiagnosticRedaction {
         .replace(credentials) { "${it.groupValues[1]}=[redacted]" }.replace(paths, "[local path]")
         .replace(addresses) { "[address:${identity(it.value)}]" }
         .replace(ipv6) { "[address:${identity(it.value)}]" }
-    fun fields(raw: Map<String, Any?>): Map<String, Any?> = raw.entries.take(64).associate { (key, item) -> key.take(80) to value(key, item, 0) }
-    fun field(key: String, value: Any?): String = value(key, value, 0)?.toString().orEmpty()
-    private fun value(key: String, raw: Any?, depth: Int): Any? {
+    fun fields(raw: Map<String, Any?>): Map<String, Any?> = raw.entries.take(64).associate { (key, item) -> key.take(80) to sanitize(key, item, 0) }
+    fun field(key: String, value: Any?): String = sanitize(key, value, 0)?.toString().orEmpty()
+    private fun sanitize(key: String, raw: Any?, depth: Int): Any? {
         if (key in setOf("error", "message", "error_message") && raw is String) return safeMessage(raw) ?: "[message omitted]"
         if (secrets.containsMatchIn(key) && key !in safeSecretMetadata) return "[redacted]"
         if (raw == null) return "unknown"
@@ -191,9 +191,9 @@ object DiagnosticRedaction {
         if (raw is Number) return if (raw.toDouble().isFinite()) raw else "unknown"
         if (depth >= 4) return "[depth limit]"
         return when (raw) {
-            is Map<*, *> -> raw.entries.take(64).associate { it.key.toString().take(80) to value(it.key.toString(), it.value, depth + 1) }
-            is Iterable<*> -> raw.take(32).map { value(key, it, depth + 1) }
-            is Array<*> -> raw.take(32).map { value(key, it, depth + 1) }
+            is Map<*, *> -> raw.entries.take(64).associate { it.key.toString().take(80) to sanitize(it.key.toString(), it.value, depth + 1) }
+            is Iterable<*> -> raw.take(32).map { sanitize(key, it, depth + 1) }
+            is Array<*> -> raw.take(32).map { sanitize(key, it, depth + 1) }
             is String -> if (identities.matches(key)) {
                 if (raw.matches(Regex("\\[identity:[a-f0-9]{16}\\]"))) raw else "[identity:${identity(raw)}]"
             } else text(raw).take(1024)

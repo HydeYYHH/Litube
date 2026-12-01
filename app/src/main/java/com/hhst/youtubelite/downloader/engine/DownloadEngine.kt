@@ -68,8 +68,7 @@ class DownloadEngine(
         var failure: Throwable? = null
         var cancelledByCoroutine = false
         try {
-            // CoroutineWorker uses Default; socket bodies, checksums, mux and publish
-            // all contain blocking file I/O. Keep their entire pipeline on IO.
+            // CoroutineWorker uses Default, but socket bodies, checksums, mux and publish are blocking file I/O — keep the whole pipeline on IO.
             withContext(ioDispatcher + DiagnosticCoroutineContext(context)) { execute(taskId, stage, generation) }
         } catch (cancelled: CancellationException) {
             cancelledByCoroutine = true
@@ -225,8 +224,7 @@ class DownloadEngine(
             when (published) {
                 is PublishResult.Published -> {
                     publishing.finish(DiagnosticOutcome.SUCCESS, "published")
-                    // A stale generation must keep its inputs: the row that
-                    // would own the published file no longer accepts it.
+                    // A stale generation must keep its inputs: the row that would own the published file no longer accepts it.
                     val accepted = coordinator.reportAssetPublished(taskId, gen, kind, published.uri)
                     if (accepted) {
                         files.forEach { it.delete() }
@@ -338,8 +336,7 @@ class DownloadEngine(
 
     private fun runnable(snap: TaskSnapshot, generation: Long): Boolean {
         val task = snap.task
-        // Every stage belongs to the generation admitted by run(); a pause/resume
-        // cannot let an old callback adopt the newly runnable task's identity.
+        // Every stage belongs to the generation admitted by run(); a pause/resume cannot let an old callback adopt the newly runnable task's identity.
         return task.executionGeneration == generation && !task.removed && !task.userPaused && !task.userCancelled &&
             task.status != DownloadStatus.CANCELLED &&
             task.status != DownloadStatus.PAUSED &&

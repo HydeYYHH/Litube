@@ -27,21 +27,18 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.ReadResult
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
 import com.liskovsoft.youtubeapi.videoinfo.V2.createComment
-import com.liskovsoft.youtubeapi.videoinfo.V2.createVideoComment
 import com.liskovsoft.youtubeapi.videoinfo.V2.deleteComment
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadCommentReplies
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadComments
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadPost
 import com.liskovsoft.youtubeapi.videoinfo.V2.loadPostComments
-import com.liskovsoft.youtubeapi.videoinfo.V2.loadWatch
 import com.liskovsoft.youtubeapi.videoinfo.V2.rateComment
 import com.liskovsoft.youtubeapi.videoinfo.V2.replyComment
-import com.liskovsoft.youtubeapi.videoinfo.V2.replyVideoComment
+import com.liskovsoft.youtubeapi.videoinfo.V2.translateComment
 import kotlinx.coroutines.CancellationException
+import com.liskovsoft.youtubeapi.videoinfo.V2.AccountSession
+import java.util.UUID
 
-class MediaCommentsRepository @JvmOverloads constructor(private val client: MediaClient,
+internal class MediaPostCommentsRepository(private val client: MediaClient,
     private val shared: SharedWatchReads? = null,
-    private val webContext: (RequestContext) -> RequestContext? = { it.takeIf { it.webSession?.signedIn == true } },
 ) : CommentsRepository, CommentActions {
     override val supportedMenuActions = setOf(CommentMenuAction.Reply, CommentMenuAction.Delete)
     private data class CommentKey(val target: CommentTarget, val id: String)
@@ -53,10 +50,30 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
         var sequence = 0L
         val comments = mutableMapOf<CommentKey, Entry>()
         val targets = mutableMapOf<CommentTarget, TargetActions>()
+        val cursors = LinkedHashMap<String, PostCursor>()
     }
+    private class PostCursor(val target: CommentTarget, val parentId: String?, val key: String)
     private data class ReadTicket(val session: SessionActions, val sequence: Long)
     private val actionLock = Any()
     private var actionSession: SessionActions? = null
+
+    private fun issueCursor(owner: SessionActions, target: CommentTarget, key: String?, parentId: String? = null): String? =
+        key?.let { synchronized(actionLock) {
+            if (actionSession !== owner) throw CancellationException("Session changed")
+            owner.cursors.entries.firstOrNull { entry ->
+                entry.value.target == target && entry.value.parentId == parentId && entry.value.key == key
+            }?.key ?: UUID.randomUUID().toString().also { token ->
+                owner.cursors[token] = PostCursor(target, parentId, it)
+                while (owner.cursors.size > 128) owner.cursors.remove(owner.cursors.keys.first())
+            }
+        } }
+
+    private fun resolveCursor(owner: SessionActions, target: CommentTarget, token: String, parentId: String? = null): String =
+        synchronized(actionLock) {
+            if (actionSession !== owner) throw CancellationException("Session changed")
+            owner.cursors[token]?.takeIf { it.target == target && it.parentId == parentId }?.key
+                ?: throw CancellationException("Discussion changed")
+        }
 
     private fun beginRead(generation: Long): ReadTicket = synchronized(actionLock) {
         // Generation is monotonic for this repository's lifetime; late workers stay detached.
@@ -73,8 +90,7 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
         val entry = ticket.session.comments.getOrPut(CommentKey(target, requireNotNull(comment.id))) { Entry() }
         if (entry.mutationSequence <= ticket.sequence && entry.readSequence <= ticket.sequence) {
             val previous = entry.comment
-            // A repeated parent is often only an action renderer. Preserve the main list's
-            // coherent viewer/count snapshot and enrich capabilities without reviving deletion.
+            // A repeated parent is often only an action renderer; preserve the main list's coherent viewer/count snapshot and enrich capabilities without reviving deletion.
             if (repeatedParent && previous == null && entry.mutationSequence != 0L) return@synchronized
             entry.comment = if (repeatedParent && previous != null) previous.copy(
                 likeKey = comment.likeKey ?: previous.likeKey, unlikeKey = comment.unlikeKey ?: previous.unlikeKey,
@@ -87,13 +103,13 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
         }
     }
 
-    private fun rememberOpening(ticket: ReadTicket, target: CommentTarget, createKey: String?, authorizationRequired: Boolean?) =
+    private fun rememberOpening(ticket: ReadTicket, target: CommentTarget, createKey: String?, authorizationRequired: Boolean?, replace: Boolean) =
         synchronized(actionLock) {
             if (actionSession !== ticket.session) return@synchronized
             val actions = ticket.session.targets.getOrPut(target) { TargetActions() }
             if (actions.readSequence > ticket.sequence) return@synchronized
             actions.readSequence = ticket.sequence
-            if (createKey != null) actions.createKey = createKey
+            if (replace || createKey != null) actions.createKey = createKey
             if (authorizationRequired != null) actions.authorizationRequired = authorizationRequired
         }
 
@@ -107,71 +123,54 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
 
     override suspend fun comments(target: CommentTarget, sort: AppSort, cursor: String?): CommentsPage = client.readIdempotent { context, http ->
         val ticket = beginRead(context.generation)
+        require(target is CommentTarget.Post)
         var authorizationRequired: Boolean? = null
-        val postContext = if (target is CommentTarget.Post) webContext(context) ?: context.anonymous() else context
-        fun loadPage(key: String) = if (target is CommentTarget.Post) loadPostComments(key, postContext, http).requireValue()
-            else loadCommentReplies(key, context, http).requireValue()
-        var sortSelectedFromOpening = false
-        var page = when {
-            cursor != null -> loadPage(cursor)
-            target is CommentTarget.Video -> {
-                val opened = (shared?.read(target.id, context, http, fresh = false) { id, ctx, transport ->
-                    loadWatch(id, ctx, http = transport)
-                } ?: loadWatch(target.id, context, http = http)).requireValue()
-                // Watch may already expose the requested lane. Do not fetch Top just
-                // to discover a Newest continuation that the opening response supplied.
-                val requested = if (sort == AppSort.Newest) opened.commentSortOptions.firstOrNull {
-                    it.title?.contains("newest", true) == true
-                } else null
-                sortSelectedFromOpening = requested != null
-                loadComments(target.id, context, http = http,
-                    opened = if (requested == null) opened else opened.copy(commentsKey = requested.key)).requireValue()
-            }
-            target is CommentTarget.Post -> {
-                val opened = loadPost(target.identity.postId, postContext, http).requireValue()
-                authorizationRequired = opened.posts.any { it.postId == target.identity.postId && it.authorizationRequired }
-                val key = opened.commentsKey
-                if (key == null) CommentPage(emptyList(), null, null) else loadPage(key)
-            }
-            else -> error("Unknown comment target")
+        fun loadPage(key: String) = loadPostComments(key, context, http).requireValue()
+        if (cursor == null) synchronized(actionLock) {
+            ticket.session.cursors.entries.removeAll { it.value.target == target }
+        }
+        var page = if (cursor != null) loadPage(resolveCursor(ticket.session, target, cursor)) else {
+            val opened = loadPost(target.identity.postId, context, http).requireValue()
+            authorizationRequired = opened.posts.any { it.postId == target.identity.postId && it.authorizationRequired }
+            val key = opened.commentsKey
+            if (key == null) CommentPage(emptyList(), null, null) else loadPage(key)
         }
         var sortFallback = false
         val createKey = page.createKey
-        if (cursor == null && sort == AppSort.Newest && !sortSelectedFromOpening) {
-            val option = page.sortOptions.firstOrNull { it.title?.contains("newest", true) == true }
+        if (cursor == null && sort == AppSort.Newest) {
+            val option = page.sortOptions.getOrNull(1)
             if (option == null) {
-                // Some videos only offer the Top lane; degrade honestly instead of failing the panel.
                 sortFallback = true
             } else if (!option.selected) {
                 page = loadPage(option.key).copy(total = page.total)
             }
         }
-        rememberOpening(ticket, target, page.createKey ?: createKey, authorizationRequired)
+        rememberOpening(ticket, target, page.createKey ?: createKey, authorizationRequired, replace = cursor == null)
         CommentsPage(page.total.orEmpty(), page.comments.mapNotNull { comment ->
             val id = comment.id ?: return@mapNotNull null
             rememberRead(ticket, target, comment)
             comment.thread()
-        }, page.nextKey, turnedOff = page.turnedOff, sortFallback = sortFallback)
+        }, issueCursor(ticket.session, target, page.nextKey), turnedOff = page.turnedOff, sortFallback = sortFallback)
     }
 
     /** One replies page per call; the panel walks the continuation explicitly. */
     override suspend fun repliesPage(target: CommentTarget, thread: CommentThread, cursor: String?): RepliesPage {
-        val key = cursor ?: thread.replyKey ?: synchronized(actionLock) {
-            actionSession?.comments?.get(CommentKey(target, thread.id))?.comment?.replyKey
-        } ?: return RepliesPage(emptyList(), null)
         return client.read { context, http ->
             val ticket = beginRead(context.generation)
-            val page = if (target is CommentTarget.Post) loadPostComments(key, webContext(context) ?: context.anonymous(), http).requireValue()
-                else loadCommentReplies(key, context, http).requireValue()
+            val key = if (cursor != null) resolveCursor(ticket.session, target, cursor, thread.id) else synchronized(actionLock) {
+                ticket.session.comments[CommentKey(target, thread.id)]?.comment?.replyKey
+            } ?: return@read RepliesPage(emptyList(), null)
+            require(target is CommentTarget.Post)
+            val page = loadPostComments(key, context, http).requireValue()
             RepliesPage(page.comments.mapNotNull { comment ->
                 val id = comment.id ?: return@mapNotNull null
                 rememberRead(ticket, target, comment, repeatedParent = id == thread.id,
                     parentId = thread.id.takeUnless { id == it })
-                // TV reply continuations repeat the active parent before the child comments.
+                // Reply pages may repeat the parent before their children.
                 if (id == thread.id) return@mapNotNull null
                 CommentReply(id, comment.author(), comment.published.orEmpty(), comment.text.orEmpty(),
                     comment.likeCount.orEmpty(), comment.authorId.orEmpty(), !comment.deleteKey.isNullOrBlank(), runs = comment.textRuns(), rating = comment.rating())
-            }, page.nextKey)
+            }, issueCursor(ticket.session, target, page.nextKey?.takeUnless { it == key }, thread.id))
         }
     }
     override suspend fun perform(request: CommentNavigationRequest): CommentMutation {
@@ -181,7 +180,7 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
                 is CommentNavigationRequest.DislikeComment -> return rate(request.target, request.commentId, request.rating, request.previous)
                 else -> Unit
             }
-            client.write { native, http ->
+            client.write(invalidateKeys = null) { native, http ->
                 val owner = synchronized(actionLock) { actionSession?.takeIf { it.generation == native.generation } }
                 val context = writeContext(native, request.target, owner)
                 if (owner == null || owner.generation != context.generation)
@@ -193,17 +192,11 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
                 val reply = when (request) {
                     is CommentNavigationRequest.SubmitComment -> {
                         val key = synchronized(actionLock) { owner.targets[request.target]?.createKey }
-                        when (val target = request.target) {
-                            is CommentTarget.Video -> createVideoComment(target.id, request.body, key, context, http)
-                            is CommentTarget.Post -> createComment(request.body, key, context, http)
-                        }
+                        createComment(request.body, key, context, http)
                     }
                     is CommentNavigationRequest.SubmitReply -> {
                         val comment = source(request.threadId)
-                        when (val target = request.target) {
-                            is CommentTarget.Video -> replyVideoComment(target.id, request.threadId, request.body, comment.replyCreateKey, context, http)
-                            is CommentTarget.Post -> replyComment(request.body, comment.replyCreateKey, context, http)
-                        }
+                        replyComment(request.body, comment.replyCreateKey, context, http)
                     }
                     is CommentNavigationRequest.DeleteComment -> deleteComment(source(request.commentId), context, http)
                     else -> throw UnsupportedOperationException()
@@ -219,8 +212,8 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
                 CommentMutation(changed?.takeIf { !it.id.isNullOrBlank() }?.thread())
             }
         } catch (error: MediaException) {
+            if (error.failure.code == "session_changed") throw CancellationException("Session changed")
             if (error.failure.kind == RequestFailure.AUTH) {
-                if (error.failure.code == "session_changed") throw CancellationException("Session changed")
                 if (request.target is CommentTarget.Post) throw PostAuthorizationRequiredException()
                 throw SignInRequiredException()
             }
@@ -229,19 +222,17 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
     }
 
     private fun writeContext(native: RequestContext, target: CommentTarget?, owner: SessionActions?): RequestContext {
-        val context = if (target is CommentTarget.Post) {
-            if (!native.signedIn) throw SignInRequiredException()
-            if (synchronized(actionLock) { owner?.targets?.get(target)?.authorizationRequired == true })
-                throw PostAuthorizationRequiredException()
-            webContext(native) ?: throw PostAuthorizationRequiredException()
-        } else native
-        if (!context.signedIn) throw SignInRequiredException()
-        return context
+        require(target is CommentTarget.Post)
+        if (!native.signedIn) throw SignInRequiredException()
+        if (synchronized(actionLock) { owner?.targets?.get(target)?.authorizationRequired == true })
+            throw PostAuthorizationRequiredException()
+        return native
     }
 
     private suspend fun rate(target: CommentTarget, id: String, rating: VideoRating, previous: VideoRating): CommentMutation {
         val expected = when (rating) { VideoRating.Like -> "LIKE"; VideoRating.Dislike -> "DISLIKE"; VideoRating.None -> "INDIFFERENT" }
-        val targetKey = when (target) { is CommentTarget.Video -> "video:${target.id}"; is CommentTarget.Post -> "post:${target.identity.postId}" }
+        require(target is CommentTarget.Post)
+        val targetKey = "post:${target.identity.postId}"
         var owner: SessionActions? = null
         var original: Comment? = null
         var parentId: String? = null
@@ -249,6 +240,7 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
         var first = true
         val confirmed = client.desiredStateWrites.setState<Comment?>("comment:$targetKey:$id", "rating", expected,
             retryUnknownState = false,
+            invalidateKeys = { false },
             write = { native, http ->
                 val retry = !first
                 val source = if (first) {
@@ -287,18 +279,13 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
     /** Recovery reads bypass shared opening caches and only return capabilities for a current target. */
     private fun freshCommentPage(target: CommentTarget, original: Comment, parentId: String?, context: RequestContext,
         http: HttpClient): ReadResult<CommentPage> {
-        fun detail(key: String) = if (target is CommentTarget.Post) loadPostComments(key, context, http)
-            else loadCommentReplies(key, context, http)
+        require(target is CommentTarget.Post)
+        fun detail(key: String) = loadPostComments(key, context, http)
         original.detailKey?.takeIf(String::isNotBlank)?.let { return detail(it) }
-        val page = when (target) {
-            is CommentTarget.Video -> loadComments(target.id, context, http = http)
-            is CommentTarget.Post -> {
-                val opened = loadPost(target.identity.postId, context, http)
-                if (!opened.ok) return ReadResult(error = opened.error)
-                val key = opened.value!!.commentsKey
-                if (key == null) ReadResult(CommentPage(emptyList(), null, null)) else detail(key)
-            }
-        }
+        val opened = loadPost(target.identity.postId, context, http)
+        if (!opened.ok) return ReadResult(error = opened.error)
+        val key = opened.value!!.commentsKey
+        val page = if (key == null) ReadResult(CommentPage(emptyList(), null, null)) else detail(key)
         if (!page.ok || page.value!!.comments.any { it.id == original.id } || parentId == null) return page
         val parent = page.value!!.comments.firstOrNull { it.id == parentId } ?: return page
         return (parent.detailKey ?: parent.replyKey)?.let(::detail) ?: page
@@ -320,8 +307,8 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
 
     private fun Comment.thread() = CommentThread(requireNotNull(id), author(), published.orEmpty(), text.orEmpty(),
         likeCount.orEmpty(), replyCount?.filter(Char::isDigit)?.toIntOrNull() ?: 0,
-        authorChannelId = authorId.orEmpty(), ownedByViewer = !deleteKey.isNullOrBlank(), replyKey = replyKey,
-        runs = textRuns(), rating = rating())
+        authorChannelId = authorId.orEmpty(), ownedByViewer = !deleteKey.isNullOrBlank(),
+        runs = textRuns(), rating = rating(), canLoadReplies = !replyKey.isNullOrBlank())
 
     private fun Comment.textRuns() = runs.map { run ->
         val link = when {
@@ -330,5 +317,25 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
             else -> run.url?.let(::safeCommentUrl)?.let(CommentLink::External)
         }
         CommentTextRun(run.text, link, run.bold, run.italic, run.strikethrough)
+    }
+}
+
+class MediaCommentsRepository @JvmOverloads constructor(
+    private val client: MediaClient,
+    shared: SharedWatchReads? = null,
+    coreSession: () -> AccountSession = { MediaSession.coreSession() },
+) : CommentsRepository, CommentActions {
+    private val video = MediaVideoCommentsRepository(client, shared, coreSession)
+    private val post = MediaPostCommentsRepository(client, shared)
+    override val supportedMenuActions = setOf(CommentMenuAction.Reply, CommentMenuAction.Delete)
+    override val supportsTranslation = true
+    override suspend fun translate(target: CommentTarget, commentId: String, body: String, language: String): String =
+        client.readIdempotent { context, http -> translateComment(body, language, context, http).requireValue().text }
+    private fun repository(target: CommentTarget): CommentsRepository = if (target is CommentTarget.Video) video else post
+    override suspend fun comments(target: CommentTarget, sort: AppSort, cursor: String?) = repository(target).comments(target, sort, cursor)
+    override suspend fun repliesPage(target: CommentTarget, thread: CommentThread, cursor: String?) = repository(target).repliesPage(target, thread, cursor)
+    override suspend fun perform(request: CommentNavigationRequest): CommentMutation {
+        val actions: CommentActions = if (request.target is CommentTarget.Video) video else post
+        return actions.perform(request)
     }
 }

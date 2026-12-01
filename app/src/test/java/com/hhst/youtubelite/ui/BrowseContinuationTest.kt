@@ -22,6 +22,7 @@ import com.hhst.youtubelite.subscriptions.domain.SubscriptionsPage
 import com.hhst.youtubelite.subscriptions.presentation.SubscriptionsViewModel
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -43,11 +44,16 @@ class BrowseContinuationTest {
     private class SearchPages(private val selfLoop: Boolean = false) : SearchRepository {
         val reads = mutableListOf<String>()
         var failNext = false
+        var cancelNext = false
         override suspend fun search(query: String, filters: SearchFilters) =
             SearchPage(query, listOf(row("first")), nextCursor = "a")
 
         override suspend fun next(query: String, filters: SearchFilters, cursor: String): SearchPage {
             reads += cursor
+            if (cancelNext) {
+                cancelNext = false
+                throw CancellationException("Read cancelled")
+            }
             if (failNext) {
                 failNext = false
                 throw IOException("offline")
@@ -71,6 +77,23 @@ class BrowseContinuationTest {
         assertEquals(listOf("first", "a", "b"), ready.page.results.map { it.id })
         assertNull(ready.page.nextCursor)
         assertFalse(ready.loadMoreFailed)
+    }
+
+    @Test fun cancelledSearchAppendKeepsItsCursorAndCanRetry() = runTest {
+        val repo = SearchPages()
+        val vm = SearchResultsViewModel(repo, SavedStateHandle(), "query")
+        advanceUntilIdle()
+        repo.cancelNext = true
+        vm.onAction(SearchAction.LoadMore)
+        advanceUntilIdle()
+        val failed = vm.uiState.value.content as SearchContent.Results
+        assertFalse(failed.loadingMore)
+        assertTrue(failed.loadMoreFailed)
+        assertEquals("a", failed.page.nextCursor)
+        vm.onAction(SearchAction.LoadMore)
+        advanceUntilIdle()
+        assertEquals(listOf("first", "a"), (vm.uiState.value.content as SearchContent.Results).page.results.map { it.id })
+        assertEquals(listOf("a", "a"), repo.reads)
     }
 
     @Test fun searchKeepsRowsFromASelfPointingPageInsteadOfDiscardingThemAsAnError() = runTest {
@@ -111,8 +134,14 @@ class BrowseContinuationTest {
         val feedReads = mutableListOf<String?>()
         val directoryReads = mutableListOf<String?>()
         var failDirectory = false
+        var cancelFeed = false
+        var cancelDirectory = false
         override suspend fun subscriptions(filter: SubscriptionsFilter, continuation: String?): SubscriptionsPage {
             feedReads += continuation
+            if (cancelFeed) {
+                cancelFeed = false
+                throw CancellationException("Read cancelled")
+            }
             val id = continuation ?: "first"
             return SubscriptionsPage(listOf(FeedItem.Video(id, id, "Channel", "", "", "", "UCchannel")),
                 emptyList(), next(continuation))
@@ -120,6 +149,10 @@ class BrowseContinuationTest {
 
         override suspend fun subscribedChannelsPage(cursor: String?): ChannelDirectoryPage {
             directoryReads += cursor
+            if (cancelDirectory) {
+                cancelDirectory = false
+                throw CancellationException("Read cancelled")
+            }
             if (failDirectory) {
                 failDirectory = false
                 throw IOException("offline")
@@ -148,6 +181,26 @@ class BrowseContinuationTest {
         assertEquals(listOf("first", "a", "b"), directory.channels.map { it.channelId })
         assertNull(feed.page.nextKey)
         assertNull(directory.nextKey)
+    }
+
+    @Test fun cancelledSubscriptionReadsKeepBothIndependentContinuationsRetryable() = runTest {
+        val repo = SubscriptionPages()
+        val vm = SubscriptionsViewModel(repo, SavedStateHandle(), SubscriptionsScenario.Content, true)
+        advanceUntilIdle()
+        repo.cancelFeed = true
+        repo.cancelDirectory = true
+        vm.onAction(SubscriptionsAction.LoadNext)
+        vm.onAction(SubscriptionsAction.LoadMoreChannels)
+        advanceUntilIdle()
+        assertEquals(AppendState.Failed, (vm.uiState.value.content as SubscriptionsContent.Feed).append)
+        assertEquals(AppendState.Failed, (vm.uiState.value.channels as SubscriptionsChannels.Ready).append)
+        vm.onAction(SubscriptionsAction.LoadNext)
+        vm.onAction(SubscriptionsAction.LoadMoreChannels)
+        advanceUntilIdle()
+        assertEquals(AppendState.Idle, (vm.uiState.value.content as SubscriptionsContent.Feed).append)
+        assertEquals(AppendState.Idle, (vm.uiState.value.channels as SubscriptionsChannels.Ready).append)
+        assertEquals(listOf(null, "a", "a"), repo.feedReads)
+        assertEquals(listOf(null, "a", "a"), repo.directoryReads)
     }
 
     @Test fun aSelfPointingDirectoryPageEndsWithoutDroppingNewChannels() = runTest {

@@ -1,9 +1,12 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.cast
+import java.util.concurrent.atomic.AtomicBoolean
 
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.cast.protocol.CastDeviceAuth
 import com.hhst.youtubelite.cast.protocol.CastV2Session
@@ -11,20 +14,27 @@ import com.hhst.youtubelite.cast.protocol.Proto
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.player.engine.CastSource
 import fi.iki.elonen.NanoHTTPD
+import android.os.SystemClock
+import java.io.File
+import org.json.JSONObject
+import java.net.Proxy
+import java.util.Date
 import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
-import java.util.Date
 
 class CastVmAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    /** End-to-end against [CastReceiverVmAndroidTest] on a second AVD; run both with `-e castVm 1`. */
+    /** End-to-end against an independently packaged receiver; the host keeps that receiver in front. */
     @Test fun castSessionPlaysPausesSeeksAndDisconnects() {
         assumeTrue("Run explicitly with -e castVm 1",
             InstrumentationRegistry.getArguments().getString("castVm") == "1")
+        val audioOnly = InstrumentationRegistry.getArguments().getString("castVmAudioOnly") == "1"
+        val receiverName = InstrumentationRegistry.getArguments().getString("castVmId")
+            ?.let { "Cast VM $it" } ?: "Cast VM"
         val video = CastVmFixture.bytes("cast-video.mp4")
         val audio = CastVmFixture.bytes("cast-audio.m4a")
         val upstream = object : NanoHTTPD("127.0.0.1", 0) {
@@ -42,9 +52,9 @@ class CastVmAndroidTest {
             }
         }
         upstream.start()
-        val info = CastVmFixture.media()
+        val media = CastVmFixture.media()
         fun format(token: String, videoTrack: Boolean): Format {
-            val track = info.getJSONObject(if (videoTrack) "v" else "a")
+            val track = media.getJSONObject(if (videoTrack) "v" else "a")
             return Format(url = "http://127.0.0.1:${upstream.listeningPort}/$token",
                 width = if (videoTrack) 320 else 0, height = if (videoTrack) 180 else 0,
                 bitrate = if (videoTrack) 600000 else 70000, fps = if (videoTrack) 24 else 0,
@@ -55,12 +65,18 @@ class CastVmAndroidTest {
                 indexEnd = track.getInt("indexEnd"), sampleRate = if (videoTrack) -1 else 44100,
                 audioChannels = if (videoTrack) -1 else 1)
         }
-        val source = CastSource("vm-fixture", "VM H.264 + AAC", 30, format("v", true), format("a", false), "VM fixture")
+        val source = CastSource("vm-fixture", if (audioOnly) "VM AAC" else "VM H.264 + AAC", 30, if (audioOnly) null else format("v", true), format("a", false), "VM fixture")
         lateinit var controller: CastController
         var failed = false
+        val receiverSeekAck = AtomicBoolean(false)
         compose.runOnUiThread {
-            controller = CastController(compose.activity.applicationContext, OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build(), sessionFactory = { host, port, listener ->
-                CastV2Session(host, port, CastV2Session.DEFAULT_MEDIA_RECEIVER_APP_ID, listener, CastVmFixture.authenticator())
+            controller = CastController(compose.activity.applicationContext, OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build(), sessionFactory = { host, port, listener ->
+                CastV2Session(host, port, CastV2Session.DEFAULT_MEDIA_RECEIVER_APP_ID, object : CastV2Session.Listener by listener {
+                    override fun onMediaStatus(playerState: String?, positionMs: Long, durationMs: Long, idleReason: String?) {
+                        if (playerState == "PLAYING" && positionMs >= 9800) receiverSeekAck.set(true)
+                        listener.onMediaStatus(playerState, positionMs, durationMs, idleReason)
+                    }
+                }, CastVmFixture.authenticator())
             })
             controller.onSessionFailed = { failed = true }
             controller.onSessionStarted = { assertTrue(controller.startCasting(source, 0)) }
@@ -74,21 +90,34 @@ class CastVmAndroidTest {
                 ready
             }
         }
+        val metrics = JSONObject().put("audioOnly", audioOnly).put("receiverName", receiverName)
+        var stageStarted = SystemClock.elapsedRealtimeNanos()
         try {
-            await(30000) { controller.state.value.devices.any { it.name == "Cast VM" } }
-            compose.runOnUiThread { controller.selectDevice(controller.state.value.devices.first { it.name == "Cast VM" }.id) }
+            await(30000) { controller.state.value.devices.any { it.name == receiverName } }
+            metrics.put("discoveryMs", (SystemClock.elapsedRealtimeNanos() - stageStarted) / 1_000_000.0)
+            stageStarted = SystemClock.elapsedRealtimeNanos()
+            compose.runOnUiThread { controller.selectDevice(controller.state.value.devices.first { it.name == receiverName }.id) }
             await(45000) { failed || controller.remotePlayer()?.playbackState == Player.STATE_READY }
             assertFalse("Authentication/launch/load failed", failed)
+            metrics.put("loadReadyMs", (SystemClock.elapsedRealtimeNanos() - stageStarted) / 1_000_000.0)
             await(15000) { (controller.remotePlayer()?.currentPosition ?: 0) > 1500 }
+            stageStarted = SystemClock.elapsedRealtimeNanos()
             compose.runOnUiThread { controller.remotePlayer()!!.pause() }
             await(10000) { controller.remotePlayer()?.playWhenReady == false }
+            metrics.put("pauseClientStateMs", (SystemClock.elapsedRealtimeNanos() - stageStarted) / 1_000_000.0)
+            stageStarted = SystemClock.elapsedRealtimeNanos()
             compose.runOnUiThread { controller.remotePlayer()!!.seekTo(10000) }
             await(10000) { (controller.remotePlayer()?.currentPosition ?: 0) >= 9800 }
+            metrics.put("seekClientStateMs", (SystemClock.elapsedRealtimeNanos() - stageStarted) / 1_000_000.0)
+            stageStarted = SystemClock.elapsedRealtimeNanos()
             compose.runOnUiThread { controller.remotePlayer()!!.play() }
             await(10000) { controller.remotePlayer()?.isPlaying == true }
-            Thread.sleep(1500) // Allow the independent receiver to sample actual decoded frames/audio.
+            metrics.put("resumeClientStateMs", (SystemClock.elapsedRealtimeNanos() - stageStarted) / 1_000_000.0)
+            await(15000) { receiverSeekAck.get() }
+            metrics.put("receiverSeekAcknowledged", true)
             compose.runOnUiThread { controller.endSession() }
             assertFalse(controller.state.value.chromecastSession)
+            File(compose.activity.filesDir, "cast-vm-metrics.json").writeText(metrics.put("complete", true).toString())
         } finally {
             compose.runOnUiThread { controller.endSession(); controller.setDiscoveryEnabled(false) }
             upstream.stop()

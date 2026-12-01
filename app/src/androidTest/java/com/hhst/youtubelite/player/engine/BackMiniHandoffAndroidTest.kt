@@ -3,43 +3,70 @@ package com.hhst.youtubelite.player.engine
 
 import android.app.Activity
 import android.content.Intent
-import android.view.SurfaceView
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import androidx.activity.BackEventCompat
 import androidx.annotation.OptIn
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.player.surface.MiniPlayerLayout
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.home.HomeActivity
-import com.hhst.youtubelite.search.SearchResultsActivity
-import com.hhst.youtubelite.player.surface.PlayerUi
-import com.hhst.youtubelite.player.surface.MiniPlayerStore
 import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.player.surface.MiniPlayerStore
+import com.hhst.youtubelite.player.surface.PlayerUi
+import com.hhst.youtubelite.search.SearchResultsActivity
+import com.hhst.youtubelite.watch.WatchActivity
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.koin.core.context.GlobalContext
+import com.hhst.youtubelite.core.SystemAnimationsRule
+
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.RUNTIME)
+private annotation class UseComposeClock
 
 class BackMiniHandoffAndroidTest {
+    @get:Rule val systemAnimations = SystemAnimationsRule()
+    private val compose = createEmptyComposeRule()
+    private var controlledHandoff = false
+
+    @get:Rule val handoffClock = TestRule { statement, description ->
+        // Only the frame-sampling cases install a controlled recomposer and drive frames explicitly.
+        controlledHandoff = description.getAnnotation(UseComposeClock::class.java) != null
+        if (controlledHandoff) compose.apply(statement, description) else statement
+    }
+
     @Test fun fullscreenRoundTripRetainsTheLiveDecoderAndSurface() {
         OfflineWatchFixture().use { fixture ->
             fixture.launch()
@@ -67,41 +94,136 @@ class BackMiniHandoffAndroidTest {
                 !fixture.model.uiState.value.fullscreen &&
                     (windowBounds(fixture.activity.window.decorView)?.height ?: Float.MAX_VALUE) < fixture.activity.window.decorView.height * .8f
             }
-            fixture.await { frames() > beforeExit + 2 }
+            var lastPlaybackState = -1
+            var lastPlayWhenReady = 0
+            var lastSuppressionReason = -1
+            try {
+                fixture.await("Fullscreen exit must resume rendering and playback") {
+                    lastPlaybackState = player.playbackState
+                    lastPlayWhenReady = if (player.playWhenReady) 1 else 0
+                    lastSuppressionReason = player.playbackSuppressionReason
+                    val resumed = frames() > beforeExit + 2 && fixture.engine.snapshot.value.isPlaying
+                    if (resumed) {
+                        // Playback, decoder ownership and geometry belong to one main-thread observation.
+                        assertSame("Fullscreen round trip must retain the SurfaceView", original, fixture.surface())
+                        assertEquals("Fullscreen must not reprepare media", prepares, fixture.engine.mediaPrepareCount)
+                        assertEquals("Fullscreen must keep the attached decoder output", switches, fixture.engine.surfaceSwitchCount)
+                    }
+                    resumed
+                }
+            } catch (failure: AssertionError) {
+                throw AssertionError("Fullscreen exit did not resume playback: playbackState=$lastPlaybackState " +
+                    "playWhenReady=$lastPlayWhenReady suppressionReason=$lastSuppressionReason", failure)
+            }
+        }
+    }
+
+    @Test @UseComposeClock
+    fun backCollapsesWhileTheWatchSurfaceKeepsRendering() = checkHandoff(null)
+
+    @Test fun systemBackMovesTheLiveSurfaceBeforeCommitAndCancelsToTheSameOutput() = withPortraitRotation {
+        OfflineWatchFixture().use { fixture ->
+            fixture.launch()
+            fixture.await { fixture.engine.snapshot.value.firstFrameRendered &&
+                (windowBounds(fixture.activity.window.decorView)?.width ?: 0f) > 0f }
+            lateinit var initial: Rect
+            lateinit var surface: SurfaceView
+            var switches = 0
+            var prepares = 0
             fixture.instrumentation.runOnMainSync {
-                assertSame("Fullscreen round trip must retain the SurfaceView", original, fixture.surface())
-                assertEquals("Fullscreen must not reprepare media", prepares, fixture.engine.mediaPrepareCount)
-                assertEquals("Fullscreen must keep the attached decoder output", switches, fixture.engine.surfaceSwitchCount)
+                initial = requireNotNull(windowBounds(fixture.activity.window.decorView))
+                surface = requireNotNull(fixture.surface())
+                switches = fixture.engine.surfaceSwitchCount
+                prepares = fixture.engine.mediaPrepareCount
+                fixture.activity.onBackPressedDispatcher.dispatchOnBackStarted(backEvent(0f))
+            }
+            fixture.instrumentation.waitForIdleSync()
+            fixture.instrumentation.runOnMainSync {
+                fixture.activity.onBackPressedDispatcher.dispatchOnBackProgressed(backEvent(.12f))
+            }
+            fixture.await("System Back must move before the finger releases") {
+                (windowBounds(fixture.activity.window.decorView)?.width ?: initial.width) < initial.width - 4f
+            }
+            fixture.instrumentation.runOnMainSync {
+                assertFalse("Preview must not commit mini mode", fixture.model.uiState.value.mini)
+                assertFalse(fixture.activity.isFinishing)
+                assertSame(surface, fixture.surface())
+                fixture.activity.onBackPressedDispatcher.dispatchOnBackCancelled()
+            }
+            fixture.await("Cancelling Back must restore the original geometry") {
+                abs((windowBounds(fixture.activity.window.decorView)?.width ?: 0f) - initial.width) < 2f
+            }
+            fixture.instrumentation.runOnMainSync {
+                assertFalse(fixture.model.uiState.value.mini)
+                assertFalse(fixture.activity.isFinishing)
+                assertSame(surface, fixture.surface())
+                assertEquals(switches, fixture.engine.surfaceSwitchCount)
+                assertEquals(prepares, fixture.engine.mediaPrepareCount)
                 assertTrue(fixture.engine.snapshot.value.isPlaying)
             }
         }
     }
 
-    @Test fun backCollapsesWhileTheWatchSurfaceKeepsRendering() = checkHandoff(null)
+    @Test @UseComposeClock
+    fun systemBackContinuesIntoMiniWithoutRestartingTheSurface() = checkHandoff(null, predictive = true)
 
-    @Test fun backFromATopDockKeepsTheSameBoundsAcrossHosts() {
+    @Test fun disablingMiniDuringSystemBackCannotLeaveBackPermanentlyConsumed() = withPortraitRotation {
+        OfflineWatchFixture().use { fixture ->
+            fixture.launch()
+            fixture.await { fixture.engine.snapshot.value.firstFrameRendered &&
+                (windowBounds(fixture.activity.window.decorView)?.width ?: 0f) > 0f }
+            var width = 0f
+            fixture.instrumentation.runOnMainSync {
+                width = requireNotNull(windowBounds(fixture.activity.window.decorView)).width
+                fixture.activity.onBackPressedDispatcher.dispatchOnBackStarted(backEvent(0f))
+            }
+            fixture.instrumentation.waitForIdleSync()
+            fixture.instrumentation.runOnMainSync {
+                fixture.activity.onBackPressedDispatcher.dispatchOnBackProgressed(backEvent(.12f))
+            }
+            fixture.await {
+                (windowBounds(fixture.activity.window.decorView)?.width ?: width) < width - 4f
+            }
+            fixture.instrumentation.runOnMainSync {
+                // Commit in the same frame: the system still holds the enabled callback.
+                fixture.prefs.setEnabled(PreferenceKeys.ENABLE_IN_APP_MINI_PLAYER, false)
+                fixture.activity.onBackPressedDispatcher.onBackPressed()
+            }
+            fixture.await("A rejected mini commit must still complete Back") { fixture.activity.isFinishing }
+            assertFalse(fixture.model.uiState.value.mini)
+        }
+    }
+
+    private fun backEvent(progress: Float) = BackEventCompat(0f, 200f, progress, BackEventCompat.EDGE_LEFT)
+
+    @Test @UseComposeClock
+    fun backFromATopDockKeepsTheSameBoundsAcrossHosts() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val store = GlobalContext.get().get<MiniPlayerStore>()
         lateinit var previous: MiniPlayerStore.State
         instrumentation.runOnMainSync {
             previous = store.load()
-            // Force each host to apply its top-edge clamp rather than a placement left by another test or drag.
-            store.save(0, 0f, -10_000f)
+                // Force each host to apply its top-edge clamp rather than a placement left by another test or drag.
+            store.save(0, 0f, -10_000f, MiniPlayerLayout.Corner.TOP_LEFT)
         }
         try {
             checkHandoff(null)
         } finally {
             instrumentation.runOnMainSync {
-                store.save(previous.widthDp, previous.translationXDp, previous.translationYDp)
+                store.save(previous.widthDp, previous.translationXDp, previous.translationYDp,
+                    MiniPlayerLayout.Corner.entries.firstOrNull { it.name == previous.corner })
             }
         }
     }
 
-    @Test fun backAfterTheBrowsePageStopsKeepsRenderingUntilDocked() = checkHandoff(null, waitForSourceStop = true)
+    @Test @UseComposeClock
+    fun backAfterTheBrowsePageStopsKeepsRenderingUntilDocked() = checkHandoff(null, waitForSourceStop = true)
 
-    @Test fun channelNavigationCollapsesOnTheBrowseDestination() = checkHandoff(ChannelActivity::class.java)
+    @Test @UseComposeClock
+    fun channelNavigationCollapsesOnTheBrowseDestination() = checkHandoff(ChannelActivity::class.java)
 
-    @Test fun searchNavigationCollapsesOnTheBrowseDestination() = checkHandoff(SearchResultsActivity::class.java)
+    @Test @UseComposeClock
+    fun searchNavigationCollapsesOnTheBrowseDestination() = checkHandoff(SearchResultsActivity::class.java)
 
     @Test fun miniRestoreKeepsTheSourcePictureUntilTheNewWatchWindowDraws() = withPortraitRotation {
         OfflineWatchFixture().use { fixture ->
@@ -116,9 +238,11 @@ class BackMiniHandoffAndroidTest {
                 fixture.await { home.hasWindowFocus() && fixture.model.uiState.value.mini &&
                     findSurface(home.window.decorView)?.let(fixture.model::hasRenderedFrame) == true }
                 val oldSurface = requireNotNull(findSurface(home.window.decorView))
-                var target: com.hhst.youtubelite.watch.WatchActivity? = null
+                var target: WatchActivity? = null
                 var allowTargetDraw = false
                 var coveredSourceDraws = 0
+                val restoreEvidence = mutableMapOf<String, Any?>()
+                var restoreRequestedAt = 0L
                 val blockTarget = ViewTreeObserver.OnPreDrawListener { allowTargetDraw }
                 val sourceDraw = ViewTreeObserver.OnDrawListener {
                     if (!fixture.model.uiState.value.mini && WatchTransition.miniRestoreFrame(home) != null)
@@ -126,8 +250,18 @@ class BackMiniHandoffAndroidTest {
                 }
                 val monitor = ActivityLifecycleMonitorRegistry.getInstance()
                 val callback = ActivityLifecycleCallback { activity, stage ->
-                    if (activity is com.hhst.youtubelite.watch.WatchActivity && activity !== fixture.activity && stage == Stage.CREATED) {
+                    if (activity is WatchActivity && activity !== fixture.activity && stage == Stage.CREATED) {
                         target = activity
+                        val frame = WatchTransition.videoFrame
+                        val image = frame?.image?.takeUnless { it.isRecycled }
+                        restoreEvidence["targetCreatedElapsedMs"] = SystemClock.elapsedRealtime() - restoreRequestedAt
+                        restoreEvidence["capturePresentAtTargetCreate"] = image != null
+                        restoreEvidence["captureOutcomeAtTargetCreate"] = WatchTransition.videoCaptureDiagnostics
+                        restoreEvidence["captureFromOldMiniAtTargetCreate"] = frame?.source?.get() === oldSurface
+                        restoreEvidence["captureAlphaAtTargetCreate"] = image?.let {
+                            it.getPixel(it.width / 2, it.height / 2) ushr 24
+                        }
+                        restoreEvidence["coverPresentAtTargetCreate"] = WatchTransition.miniRestoreFrame(home) != null
                         activity.window.decorView.viewTreeObserver.addOnPreDrawListener(blockTarget)
                     }
                 }
@@ -136,9 +270,43 @@ class BackMiniHandoffAndroidTest {
                     monitor.addLifecycleCallback(callback)
                 }
                 try {
-                    fixture.instrumentation.runOnMainSync { fixture.model.onMiniRestore() }
-                    fixture.await { target != null && !fixture.model.uiState.value.mini &&
-                        !oldSurface.isAttachedToWindow && coveredSourceDraws > 0 }
+                    fixture.instrumentation.runOnMainSync {
+                        restoreRequestedAt = SystemClock.elapsedRealtime()
+                        restoreEvidence["sourceClaimBeforeRestore"] = fixture.model.surfaceClaim(oldSurface)
+                        restoreEvidence["sourceReadyBeforeRestore"] = fixture.model.hasRenderedFrame(oldSurface)
+                        restoreEvidence["sourceValidBeforeRestore"] = oldSurface.holder.surface.isValid
+                        fixture.model.onMiniRestore()
+                    }
+                    try {
+                        fixture.await("The source cover must draw while the target's first draw is blocked") {
+                            val targetSurface = target?.let { findSurface(it.window.decorView) }
+                            restoreEvidence.putAll(mapOf(
+                                "elapsedMs" to SystemClock.elapsedRealtime() - restoreRequestedAt,
+                                "targetCreated" to (target != null),
+                                "mini" to fixture.model.uiState.value.mini,
+                                "oldSourceAttached" to oldSurface.isAttachedToWindow,
+                                "coveredSourceDraws" to coveredSourceDraws,
+                                "homeLifecycle" to home.lifecycle.currentState.name,
+                                "homeFocused" to home.hasWindowFocus(),
+                                "coverPresent" to (WatchTransition.miniRestoreFrame(home) != null),
+                                "oldSourceValid" to oldSurface.holder.surface.isValid,
+                                "oldSourceClaim" to fixture.model.surfaceClaim(oldSurface),
+                                "targetSurfacePresent" to (targetSurface != null),
+                                "targetClaim" to targetSurface?.let(fixture.model::surfaceClaim),
+                                "targetReady" to targetSurface?.let(fixture.model::hasRenderedFrame),
+                                "firstFrameRendered" to fixture.engine.snapshot.value.firstFrameRendered,
+                                "surfaceSwitches" to fixture.engine.surfaceSwitchCount,
+                            ))
+                            target != null && !fixture.model.uiState.value.mini &&
+                                !oldSurface.isAttachedToWindow && coveredSourceDraws > 0
+                        }
+                    } catch (failure: AssertionError) {
+                        throw AssertionError("The blocked-target source-cover transfer failed: $restoreEvidence", failure)
+                    } finally {
+                        fixture.instrumentation.runOnMainSync {
+                            DeviceEvidence.writeJson("mini-restore-source-state.json", TestJson.any(restoreEvidence))
+                        }
+                    }
                     lateinit var cover: WatchTransition.MiniRestoreFrame
                     fixture.instrumentation.runOnMainSync {
                         cover = requireNotNull(WatchTransition.miniRestoreFrame(home))
@@ -195,6 +363,40 @@ class BackMiniHandoffAndroidTest {
         val renderedFrames: Int,
     )
 
+    private data class NativePosition(
+        val window: Rect,
+        val screen: Rect,
+        val translationX: Float,
+        val translationY: Float,
+        val scrollX: Int,
+        val scrollY: Int,
+    )
+
+    private data class WindowFrame(
+        val semanticsWindow: Rect?,
+        val semanticsRoot: Rect?,
+        val surface: NativePosition?,
+        val composeOwner: NativePosition?,
+        val decor: NativePosition,
+    )
+
+    private fun nativePosition(view: View): NativePosition {
+        val window = IntArray(2)
+        val screen = IntArray(2)
+        view.getLocationInWindow(window)
+        view.getLocationOnScreen(screen)
+        fun bounds(location: IntArray) = Rect(location[0].toFloat(), location[1].toFloat(),
+            (location[0] + view.width).toFloat(), (location[1] + view.height).toFloat())
+        return NativePosition(bounds(window), bounds(screen), view.translationX, view.translationY, view.scrollX, view.scrollY)
+    }
+
+    private fun windowFrame(activity: Activity, surface: SurfaceView? = findSurface(activity.window.decorView)): WindowFrame {
+        val decor = activity.window.decorView
+        val located = playerNode(decor)
+        return WindowFrame(located?.second?.boundsInWindow, located?.second?.boundsInRoot,
+            surface?.let(::nativePosition), located?.first?.let(::nativePosition), nativePosition(decor))
+    }
+
     private fun assertBoundsEqual(message: String, expected: Rect, actual: Rect) {
         assertEquals("$message: left", expected.left, actual.left, 2f)
         assertEquals("$message: top", expected.top, actual.top, 2f)
@@ -202,20 +404,22 @@ class BackMiniHandoffAndroidTest {
         assertEquals("$message: height", expected.height, actual.height, 2f)
     }
 
-    private fun windowBounds(view: View): Rect? {
+    private fun windowBounds(view: View): Rect? = playerNode(view)?.second?.boundsInWindow
+
+    private fun playerNode(view: View): Pair<View, SemanticsNode>? {
         fun node(root: SemanticsNode): SemanticsNode? =
             if (root.config.getOrNull(SemanticsProperties.TestTag) == "player-window") root
             else root.children.firstNotNullOfOrNull(::node)
         val owner = runCatching { view.javaClass.getMethod("getSemanticsOwner").invoke(view) as SemanticsOwner }.getOrNull()
-        owner?.let { node(it.rootSemanticsNode) }?.let { return it.boundsInWindow }
+        owner?.let { node(it.rootSemanticsNode) }?.let { return view to it }
         if (view is ViewGroup) for (index in 0 until view.childCount) {
-            windowBounds(view.getChildAt(index))?.let { return it }
+            playerNode(view.getChildAt(index))?.let { return it }
         }
         return null
     }
 
-    private fun checkHandoff(destination: Class<out Activity>?, waitForSourceStop: Boolean = false) {
-        withPortraitRotation { checkPortraitHandoff(destination, waitForSourceStop) }
+    private fun checkHandoff(destination: Class<out Activity>?, waitForSourceStop: Boolean = false, predictive: Boolean = false) {
+        withPortraitRotation { checkPortraitHandoff(destination, waitForSourceStop, predictive) }
     }
 
     private fun withPortraitRotation(block: () -> Unit) {
@@ -225,7 +429,7 @@ class BackMiniHandoffAndroidTest {
         }
         fun shell(command: String): String {
             val result = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-            return android.os.ParcelFileDescriptor.AutoCloseInputStream(result).use { it.readBytes().decodeToString() }.trim()
+            return ParcelFileDescriptor.AutoCloseInputStream(result).use { it.readBytes().decodeToString() }.trim()
         }
         // A flat emulator's orientation sensor can otherwise turn Back into a fullscreen exit.
         val rotation = shell("settings get system accelerometer_rotation")
@@ -238,7 +442,7 @@ class BackMiniHandoffAndroidTest {
         }
     }
 
-    private fun checkPortraitHandoff(destination: Class<out Activity>?, waitForSourceStop: Boolean) {
+    private fun checkPortraitHandoff(destination: Class<out Activity>?, waitForSourceStop: Boolean, predictive: Boolean) {
         OfflineWatchFixture().use { fixture ->
             val intent = Intent(fixture.app, HomeActivity::class.java)
                 .putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true)
@@ -246,7 +450,19 @@ class BackMiniHandoffAndroidTest {
             ActivityScenario.launch<HomeActivity>(intent).use { source ->
                 lateinit var home: HomeActivity
                 source.onActivity { home = it }
-                fixture.launch(source = home)
+                var sourceDockBeforeWatch: Rect? = null
+                fixture.instrumentation.runOnMainSync { sourceDockBeforeWatch = home.floatingWindowBounds() }
+                fixture.launch(source = home, awaitReady = !controlledHandoff)
+                if (controlledHandoff) {
+                    compose.waitUntil(timeoutMillis = 25_000) {
+                        var ready = false
+                        fixture.instrumentation.runOnMainSync {
+                            ready = fixture.model.uiState.value.visible && fixture.engine.snapshot.value.isPlaying && fixture.surface() != null
+                        }
+                        ready
+                    }
+                    compose.waitForIdle()
+                }
                 fixture.await { fixture.engine.snapshot.value.firstFrameRendered }
                 fixture.await {
                     !fixture.model.uiState.value.mini &&
@@ -267,12 +483,14 @@ class BackMiniHandoffAndroidTest {
                 var initial = Rect.Zero
                 val widths = mutableListOf<Float>()
                 val browseBounds = mutableListOf<Rect>()
+                val browseFrames = mutableListOf<WindowFrame>()
                 val watchFrames = mutableListOf<WatchFrame>()
                 val miniActions = mutableListOf<PlayerUi.PlayPauseAction>()
                 var originalSurface: SurfaceView? = null
                 var originalSurfaceSwitches = 0
                 var outgoingWidth = 0f
                 var outgoingBounds: Rect? = null
+                var outgoingFrame: WindowFrame? = null
                 var watchPauseCount = 0
                 var browseResumeCount = 0
                 var browse: Activity? = null
@@ -282,6 +500,7 @@ class BackMiniHandoffAndroidTest {
                     browse?.let { windowBounds(it.window.decorView) }?.let {
                         widths += it.width
                         browseBounds += it
+                        if (browseFrames.size < 4) browse?.let { activity -> browseFrames += windowFrame(activity) }
                         miniActions += PlayerUi.playPauseAction(fixture.model.uiState.value)
                     }
                 }
@@ -298,6 +517,7 @@ class BackMiniHandoffAndroidTest {
                     if (activity === fixture.activity && stage == Stage.PAUSED) {
                         watchPauseCount++
                         outgoingBounds = windowBounds(activity.window.decorView)
+                        outgoingFrame = windowFrame(activity, originalSurface)
                         outgoingWidth = outgoingBounds?.width ?: 0f
                     }
                     if (stage == Stage.RESUMED && (if (destination == null) activity === home else destination.isInstance(activity))) {
@@ -314,15 +534,66 @@ class BackMiniHandoffAndroidTest {
                     monitor.addLifecycleCallback(callback)
                 }
                 val prepares = fixture.engine.mediaPrepareCount
+                fun drawControlledFrame() {
+                    compose.mainClock.advanceTimeByFrame()
+                    compose.waitForIdle()
+                }
                 try {
+                    if (controlledHandoff) {
+                        compose.waitForIdle()
+                        compose.mainClock.autoAdvance = false
+                    }
+                    if (predictive) {
+                        fixture.instrumentation.runOnMainSync {
+                            fixture.activity.onBackPressedDispatcher.dispatchOnBackStarted(backEvent(0f))
+                        }
+                        fixture.instrumentation.waitForIdleSync()
+                        fixture.instrumentation.runOnMainSync {
+                            fixture.activity.onBackPressedDispatcher.dispatchOnBackProgressed(backEvent(.35f))
+                        }
+                        if (controlledHandoff) drawControlledFrame()
+                        fixture.await("Predictive Back must already have moved the live picture") {
+                            (windowBounds(fixture.activity.window.decorView)?.width ?: initial.width) < initial.width - 4f
+                        }
+                    }
                     fixture.instrumentation.runOnMainSync {
                         if (destination == null) {
                             fixture.activity.onBackPressedDispatcher.onBackPressed()
-                            // A second press during the local collapse must not navigate again.
-                            fixture.activity.onBackPressedDispatcher.onBackPressed()
+                            if (!predictive) {
+                        // A second press during the local collapse must not navigate again.
+                                fixture.activity.onBackPressedDispatcher.onBackPressed()
+                            }
                         }
                         else fixture.activity.startActivity(Intent(fixture.app, destination)
                             .putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true).putExtra("playback_test", true))
+                    }
+                    if (predictive) {
+                        // Completing a predictive flow is asynchronous; observe its commit before the second press.
+                        if (controlledHandoff) {
+                            // Mini is published only after the live local collapse and outgoing capture.
+                            compose.waitUntil(timeoutMillis = 25_000) {
+                                drawControlledFrame()
+                                var mini = false
+                                fixture.instrumentation.runOnMainSync { mini = fixture.model.uiState.value.mini }
+                                mini
+                            }
+                        } else fixture.await { fixture.model.uiState.value.mini }
+                        fixture.instrumentation.runOnMainSync { fixture.activity.onBackPressedDispatcher.onBackPressed() }
+                    }
+                    if (controlledHandoff) {
+                        if (destination != null) {
+                            // PixelCopy and Activity startup run on Android time; advance every intervening Compose frame.
+                            compose.waitUntil(timeoutMillis = 25_000) {
+                                drawControlledFrame()
+                                var focused = false
+                                fixture.instrumentation.runOnMainSync { focused = browse?.hasWindowFocus() == true }
+                                focused
+                            }
+                        }
+                        // Give each remaining animation frame its own Android draw; decoder output continues in real time.
+                        repeat(32) { drawControlledFrame() }
+                        compose.mainClock.autoAdvance = true
+                        compose.waitForIdle()
                     }
                     fixture.await { fixture.model.uiState.value.mini && browse?.hasWindowFocus() == true }
                     fixture.await {
@@ -331,8 +602,8 @@ class BackMiniHandoffAndroidTest {
                     }
                     if (destination == null) fixture.await {
                         val width = browse?.let { windowBounds(it.window.decorView) }?.width
-                        widths.isNotEmpty() && width != null && kotlin.math.abs(width - outgoingWidth) <= 2f
-                    } else Thread.sleep(400)
+                        widths.isNotEmpty() && width != null && abs(width - outgoingWidth) <= 2f
+                    }
                     fixture.instrumentation.runOnMainSync {
                         val settled = requireNotNull(windowBounds(requireNotNull(browse).window.decorView))
                         if (destination == null) {
@@ -347,11 +618,16 @@ class BackMiniHandoffAndroidTest {
                                 intermediate.last().renderedFrames > intermediate.first().renderedFrames)
                             assertEquals("Watch must finish docking before it pauses", settled.width, outgoingWidth, 2f)
                             val outgoing = requireNotNull(outgoingBounds)
-                            assertBoundsEqual("The first browse frame must align with the outgoing Watch frame",
+                            val dockContext = "sourceBefore=$sourceDockBeforeWatch sourceNow=${home.floatingWindowBounds()} " +
+                                "watchSize=${fixture.activity.window.decorView.width}x${fixture.activity.window.decorView.height} " +
+                                "sourceSize=${home.window.decorView.width}x${home.window.decorView.height} " +
+                                "reportedMini=${WatchTransition.miniBounds} outgoingPhysical=$outgoingFrame " +
+                                "firstBrowsePhysical=$browseFrames"
+                            assertBoundsEqual("The first browse frame must align with the outgoing Watch frame ($dockContext)",
                                 outgoing, browseBounds.first())
                             assertBoundsEqual("The final browse frame must keep the outgoing Watch bounds", outgoing, settled)
                             assertTrue("The browse page must start at the docked width without collapsing again: $widths",
-                                widths.all { kotlin.math.abs(it - settled.width) <= 2f })
+                                widths.all { abs(it - settled.width) <= 2f })
                             assertEquals("Repeated Back must pause Watch only once", 1, watchPauseCount)
                             assertEquals("Repeated Back must return to the browse page only once", 1, browseResumeCount)
                         } else {
@@ -369,6 +645,7 @@ class BackMiniHandoffAndroidTest {
                     assertEquals("Navigation must preserve the media session", prepares, fixture.engine.mediaPrepareCount)
                     if (destination == null) assertTrue(fixture.activity.isFinishing)
                 } finally {
+                    if (controlledHandoff) compose.mainClock.autoAdvance = true
                     fixture.instrumentation.runOnMainSync {
                         monitor.removeLifecycleCallback(callback)
                         observer?.takeIf { it.isAlive }?.removeOnDrawListener(draw)

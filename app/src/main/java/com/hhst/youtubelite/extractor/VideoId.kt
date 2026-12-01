@@ -17,8 +17,7 @@ object VideoId {
 
     fun watchUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
 
-    // Host single-sourced with the thumbnail helper: if one side changed without
-    // the other, every thumbnail fetch would silently fail its allowlist.
+    // Host single-sourced with the thumbnail helper: if one side changed without the other, every thumbnail fetch would silently fail its allowlist.
     fun thumbnailUrl(videoId: String): String =
         "https://${YoutubeThumbnail.HOST}/vi/$videoId/hqdefault.jpg"
 

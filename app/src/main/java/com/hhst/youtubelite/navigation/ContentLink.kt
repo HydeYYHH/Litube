@@ -11,6 +11,8 @@ sealed interface ContentLink {
     data class Post(val id: String) : ContentLink
     data class Search(val query: String) : ContentLink
     data class Feed(val name: String) : ContentLink
+    data class Music(val browseId: String? = null, val videoId: String? = null,
+        val playlistId: String? = null, val seconds: Long? = null) : ContentLink
 
     companion object {
         internal fun timestamp(value: String?): Long? {
@@ -37,6 +39,16 @@ sealed interface ContentLink {
             fun video(id: String?) = id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
             fun playlist(id: String?) = id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{2,200}")) }
             val first = parts.firstOrNull()
+            if (host == "music.youtube.com") {
+                when (first) {
+                    "watch" -> video(query["v"])?.let { return Music(videoId = it, playlistId = playlist(query["list"]), seconds = timestamp(query["t"] ?: query["start"])) }
+                    "playlist" -> playlist(query["list"])?.let { return Music(browseId = "VL$it") }
+                    "browse", "channel" -> playlist(parts.getOrNull(1))?.let { return Music(browseId = it) }
+                    "explore" -> return Music(browseId = "FEmusic_explore")
+                    "library" -> return Music(browseId = "FEmusic_library_landing")
+                    null -> return Music(browseId = "FEmusic_home")
+                }
+            }
             when {
                 host == "youtu.be" -> video(first)?.let { Video(it, timestamp(query["t"] ?: query["start"])) }
                 first in setOf("watch", "live", "embed") -> video(if (first == "watch") query["v"] else parts.getOrNull(1))?.let { Video(it, timestamp(query["t"] ?: query["start"])) }

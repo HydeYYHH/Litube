@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.ui
 
+import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
@@ -39,7 +40,7 @@ class CompactControlsAndroidTest {
             var colored = 0
             for (y in 0 until image.height) for (x in 0 until image.width) {
                 val pixel = image.getPixel(x, y)
-                val channels = listOf(android.graphics.Color.red(pixel), android.graphics.Color.green(pixel), android.graphics.Color.blue(pixel))
+                val channels = listOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
                 if (channels.max() - channels.min() > 10) colored++
             }
             assertTrue("Selected controls must not acquire an accent tint: $colored", colored == 0)

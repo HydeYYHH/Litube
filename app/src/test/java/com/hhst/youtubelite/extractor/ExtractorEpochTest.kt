@@ -1,19 +1,20 @@
 package com.hhst.youtubelite.extractor
 
-import kotlinx.serialization.json.JsonObject
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotSame
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 /** Every request fails fast: no test touches the network and no IO work outlives a test. */
 class ExtractorEpochTest {
@@ -75,7 +76,7 @@ class ExtractorEpochTest {
         }
         override fun context(videoId: String, fresh: Boolean, catalog: Boolean, demand: PlaybackDemand?,
                              taskCurrent: () -> Boolean, deadlineNanos: Long, playbackPriority: Boolean,
-                             diagnosticContext: com.hhst.youtubelite.diagnostics.DiagnosticContext): ExtractionContext =
+                             diagnosticContext: DiagnosticContext): ExtractionContext =
             ExtractionContext(YoutubeWebSession("offline", WebAccount.ANONYMOUS, 0, null, null, null, null, "UA", 0, null, "test", JsonObject(emptyMap())) { "" },
                 transport, false, catalog, playbackPriority, "", deadlineNanos, taskCurrent, diagnostics)
         override fun resolve(videoId: String, context: ExtractionContext, demand: PlaybackDemand?, fresh: Boolean): MscPlayback.Resolved =

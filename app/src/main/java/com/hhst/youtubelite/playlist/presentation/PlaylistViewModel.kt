@@ -1,32 +1,39 @@
 package com.hhst.youtubelite.playlist.presentation
 
-import com.hhst.youtubelite.R
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.content.KeywordFilteredContentException
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.core.ContinuationHistory
+import com.hhst.youtubelite.core.trafficChallenge
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.playlist.data.PlaylistScenario
 import com.hhst.youtubelite.playlist.domain.*
+import com.hhst.youtubelite.saves.domain.SaveRepository
+import com.hhst.youtubelite.saves.presentation.SaveSheetController
+import com.hhst.youtubelite.watch.domain.WatchProvisionalStore
 import com.hhst.youtubelite.watch.domain.toProvisional
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import com.hhst.youtubelite.core.AppNotice
-import com.hhst.youtubelite.core.ContinuationHistory
-import com.hhst.youtubelite.home.domain.AppendState
 
 class PlaylistViewModel(
     private val repository: PlaylistRepository,
     private val savedState: SavedStateHandle,
     playlistId: String,
     scenario: PlaylistScenario = PlaylistScenario.Content,
-    saveRepository: com.hhst.youtubelite.saves.domain.SaveRepository? = null,
+    saveRepository: SaveRepository? = null,
 ) : ViewModel() {
     private val id = savedState.get<String>("playlistId") ?: playlistId
     private val state = MutableStateFlow(PlaylistUiState(id,
@@ -50,12 +57,13 @@ class PlaylistViewModel(
     val actionNotices = notices.receiveAsFlow()
     /** Live save flow; null in fixture builds, where typed exits stay the seam. */
     val saveSheet = saveRepository?.let {
-        com.hhst.youtubelite.saves.presentation.SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
+        SaveSheetController(it, viewModelScope) { notice -> notices.trySend(notice) }
     }
     private var loadJob: Job? = null
     private var appendJob: Job? = null
     private var enumerationJob: Job? = null
     private var generation = 0
+    private var appendRevision = 0L
     private var emptyAppends = 0
     private val continuations = ContinuationHistory()
     private var paginationLoop = false
@@ -67,7 +75,7 @@ class PlaylistViewModel(
 
     init {
         savedState["playlistId"] = id
-        if (scenario == PlaylistScenario.Content || scenario == PlaylistScenario.Empty) load()
+        if (scenario == PlaylistScenario.Content || scenario == PlaylistScenario.Empty || scenario == PlaylistScenario.Paged) load()
     }
 
     /** Playlists are account-scoped: a moved generation invalidates the page, overlays and save sheet. */
@@ -118,7 +126,7 @@ class PlaylistViewModel(
                         runBatch(PendingBatch.Queue(action == PlaylistAction.Shuffle))
                     }
                     PlaylistAction.Download -> {
-                        if (page.entries.isEmpty()) return
+                        if (page.entries.isEmpty() && page.nextKey == null) return
                         overlay(PlaylistOverlay.None)
                         runBatch(PendingBatch.Download)
                     }
@@ -127,15 +135,16 @@ class PlaylistViewModel(
                         saveSheet.savePlaylistToLibrary(id)
                     }
                     PlaylistAction.Share -> send(PlaylistNavigationRequest.Share(id))
-                    PlaylistAction.OpenOwner -> send(PlaylistNavigationRequest.Channel(page.summary.channelId))
+                    PlaylistAction.OpenOwner -> page.summary.channelId.takeIf(String::isNotBlank)
+                        ?.let { send(PlaylistNavigationRequest.Channel(it)) }
                     PlaylistAction.ToggleDescription -> {
                         val expanded = !state.value.descriptionExpanded
                         savedState["descriptionExpanded"] = expanded
                         state.update { it.copy(descriptionExpanded = expanded) }
                     }
                     is PlaylistAction.OpenVideo -> page.entries.find { it.id == action.entryId }?.let {
-                        com.hhst.youtubelite.watch.domain.WatchProvisionalStore.put(it.toProvisional())
-                        send(PlaylistNavigationRequest.Watch(it.videoId))
+                        WatchProvisionalStore.put(it.toProvisional())
+                        send(PlaylistNavigationRequest.Watch(it.videoId, it.id))
                     }
                     is PlaylistAction.OpenVideoMenu -> if (page.entries.any { it.id == action.entryId }) overlay(PlaylistOverlay.VideoMenu(action.entryId))
                     is PlaylistAction.VideoMenuAction -> {
@@ -175,19 +184,28 @@ class PlaylistViewModel(
         emptyAppends = 0
         pendingBatch = null
         val current = ++generation
-        state.update { it.copy(content = PlaylistContent.Loading, append = AppendState.Idle, enumeration = PlaylistEnumeration.Idle) }
+        state.update { it.copy(content = retained ?: PlaylistContent.Loading, refreshing = retained != null, filtered = false,
+            append = AppendState.Idle, enumeration = PlaylistEnumeration.Idle) }
         loadJob = viewModelScope.launch {
             try {
                 val page = repository.playlist(id)
+                currentCoroutineContext().ensureActive()
                 if (current != generation) return@launch
                 continuations.clear()
                 paginationLoop = false
                 state.update { it.copy(content = page?.let(PlaylistContent::Ready) ?: PlaylistContent.Unavailable) }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: com.hhst.youtubelite.data.media.MediaException) {
+            } catch (cancelled: CancellationException) {
+                if (current == generation) state.update { it.copy(content = retained ?: PlaylistContent.Failed) }
+                throw cancelled
+            }
+            catch (_: KeywordFilteredContentException) {
+                if (current == generation) state.update { it.copy(content = PlaylistContent.Failed, filtered = true,
+                    overlay = PlaylistOverlay.None, verification = null) }
+            }
+            catch (error: MediaException) {
                 if (current == generation) {
                     state.update { it.copy(content = retained ?: PlaylistContent.Failed,
-                        verification = com.hhst.youtubelite.core.trafficChallenge(error) ?: it.verification) }
+                        verification = trafficChallenge(error) ?: it.verification) }
                     if (retained != null) notices.trySend(AppNotice.Message("Couldn't refresh playlist. Try again."))
                 }
             }
@@ -196,6 +214,8 @@ class PlaylistViewModel(
                     state.update { it.copy(content = retained ?: PlaylistContent.Failed) }
                     if (retained != null) notices.trySend(AppNotice.Message("Couldn't refresh playlist. Try again."))
                 }
+            } finally {
+                if (current == generation) state.update { it.copy(refreshing = false) }
             }
         }
     }
@@ -204,22 +224,23 @@ class PlaylistViewModel(
     fun verificationCompleted(challengeUrl: String? = state.value.verification?.challengeUrl) {
         if (challengeUrl == null || state.value.verification?.challengeUrl != challengeUrl) return
         state.update { it.copy(verification = null) }
-        load()
+        load(keepContent = true)
     }
 
     /** Failure keeps the loaded rows and offers a retry. */
     private fun loadNext() {
         val ready = state.value.content as? PlaylistContent.Ready ?: return
         val cursor = ready.page.nextKey ?: return
-        if (state.value.append == AppendState.Loading || enumerationJob?.isActive == true) return
+        if (state.value.refreshing || state.value.append == AppendState.Loading || enumerationJob?.isActive == true) return
         appendJob?.cancel()
         val requestGeneration = generation
+        val requestAppend = ++appendRevision
         state.update { it.copy(append = AppendState.Loading) }
         appendJob = viewModelScope.launch {
             try {
-                val page = repository.playlistNext(id, cursor) ?: throw java.io.IOException("missing_append")
+                val page = repository.playlistNext(id, cursor) ?: throw IOException("missing_append")
                 currentCoroutineContext().ensureActive()
-                if (requestGeneration != generation) return@launch
+                if (requestGeneration != generation || requestAppend != appendRevision) return@launch
                 val existingIds = ready.page.entries.mapTo(hashSetOf()) { it.id }
                 emptyAppends = if (page.entries.any { it.id !in existingIds }) 0 else emptyAppends + 1
                 val nextKey = continuations.nextAfter(cursor, page.nextKey)
@@ -229,29 +250,32 @@ class PlaylistViewModel(
                     val existing = (current.content as? PlaylistContent.Ready)?.page ?: return@update current
                     current.copy(content = PlaylistContent.Ready(existing.copy(
                         entries = (existing.entries + page.entries).distinctBy { it.id },
-                        // Stop browsing a loop while keeping this page's entries;
-                        // batch actions still require a full confirmed list.
+                        // Stop browsing a loop while keeping this page's entries; batch actions still require a full confirmed list.
                         nextKey = nextKey,
                     )), append = nextAppend)
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation && requestAppend == appendRevision)
+                    state.update { it.copy(append = AppendState.Failed) }
+                throw cancelled
+            }
             catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (requestGeneration == generation) state.update { it.copy(append = AppendState.Failed) }
+                if (requestGeneration == generation && requestAppend == appendRevision)
+                    state.update { it.copy(append = AppendState.Failed) }
             }
         }
     }
 
     /**
-     * Batch actions keep full-playlist semantics: if entries remain unloaded, a bounded
-     * cancellable enumeration completes the list first, then the action runs on the
-     * complete list or fails — never on a truncated prefix.
+     * Batch actions keep full-playlist semantics: if entries remain unloaded, a bounded cancellable enumeration completes the list first, then the action runs on the complete list or fails — never on a truncated prefix.
      */
     private fun runBatch(action: PendingBatch) {
         val ready = state.value.content as? PlaylistContent.Ready ?: return
-        if (ready.page.entries.isEmpty()) return
-        if (enumerationJob?.isActive == true) return
+        if (ready.page.entries.isEmpty() && ready.page.nextKey == null) return
+        if ((state.value.refreshing && ready.page.nextKey != null) || enumerationJob?.isActive == true) return
         // Enumeration owns paging; a late cancelled-append response is rejected by ensureActive.
+        appendRevision++
         appendJob?.cancel()
         appendJob = null
         state.update { it.copy(append = AppendState.Idle) }
@@ -279,18 +303,17 @@ class PlaylistViewModel(
                 var emptyPages = 0
                 while (cursor != null) {
                     if (entries.size >= PlaylistLimits.MAX_ENTRIES) { capped = true; break }
-                    val page = repository.playlistNext(id, cursor) ?: throw java.io.IOException("missing_append")
+                    val page = repository.playlistNext(id, cursor) ?: throw IOException("missing_append")
                     currentCoroutineContext().ensureActive()
                     if (requestGeneration != generation) return@launch
                     val merged = (entries + page.entries).distinctBy { it.id }
                     emptyPages = if (merged.size == entries.size) emptyPages + 1 else 0
                     entries = merged
                     val next = page.nextKey
-                    // Only a null server continuation proves enumeration ended; a loop
-                    // must leave the page retryable and never run a batch on a prefix.
-                    if (next != null && !seenCursors.add(next)) throw java.io.IOException("playlist_cursor_loop")
+                    // Only a null server continuation proves enumeration ended; a loop must leave the page retryable and never run a batch on a prefix.
+                    if (next != null && !seenCursors.add(next)) throw IOException("playlist_cursor_loop")
                     cursor = next
-                    if (cursor != null && emptyPages >= MAX_EMPTY_APPENDS) throw java.io.IOException("playlist_no_progress")
+                    if (cursor != null && emptyPages >= MAX_EMPTY_APPENDS) throw IOException("playlist_no_progress")
                 }
                 currentCoroutineContext().ensureActive()
                 if (requestGeneration != generation) return@launch
@@ -324,7 +347,7 @@ class PlaylistViewModel(
         when (action) {
             is PendingBatch.Queue -> if (page.entries.isNotEmpty())
                 send(PlaylistNavigationRequest.Queue(id, page.entries.map { it.videoId }.distinct(), action.shuffle))
-            PendingBatch.Download -> send(PlaylistNavigationRequest.Download(id))
+            PendingBatch.Download -> if (page.entries.isNotEmpty()) send(PlaylistNavigationRequest.Download(id))
             null -> Unit
         }
         pendingBatch = null

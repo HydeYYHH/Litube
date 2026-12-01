@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.watch
 
+import android.R
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,10 +9,10 @@ import android.os.Build
 import android.view.View
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.test.core.app.ActivityScenario
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.ui.theme.AppAppearance
 import com.hhst.youtubelite.ui.theme.ThemeMode
@@ -87,7 +88,7 @@ class WatchWindowAppearanceAndroidTest {
 
                 awaitAppearance(Color.BLACK, lightIcons = true)
                 host.onActivity {
-                    val preview = it.theme.obtainStyledAttributes(intArrayOf(android.R.attr.windowDisablePreview))
+                    val preview = it.theme.obtainStyledAttributes(intArrayOf(R.attr.windowDisablePreview))
                     try {
                         assertTrue("Watch must retain the source window instead of showing a theme-only preview",
                             preview.getBoolean(0, false))
@@ -97,7 +98,7 @@ class WatchWindowAppearanceAndroidTest {
                 awaitAppearance(Color.WHITE, lightIcons = false)
                 host.onActivity { player.setFullscreen(true) }
                 awaitAppearance(Color.BLACK, lightIcons = true)
-                // Exercise the real native onResume/onPostResume path that previously restored a white bar over fullscreen playback.
+                // Exercise the real native onResume/onPostResume path, which must not restore a white bar over fullscreen playback.
                 host.moveToState(Lifecycle.State.STARTED)
                 host.moveToState(Lifecycle.State.RESUMED)
                 awaitAppearance(Color.BLACK, lightIcons = true)

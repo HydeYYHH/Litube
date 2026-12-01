@@ -1,26 +1,25 @@
 package com.hhst.youtubelite.player.surface
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -38,54 +37,62 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.platform.testTag
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.HapticsController
-import com.hhst.youtubelite.ui.design.LocalMotionScale
-import com.hhst.youtubelite.ui.design.motionDuration
+import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.ui.design.AppMotion
 import com.hhst.youtubelite.ui.design.GestureResistance
 import com.hhst.youtubelite.ui.design.GestureThreshold
+import com.hhst.youtubelite.ui.design.LocalMotionScale
+import com.hhst.youtubelite.ui.design.motionDuration
+import com.hhst.youtubelite.ui.design.rememberContentPreference
+import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 
 private const val SWIPE_TRAVEL_FRACTION = 0.4f
 
-private const val MINI_ENTRY_DURATION_MS = 320
-private const val WATCH_ENTRY_DURATION_MS = 300
-// Material emphasized: decisive move, then settle without overshoot.
-private val WindowEntryEasing = com.hhst.youtubelite.ui.design.AppMotion.Spatial
+private const val MINI_ENTRY_DURATION_MS = AppMotion.WINDOW_MS
+private const val WATCH_ENTRY_DURATION_MS = AppMotion.WINDOW_MS
+// Player windows and pages share their duration and easing.
+private val WindowEntryEasing = AppMotion.Spatial
 
 internal val LocalMiniPlayerHandle = compositionLocalOf<MiniPlayerHandle?> { null }
 internal val LocalFullscreenSwipeHandle = compositionLocalOf<FullscreenSwipeHandle?> { null }
 internal val LocalMiniTransitionActive = compositionLocalOf { false }
-internal val LocalMiniChromeAlpha = compositionLocalOf<() -> Float> { { 1f } }
+internal val LocalPlayerWindowInMotion = compositionLocalOf { false }
+internal val LocalMiniChromeReveal = compositionLocalOf<() -> Float> { { 1f } }
 
 private data class DrawnWindowFrame(val viewport: Rect, val boundsInWindow: Rect)
 
@@ -99,6 +106,8 @@ private class WindowMotionClock(val durationMs: Int, val easing: Easing) {
 }
 
 class FullscreenSwipeHandle {
+    /** System Back previews the existing output; it never changes playback mode before commit. */
+    internal var previewBack: (Float) -> Boolean = { false }
     var drag: (Float) -> Unit = {}
     /** Content-container pull; independent of player swipes. */
     var dragContentPull: (Float) -> Unit = {}
@@ -111,11 +120,12 @@ class FullscreenSwipeHandle {
     var end: (Boolean) -> Unit = {}
     /** Distance + velocity (px/s, y-down); true when this host consumed the release. */
     var release: (Float, Float) -> Boolean = { _, _ -> false }
-    /** Same release contract for content pull; preserves orientation. */
+    /** Same release contract for content pull. */
     var releaseContentPull: (Float, Float) -> Boolean = { _, _ -> false }
 }
 
 internal class MiniPlayerHandle {
+    var gesturesEnabled by mutableStateOf(true)
     var interacting by mutableStateOf(false)
     var collapsedSide by mutableStateOf<MiniPlayerLayout.CollapsedSide?>(null)
     var begin: () -> Unit = {}
@@ -152,8 +162,10 @@ fun MiniPlayerWindow(
     /** Downward exit restores pre-fullscreen state. */
     onFullscreenSwipeRestore: () -> Unit = { onFullscreenSwipe(false) },
     onContentFullscreenPull: (Boolean) -> Unit = {},
-    /** Committed embedded downward swipe → mini player. */
     onMiniSwipe: () -> Unit = {},
+    /** Runs synchronously before the first mini preview changes the live Surface's geometry. */
+    onMiniTransitionStart: () -> Unit = {},
+    onMiniTransitionCancel: () -> Unit = {},
     onMiniDragChanged: (Boolean) -> Unit = {},
     onMiniDragProgress: (Float) -> Unit = {},
     onMiniSwipeFinished: () -> Unit = {},
@@ -171,9 +183,14 @@ fun MiniPlayerWindow(
     onEntryProgress: (Float) -> Unit = {},
     /** Shares picture geometry with the surrounding page. */
     onFullscreenProgress: (Float) -> Unit = {},
+    aspectRatio: Float = MiniPlayerLayout.DEFAULT_ASPECT_RATIO,
+    availableHeightDp: Int = Int.MAX_VALUE,
     content: @Composable () -> Unit,
 ) {
     val haptics: HapticsController = koinInject()
+    val movementEnabled = rememberContentPreference(PreferenceKeys.GESTURE_MINI_MOVE_RESIZE, true)
+    val collapseEnabled = rememberContentPreference(PreferenceKeys.GESTURE_MINI_COLLAPSE, true)
+    val handle = remember { MiniPlayerHandle() }
     val density = LocalDensity.current
     val loaded = remember(store) { store.load() }
     var widthOverrideDp by remember {
@@ -185,22 +202,23 @@ fun MiniPlayerWindow(
             },
         )
     }
-    val spec = MiniPlayerLayout.computeSpec(screenWidthDp, bottomInsetDp, widthOverrideDp)
+    val spec = MiniPlayerLayout.computeSpec(screenWidthDp, bottomInsetDp, widthOverrideDp, aspectRatio, availableHeightDp)
     var measuredParentSize by remember { mutableStateOf(IntSize.Zero) }
-    // Effects must use this composition's restX/restY: a size callback can update
-    // state before an effect starts while its captured dock is still zero-size.
+    // Effects must use this composition's restX/restY: a size callback can update state before an effect starts while its captured dock is still zero-size.
     val parentSize = measuredParentSize
     var dragX by remember { mutableFloatStateOf(with(density) { loaded.translationXDp.dp.toPx() }) }
     var dragY by remember { mutableFloatStateOf(with(density) { loaded.translationYDp.dp.toPx() }) }
+    var corner by remember {
+        mutableStateOf(MiniPlayerLayout.Corner.entries.firstOrNull { it.name == loaded.corner }
+            ?: MiniPlayerLayout.Corner.BOTTOM_RIGHT.takeIf { loaded.widthDp <= 0 })
+    }
     var originX by remember { mutableFloatStateOf(0f) }
     var originY by remember { mutableFloatStateOf(0f) }
     var pinchStartWidthDp by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    // Snap keeps writing dragX/dragY; a new grab must cancel the job or the
-    // finish block yanks the window back to the old dock and persists it.
+    // Snap keeps writing dragX/dragY; a new grab must cancel the job or the finish block yanks the window back to the old dock and persists it.
     var snapJob by remember { mutableStateOf<Job?>(null) }
-    // Exit only after release in the close target; then onDismiss tears down
-    // the surface (leaves composition — no drag/pinch/persist in between).
+    // Exit only after release in the close target; then onDismiss tears down the surface (leaves composition — no drag/pinch/persist in between).
     var dismissing by remember { mutableStateOf(false) }
     var dragAccepted by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
@@ -208,7 +226,6 @@ fun MiniPlayerWindow(
     var collapseCandidate by remember { mutableStateOf<MiniPlayerLayout.CollapsedSide?>(null) }
     var closeArmed by remember { mutableStateOf(false) }
     var dismissScale by remember { mutableFloatStateOf(1f) }
-    var dismissAlpha by remember { mutableFloatStateOf(1f) }
     var attraction by remember { mutableFloatStateOf(0f) }
     var viewport by remember { mutableStateOf(Rect.Zero) }
     val displayedViewport = remember { arrayOf(Rect.Zero) }
@@ -237,6 +254,7 @@ fun MiniPlayerWindow(
     var swipeScaleVelocity by remember { mutableFloatStateOf(0f) }
     var swipeTranslationVelocity by remember { mutableFloatStateOf(0f) }
     var swipeToMini by remember { mutableStateOf(false) }
+    var swipeTargetCorner by remember { mutableStateOf(MiniPlayerLayout.bottomCornerFor(corner ?: MiniPlayerLayout.Corner.BOTTOM_RIGHT)) }
     var awaitingFullscreen by remember { mutableStateOf<Boolean?>(null) }
     var swipeRelease by remember { mutableIntStateOf(0) }
     var transitionRunning by remember { mutableStateOf(false) }
@@ -247,8 +265,7 @@ fun MiniPlayerWindow(
     var localMiniProgress by remember { mutableFloatStateOf(0f) }
     var entryPending by remember(entryKey) { mutableStateOf(initialBounds != null && !mini || animateFromBounds != null && mini) }
     var entryProgress by remember(entryKey) { mutableFloatStateOf(if (entryPending) 0f else 1f) }
-    // Animation clock can run ahead of the parent's last displayed frame; Back
-    // reverses that frame, including backdrop/label opacity.
+    // Animation clock can run ahead of the parent's last displayed frame; Back reverses that frame, including backdrop/label opacity.
     val publishedEntryProgress = remember(entryKey) { floatArrayOf(entryProgress) }
     var entryLaidOut by remember(entryKey) { mutableStateOf(false) }
     var entryDrawn by remember(entryKey) { mutableStateOf(false) }
@@ -262,6 +279,8 @@ fun MiniPlayerWindow(
     val currentOnFullscreenSwipeRestore by rememberUpdatedState(onFullscreenSwipeRestore)
     val currentOnContentFullscreenPull by rememberUpdatedState(onContentFullscreenPull)
     val currentOnMiniSwipe by rememberUpdatedState(onMiniSwipe)
+    val currentOnMiniTransitionStart by rememberUpdatedState(onMiniTransitionStart)
+    val currentOnMiniTransitionCancel by rememberUpdatedState(onMiniTransitionCancel)
     val swipeThreshold = remember { GestureThreshold() }
     val edgeThreshold = remember { GestureThreshold() }
     val closeThreshold = remember { GestureThreshold() }
@@ -280,6 +299,7 @@ fun MiniPlayerWindow(
     } else 0f
     val edgeMarginPx = with(density) { spec.rightMarginDp.dp.toPx() }
     val topMarginPx = with(density) { topInsetDp.dp.toPx() } + edgeMarginPx
+    val bottomMarginPx = with(density) { spec.bottomMarginDp.dp.toPx() }
     val peekPx = with(density) { MiniPlayerLayout.COLLAPSED_PEEK_DP.dp.toPx() }
 
     fun collapsedX(side: MiniPlayerLayout.CollapsedSide) = MiniPlayerLayout.collapsedTranslationX(
@@ -292,9 +312,20 @@ fun MiniPlayerWindow(
 
     fun settledMiniX(x: Float) = collapsedSide?.let(::collapsedX) ?: snapMiniX(x)
 
-    fun clampMiniY(y: Float) = MiniPlayerLayout.clampTranslation(
-        y, restY.toInt(), heightPx.toInt(), parentSize.height, topMarginPx, edgeMarginPx,
+    fun snapMiniY(y: Float) = MiniPlayerLayout.snapAxis(
+        y, restY.toInt(), heightPx.toInt(), parentSize.height, topMarginPx, bottomMarginPx,
     )
+
+    fun dockX(dock: MiniPlayerLayout.Corner) = MiniPlayerLayout.dockTranslation(
+        dock.left, restX.toInt(), widthPx.toInt(), parentSize.width, edgeMarginPx, edgeMarginPx)
+
+    fun dockY(dock: MiniPlayerLayout.Corner) = MiniPlayerLayout.dockTranslation(
+        dock.top, restY.toInt(), heightPx.toInt(), parentSize.height, topMarginPx, bottomMarginPx)
+
+    fun chooseCorner(x: Float, y: Float): MiniPlayerLayout.Corner = MiniPlayerLayout.Corner.of(
+        collapsedSide?.let { it == MiniPlayerLayout.CollapsedSide.LEFT }
+            ?: (snapMiniX(x) == dockX(MiniPlayerLayout.Corner.TOP_LEFT)),
+        snapMiniY(y) == dockY(MiniPlayerLayout.Corner.TOP_LEFT))
 
     val closeWidth = with(density) { 96.dp.toPx() }
     val closeHeight = with(density) { 72.dp.toPx() }
@@ -302,18 +333,38 @@ fun MiniPlayerWindow(
     val closeBounds = Rect((parentSize.width - closeWidth) / 2f, closeBottom - closeHeight,
         (parentSize.width + closeWidth) / 2f, closeBottom)
 
+    val lastPersisted = remember { arrayOfNulls<Any>(4) }
     fun persist(x: Float, y: Float) {
-        // Persist the normal dock for restore after navigation or process death.
-        store.save(spec.widthDp, snapMiniX(x) / density.density, y / density.density)
+        // Persist the normal dock for restore after navigation or process death, skipping redundant writes.
+        val tx = snapMiniX(x) / density.density
+        val ty = snapMiniY(y) / density.density
+        val rx = tx.roundToInt()
+        val ry = ty.roundToInt()
+        if (lastPersisted[0] == spec.widthDp && lastPersisted[1] == rx &&
+            lastPersisted[2] == ry && lastPersisted[3] == corner) return
+        lastPersisted[0] = spec.widthDp
+        lastPersisted[1] = rx
+        lastPersisted[2] = ry
+        lastPersisted[3] = corner
+        store.save(spec.widthDp, tx, ty, corner)
     }
 
-    LaunchedEffect(mini, spec, parentSize, topInsetDp, density.density, windowOffset, windowPositioned) {
+    LaunchedEffect(mini, spec, parentSize, topInsetDp, density.density, windowOffset, windowPositioned,
+        movementEnabled, collapseEnabled) {
         if (parentSize.width <= 0 || parentSize.height <= 0 || dismissing) return@LaunchedEffect
+        if (dragging && mini) return@LaunchedEffect
         dragAccepted = false
         dragging = false
         closeArmed = false
-        // Layout change invalidates the snap's captured width/dock; a pinch ending
-        // this frame must not let an older snap completion overwrite the width.
+        if (!movementEnabled || !collapseEnabled) {
+            collapsedSide = null
+            collapseCandidate = null
+        }
+        if (!movementEnabled) {
+            handle.interacting = false
+            pinchStartWidthDp = 0
+        }
+        // Layout change invalidates the snap's captured width/dock; a pinch ending this frame must not let an older snap completion overwrite the width.
         snapJob?.cancel()
         snapJob = null
         // Non-mini modes must not clamp the saved placement to their bounds.
@@ -321,49 +372,56 @@ fun MiniPlayerWindow(
             collapsedSide = null
             return@LaunchedEffect
         }
+        val wasRestored = placementRestored
         if (!placementRestored) {
             if (miniEntryBounds != null && !windowPositioned) return@LaunchedEffect
             val saved = store.load()
             dragX = miniEntryBounds?.let { it.left - windowOffset.x - restX } ?: (saved.translationXDp * density.density)
             dragY = miniEntryBounds?.let { it.top - windowOffset.y - restY } ?: (saved.translationYDp * density.density)
+            if (miniEntryBounds != null || corner == null) corner = chooseCorner(dragX, dragY)
             placementRestored = true
         }
-        val x = settledMiniX(dragX)
-        val y = clampMiniY(dragY)
+        val dock = corner ?: chooseCorner(dragX, dragY)
+        val x = collapsedSide?.let(::collapsedX) ?: dockX(dock)
+        val y = dockY(dock)
         dragX = x
         dragY = y
-        // Pinch re-docks/clamps every frame but persists only when no gesture holds
-        // the window — the end handler writes the final placement, not each event.
-        if (mini && pinchStartWidthDp == 0) persist(x, y)
+        // Persist only when initial entry placement is established; gesture end handlers persist drags/pinches,
+        // avoiding per-frame SharedPreferences writes during inset/bottom-bar animations.
+        if (mini && !wasRestored && miniEntryBounds != null && pinchStartWidthDp == 0) persist(x, y)
     }
 
     val fullscreenBounds = Rect(0f, 0f, parentSize.width.toFloat(), parentSize.height.toFloat())
     val embeddedBounds = with(density) { Rect(embeddedLeftDp.dp.toPx(), embeddedTopDp.dp.toPx(),
         (embeddedLeftDp + embeddedWidthDp).dp.toPx(),
         embeddedTopDp.dp.toPx() + embeddedHeightDp.dp.toPx()) }
-    val target = if (mini) Rect(restX + dragX, restY + dragY, restX + dragX + widthPx, restY + dragY + heightPx)
+    val dockedBounds = Rect(restX + dragX, restY + dragY, restX + dragX + widthPx, restY + dragY + heightPx)
+    fun bottomDockBounds(dock: MiniPlayerLayout.Corner) = MiniPlayerLayout.dockBoundsPx(
+        parentSize.width.toFloat(), parentSize.height.toFloat(), 0f, 0f, density.density, spec, topInsetDp, dock,
+    )
+    val target = if (mini) dockedBounds
         else if (fillsWindow) fullscreenBounds else embeddedBounds
     val latestTarget by rememberUpdatedState(target)
     val parentOrientation = if (parentSize == IntSize.Zero) -1 else if (parentSize.width > parentSize.height) 1 else 0
     val targetReady = target.width > 0 && target.height > 0 && parentSize != IntSize.Zero
-    // Only navigation/gesture or actual rotation starts a new clock; system-bar
-    // and slot updates amend the destination within that clock.
+    // Only navigation/gesture or actual rotation starts a new clock; system-bar and slot updates amend the destination within that clock.
     LaunchedEffect(mini, fillsWindow, targetReady, parentOrientation, swiping, swipeRelease, fullscreenSwipeEnabled, entryKey, windowPositioned, placementRestored) {
         if (parentSize.width <= 0 || parentSize.height <= 0) return@LaunchedEffect
-        // Watch publishes embedded bounds after first layout; do not consume the
-        // origin or finish the page reveal against a temporary zero-height target.
+        // Watch publishes embedded bounds after first layout; do not consume the origin or finish the page reveal against a temporary zero-height target.
         if (target.width <= 0 || target.height <= 0) return@LaunchedEffect
         if ((!mini && initialBounds != null || mini && animateFromBounds != null) && !windowPositioned) return@LaunchedEffect
         if (mini && animateFromBounds != null && (!windowPositioned || !placementRestored)) return@LaunchedEffect
         if (swiping && !mini && fullscreenSwipeEnabled && swipeParentSize == parentSize && fillsWindow == swipeStartedFullscreen) return@LaunchedEffect
         if (awaitingFullscreen != null && !mini && fullscreenSwipeEnabled && fillsWindow != awaitingFullscreen) return@LaunchedEffect
-        if (swiping) swipeCancelled = true
+        if (swiping) {
+            swipeCancelled = true
+            if (swipeToMini) currentOnMiniTransitionCancel()
+        }
         swiping = false
         awaitingFullscreen = null
         val changed = previousMini != mini
         val windowChanged = previousFillsWindow != fillsWindow
-        // Android owns orientation; same-orientation inset settling retargets the
-        // current picture transition instead.
+        // Android owns orientation; same-orientation inset settling retargets the current picture transition instead.
         val parentChanged = previousParentSize != parentSize
         val sameOrientation = (previousParentSize.width > previousParentSize.height) == (parentSize.width > parentSize.height)
         val rotatedDuringMotion = parentChanged && !sameOrientation && transitionRunning &&
@@ -382,24 +440,21 @@ fun MiniPlayerWindow(
         val displayed = displayedViewport[0]
         val previousFrame = if ((windowChanged || changed || rotatedDuringMotion) && transitionRunning && displayed.width > 0f && displayed.height > 0f)
             displayed else viewport
-        // Live Surface stays attached: carry its visible rect into the new window
-        // coords rather than snapping to the fullscreen/slot endpoint.
+        // Live Surface stays attached: carry its visible rect into the new window coords rather than snapping to the fullscreen/slot endpoint.
         val from = if (rotatedDuringMotion) Rect(
             previousFrame.left * parentSize.width / oldParentSize.width,
             previousFrame.top * parentSize.height / oldParentSize.height,
             previousFrame.right * parentSize.width / oldParentSize.width,
             previousFrame.bottom * parentSize.height / oldParentSize.height,
         ) else previousFrame
-        // Animation clock can be one frame ahead of layout; reversing from that
-        // future rect would first move farther in the old direction.
+        // Animation clock can be one frame ahead of layout; reversing from that future rect would first move farther in the old direction.
         if (from != viewport) viewport = from
-        suspend fun awaitDrawnFrame(target: () -> Rect): DrawnWindowFrame {
-            // A new request invalidates drawing even when the origin's bounds did not
-            // change; it belongs to this effect, not an older entry.
+        suspend fun awaitDrawnFrame(target: () -> Rect): DrawnWindowFrame? {
+            // A new request invalidates drawing even when the origin's bounds did not change; it belongs to this effect, not an older entry.
             val request = WindowDrawRequest(target)
             pendingDrawRequest = request
             return try {
-                request.drawn.await()
+                withTimeoutOrNull(400L) { request.drawn.await() }
             } finally {
                 if (pendingDrawRequest === request) pendingDrawRequest = null
                 request.drawn.cancel()
@@ -416,10 +471,9 @@ fun MiniPlayerWindow(
             val startFraction = clock.fraction
             val startEased = clock.easing.transform(startFraction)
             Animatable(startFraction).animateTo(1f, tween(
-                (clock.durationMs * (1f - startFraction)).roundToInt(), easing = androidx.compose.animation.core.LinearEasing,
+                (clock.durationMs * (1f - startFraction)).roundToInt(), easing = LinearEasing,
             )) {
-                // A grab takes ownership immediately, before recomposition can cancel
-                // this effect on the next frame.
+                // A grab takes ownership immediately, before recomposition can cancel this effect on the next frame.
                 if (swiping) return@animateTo
                 clock.fraction = value
                 val progress = (clock.easing.transform(value) - startEased) / (1f - startEased).coerceAtLeast(.00001f)
@@ -439,8 +493,7 @@ fun MiniPlayerWindow(
         }
         if (changed && mini) {
             entryProgress = minOf(entryProgress, publishedEntryProgress[0])
-            // Keep pending across layout/inset restarts; Back uses the same live Surface
-            // as a swipe, then navigates only after docking.
+            // Keep pending across layout/inset restarts; Back uses the same live Surface as a swipe, then navigates only after docking.
             miniSettlePending = true
             localMiniTransition = true
             localMiniProgress = if (swipeToMini) {
@@ -450,12 +503,10 @@ fun MiniPlayerWindow(
         val entering = entryPending && !fillsWindow &&
             (mini && animateFromBounds != null || !mini && initialBounds != null)
         entryPending = false
-        // Insets can settle after first layout; keep a navigation collapse running
-        // across that resize instead of docking it.
+        // Insets can settle after first layout; keep a navigation collapse running across that resize instead of docking it.
         if (!entering && !mini && pictureSwipe && (!swipeStartedFullscreen || fillsWindow) &&
             fullscreenSwipeEnabled && transitionRunning) {
-            // Expand immediately while preserving the picture's visible origin; only
-            // its pixels travel to the normal fullscreen destination.
+            // Expand immediately while preserving the picture's visible origin; only its pixels travel to the normal fullscreen destination.
             val oldPictureWidth = FullscreenSwipeMotion.pictureWidth(from.width, from.height,
                 fullscreenSwipe.pictureAspectRatio, fullscreenSwipe.pictureResizeMode)
             val newPictureWidth = FullscreenSwipeMotion.pictureWidth(target.width, target.height,
@@ -471,9 +522,9 @@ fun MiniPlayerWindow(
             fullscreenSwipe.pictureTranslationY = startTranslation
             val scaleRemaining = 1f - startScale
             val translationRemaining = -startTranslation
-            val duration = FullscreenSwipeMotion.settleDuration(maxOf(kotlin.math.abs(scaleRemaining) * 2f,
-                kotlin.math.abs(translationRemaining) / parentSize.height.coerceAtLeast(1)))
-            val slope = if (kotlin.math.abs(translationRemaining) > 1f)
+            val duration = FullscreenSwipeMotion.settleDuration(maxOf(abs(scaleRemaining) * 2f,
+                abs(translationRemaining) / parentSize.height.coerceAtLeast(1)))
+            val slope = if (abs(translationRemaining) > 1f)
                 FullscreenSwipeMotion.settleSlope(swipeTranslationVelocity, translationRemaining, motionDuration(duration, motionScale))
                 else FullscreenSwipeMotion.settleSlope(swipeScaleVelocity, scaleRemaining, motionDuration(duration, motionScale))
             travel(viewport, duration, slope, morphBounds = false) { progress ->
@@ -485,9 +536,7 @@ fun MiniPlayerWindow(
             (changed || windowChanged || transitionRunning) && from.width > 0 && from.height > 0 &&
             (from != target || fullscreenSwipe.pictureScale != 1f ||
                 fullscreenSwipe.pictureTranslationX != 0f || fullscreenSwipe.pictureTranslationY != 0f)) {
-            // Mode reversal starts at the displayed rect; layout changes during this
-            // flight keep its clock and the original video buffer. A confirmed
-            // downward exit restores the normal window on this same clock.
+            // Mode reversal starts at the displayed rect; layout changes during this flight keep its clock and the original video buffer. A confirmed downward exit restores the normal window on this same clock.
             transitionToMini = changed && mini
             transitionRunning = true
             val startScale = fullscreenSwipe.pictureScale
@@ -496,30 +545,30 @@ fun MiniPlayerWindow(
             val startProgress = entryProgress
             val startMiniProgress = localMiniProgress
             if (mini && localMiniTransition) {
-                // Settled Watch has entryProgress == 1 and no entry layout gate; do not
-                // spend its Back clock before drawing the origin.
-                snapshotFlow { hostReady }.first { it }
+                // Settled Watch has entryProgress == 1 and no entry layout gate; do not spend its Back clock before drawing the origin.
+                withTimeoutOrNull(400L) { snapshotFlow { hostReady }.first { it } }
                 awaitDrawnFrame { from }
-            } else if (startProgress < 1f) snapshotFlow { entryDrawn && hostReady }.first { it }
+            } else if (startProgress < 1f) {
+                withTimeoutOrNull(400L) { snapshotFlow { entryDrawn && hostReady }.first { it } }
+            }
             val gestureSettle = swipeSettling
             swipeSettling = false
             val heightRemaining = target.height - from.height
             val scaleRemaining = 1f - startScale
-            val remainingFraction = maxOf(kotlin.math.abs(heightRemaining) /
-                kotlin.math.abs(fullscreenBounds.height - embeddedBounds.height).coerceAtLeast(1f), kotlin.math.abs(scaleRemaining) * 2f)
+            val remainingFraction = maxOf(abs(heightRemaining) /
+                abs(fullscreenBounds.height - embeddedBounds.height).coerceAtLeast(1f), abs(scaleRemaining) * 2f)
             val duration = if (gestureSettle) FullscreenSwipeMotion.settleDuration(remainingFraction)
                 else if (mini && animateFromBounds != null) MINI_ENTRY_DURATION_MS
-                else if (windowChanged || !mini && !localMiniTransition) com.hhst.youtubelite.ui.design.AppMotion.WindowMs
+                else if (windowChanged || !mini && !localMiniTransition) AppMotion.WINDOW_MS
                 else MiniPlayerLayout.TRANSITION_MS
-            val initialSlope = if (!gestureSettle) null else if (kotlin.math.abs(heightRemaining) > 1f)
+            val initialSlope = if (!gestureSettle) null else if (abs(heightRemaining) > 1f)
                 FullscreenSwipeMotion.settleSlope(swipeHeightVelocity, heightRemaining, motionDuration(duration, motionScale))
                 else FullscreenSwipeMotion.settleSlope(swipeScaleVelocity, scaleRemaining, motionDuration(duration, motionScale))
             travel(from, duration, initialSlope) { progress ->
                 fullscreenSwipe.pictureScale = startScale + (1f - startScale) * progress
                 fullscreenSwipe.pictureTranslationX = startTranslationX * (1f - progress)
                 fullscreenSwipe.pictureTranslationY = startTranslation * (1f - progress)
-                // Reversing an unfinished entry must never brighten/reveal the page while
-                // the video is already travelling back to mini.
+                // Reversing an unfinished entry must never brighten/reveal the page while the video is already travelling back to mini.
                 if (startProgress < 1f && !mini) entryProgress = startProgress + (1f - startProgress) * progress
                 if (mini && localMiniTransition) localMiniProgress = startMiniProgress + (1f - startMiniProgress) * progress
             }
@@ -527,12 +576,10 @@ fun MiniPlayerWindow(
             transitionRunning = true
             val origin = (if (mini) requireNotNull(animateFromBounds) else requireNotNull(initialBounds))
                 .translate(-windowOffset.x, -windowOffset.y)
-            // Publish the origin before animateTo waits for its first frame; a layout
-            // update in that gap must resume from this visible rect.
+            // Publish the origin before animateTo waits for its first frame; a layout update in that gap must resume from this visible rect.
             viewport = origin
-            // Layout alone can finish behind the outgoing activity; start the clock
-            // only after drawing the origin in the destination window.
-            snapshotFlow { entryDrawn && hostReady }.first { it }
+            // Layout alone can finish behind the outgoing activity; start the clock only after drawing the origin in the destination window.
+            withTimeoutOrNull(400L) { snapshotFlow { entryDrawn && hostReady }.first { it } }
             val duration = if (mini) MINI_ENTRY_DURATION_MS else WATCH_ENTRY_DURATION_MS
             travel(origin, duration) { entryProgress = it }
         } else viewport = target
@@ -546,25 +593,20 @@ fun MiniPlayerWindow(
         swipeSettling = false
         transitionRunning = false
         transitionToMini = false
-        val miniSettledFrame = if (mini && miniSettlePending) {
-            var drawn: DrawnWindowFrame
-            do {
-                // Insets may retarget the dock while Android is waiting to draw; confirm
-                // the latest layout without starting a new clock.
-                drawn = awaitDrawnFrame { latestTarget }
-                currentCoroutineContext().ensureActive()
-            } while (drawn.viewport != latestTarget)
-            drawn
+        val miniSettledBounds = if (mini && miniSettlePending) {
+            val drawn = awaitDrawnFrame { latestTarget }
+            currentCoroutineContext().ensureActive()
+            drawn?.takeIf { it.viewport == latestTarget }?.boundsInWindow
+                ?: latestTarget.translate(windowOffset.x, windowOffset.y)
         } else null
-        // Either callback can hand the Surface to another host; both must wait for
-        // the final dock to draw in this window, in their original order.
+        // Either callback can hand the Surface to another host; both must wait for the final dock to draw in this window, in their original order.
         if (mini && miniSwipeCommitted) {
             miniSwipeCommitted = false
             onMiniSwipeFinished()
         }
-        if (miniSettledFrame != null) {
+        if (miniSettledBounds != null) {
             miniSettlePending = false
-            currentOnMiniSettled(miniSettledFrame.boundsInWindow)
+            currentOnMiniSettled(miniSettledBounds)
         }
         if (!mini) {
             swipeToMini = false
@@ -575,8 +617,7 @@ fun MiniPlayerWindow(
     }
 
     LaunchedEffect(target, parentSize, windowOffset) {
-        // Idle dragging/docking still tracks layout immediately; do not overwrite
-        // a mode change before its transition effect claims it.
+        // Idle dragging/docking still tracks layout immediately; do not overwrite a mode change before its transition effect claims it.
         if (!transitionRunning && !swiping && !entryPending && previousMini == mini &&
             previousFillsWindow == fillsWindow && targetReady) {
             viewport = target
@@ -584,12 +625,9 @@ fun MiniPlayerWindow(
         }
     }
 
-    val handle = remember { MiniPlayerHandle() }
     val revealingSource = mini && animateFromBounds != null ||
         (swipeToMini || localMiniTransition) && (swiping || mini || transitionRunning)
-    // Read in this composition scope: the Box below can recompose its moving
-    // viewport independently; SideEffect-only reads would leave the page at
-    // progress zero while the video already expands.
+    // Read in this composition scope: the Box below can recompose its moving viewport independently; SideEffect-only reads would leave the page at progress zero while the video already expands.
     val reportedEntryProgress = if (mini && !previousMini) minOf(entryProgress, publishedEntryProgress[0]) else entryProgress
     val fullscreenProgress = if (mini || revealingSource || entryProgress < 1f) 0f else
         ((viewport.height - embeddedBounds.height) / (fullscreenBounds.height - embeddedBounds.height).coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -630,16 +668,32 @@ fun MiniPlayerWindow(
                 swipeToMini = !fillsWindow && downward && !contentPull
                 swipeParentSize = parentSize
                 awaitingFullscreen = null
+                if (swipeToMini) {
+                    swipeTargetCorner = MiniPlayerLayout.bottomCornerFor(corner ?: MiniPlayerLayout.Corner.BOTTOM_RIGHT)
+                    currentOnMiniTransitionStart()
+                }
             }
             val directed = distance * swipeDirection
             cue(directed)
             if (swipeToMini) {
-                val progress = (distance / swipeTravelPx()).coerceIn(0f, 1f)
-                val width = embeddedBounds.width + (widthPx - embeddedBounds.width) * progress
-                val height = embeddedBounds.height + (heightPx - embeddedBounds.height) * progress
-                val center = embeddedBounds.center + Offset(fullscreenSwipe.horizontal, distance.coerceAtLeast(0f))
-                viewport = Rect(center.x - width / 2f, center.y - height / 2f,
-                    center.x + width / 2f, center.y + height / 2f)
+                val bottomLeft = bottomDockBounds(MiniPlayerLayout.Corner.BOTTOM_LEFT)
+                val bottomRight = bottomDockBounds(MiniPlayerLayout.Corner.BOTTOM_RIGHT)
+                val progress = MiniPlayerLayout.pullDownProgress(swipeOrigin, bottomRight, distance)
+                val (pullBounds, targetCorner) = MiniPlayerLayout.pullDownBounds(
+                    origin = swipeOrigin,
+                    bottomLeft = bottomLeft,
+                    bottomRight = bottomRight,
+                    baseCorner = MiniPlayerLayout.bottomCornerFor(corner ?: MiniPlayerLayout.Corner.BOTTOM_RIGHT),
+                    progress = progress,
+                    horizontalDx = fullscreenSwipe.horizontal,
+                    parentWidthPx = parentSize.width.toFloat(),
+                )
+                swipeTargetCorner = if (abs(fullscreenSwipe.horizontal) > 8f * density.density) {
+                    if (fullscreenSwipe.horizontal < 0f) MiniPlayerLayout.Corner.BOTTOM_LEFT
+                    else MiniPlayerLayout.Corner.BOTTOM_RIGHT
+                } else targetCorner
+                viewport = pullBounds.translate(swipeOrigin.center +
+                    Offset(fullscreenSwipe.horizontal, distance) - pullBounds.center)
             } else if (pictureSwipe) {
                 viewport = swipeOrigin
                 if (swipeStartedFullscreen) {
@@ -649,8 +703,7 @@ fun MiniPlayerWindow(
                     fullscreenSwipe.pictureScale = swipeOriginScale + FullscreenSwipeMotion.pictureZoom(directed, embeddedBounds.height, density.density)
                 }
             } else {
-                // Container expands with a content pull and contracts on a fullscreen
-                // swipe along the same path; player entry keeps its zoom.
+                // Container expands with a content pull and contracts on a fullscreen swipe along the same path; player entry keeps its zoom.
                 val progress = FullscreenSwipeMotion.progress(directed, swipeTravelPx(), density.density)
                 viewport = lerp(swipeOrigin, if (swipeStartedFullscreen) embeddedBounds else fullscreenBounds, progress)
                 fullscreenSwipe.pictureScale = swipeOriginScale + (1f - swipeOriginScale) * progress
@@ -660,6 +713,38 @@ fun MiniPlayerWindow(
         }
         fullscreenSwipe.drag = { dragSwipe(it, contentPull = false) }
         fullscreenSwipe.dragContentPull = { dragSwipe(-it, contentPull = true) }
+        fullscreenSwipe.previewBack = { progress ->
+            if (swipeCancelled || mini || !fullscreenSwipeEnabled || dismissing || !targetReady || embeddedBounds.height <= 0f) false
+            else {
+                if (!swiping) {
+                    swiping = true
+                    swipeThreshold.reset()
+                    swipeStartedFullscreen = fillsWindow
+                    swipeIsContentPull = false
+                    swipeDirection = -1f
+                    swipeOrigin = displayedViewport[0].takeIf { it.width > 0f && it.height > 0f } ?: viewport
+                    swipeOriginScale = fullscreenSwipe.pictureScale
+                    swipeOriginTranslationX = fullscreenSwipe.pictureTranslationX
+                    swipeOriginTranslationY = fullscreenSwipe.pictureTranslationY
+                    pictureSwipe = false
+                    swipeSettling = false
+                    windowMotionClock[0] = null
+                    swipeToMini = !fillsWindow
+                    swipeParentSize = parentSize
+                    awaitingFullscreen = null
+                    if (swipeToMini) {
+                        swipeTargetCorner = MiniPlayerLayout.bottomCornerFor(corner ?: MiniPlayerLayout.Corner.BOTTOM_RIGHT)
+                        currentOnMiniTransitionStart()
+                    }
+                }
+                val fraction = progress.coerceIn(0f, 1f)
+                viewport = lerp(swipeOrigin, if (swipeStartedFullscreen) embeddedBounds else bottomDockBounds(swipeTargetCorner), fraction)
+                fullscreenSwipe.pictureScale = swipeOriginScale + (1f - swipeOriginScale) * fraction
+                fullscreenSwipe.pictureTranslationX = swipeOriginTranslationX * (1f - fraction)
+                fullscreenSwipe.pictureTranslationY = swipeOriginTranslationY * (1f - fraction)
+                true
+            }
+        }
         fun releaseSwipe(distance: Float, velocityPxPerSec: Float, onCommit: (Boolean) -> Unit): Boolean {
             if (swipeCancelled) {
                 swipeCancelled = false
@@ -677,12 +762,13 @@ fun MiniPlayerWindow(
                 // A move and cancellation in one frame still need a settling animation.
                 swipeRelease++
                 if (commit) {
-                    dragX = snapMiniX(viewport.center.x - widthPx / 2f - restX)
-                    dragY = clampMiniY(viewport.center.y - heightPx / 2f - restY)
+                    corner = swipeTargetCorner
+                    dragX = dockX(swipeTargetCorner)
+                    dragY = dockY(swipeTargetCorner)
                     persist(dragX, dragY)
                     miniSwipeCommitted = true
                     currentOnMiniSwipe()
-                }
+                } else currentOnMiniTransitionCancel()
                 return true
             }
             val directed = distance * swipeDirection
@@ -732,12 +818,13 @@ fun MiniPlayerWindow(
                 swipeRelease++
                 if (swipeToMini) {
                     if (committed) {
-                        dragX = snapMiniX(viewport.center.x - widthPx / 2f - restX)
-                        dragY = clampMiniY(viewport.center.y - heightPx / 2f - restY)
+                        corner = swipeTargetCorner
+                        dragX = dockX(swipeTargetCorner)
+                        dragY = dockY(swipeTargetCorner)
                         persist(dragX, dragY)
                         miniSwipeCommitted = true
                         currentOnMiniSwipe()
-                    }
+                    } else currentOnMiniTransitionCancel()
                 } else if (committed) {
                     if (swipeIsContentPull) currentOnContentFullscreenPull(!swipeStartedFullscreen)
                     else if (swipeStartedFullscreen && swipeDirection > 0f) currentOnFullscreenSwipeRestore()
@@ -745,11 +832,9 @@ fun MiniPlayerWindow(
                 }
             }
         }
-        // A plain tap also fires begin(): cancelling the snap here would freeze a
-        // mid-flight dock (end(false) does not resume it). Cancel on the first
-        // real DRAG move instead — see dragFromStart.
+        // A plain tap also fires begin(): cancelling the snap here would freeze a mid-flight dock (end(false) does not resume it). Cancel on the first real DRAG move instead — see dragFromStart.
         handle.begin = {
-            if (mini && !dismissing && !transitionRunning) {
+            if (mini && movementEnabled && !dismissing && !transitionRunning) {
                 collapseCandidate = null
                 edgeThreshold.reset()
                 closeThreshold.reset()
@@ -760,9 +845,8 @@ fun MiniPlayerWindow(
             }
         }
         handle.dragFromStart = fun(dx, dy) {
-            if (!mini || !dragAccepted || parentSize.width <= 0 || dismissing || transitionRunning) return
-            // First drag move: cancel the in-flight snap and re-anchor origin to the
-            // CURRENT mid-animation position so the drag does not jump.
+            if (!mini || !movementEnabled || !dragAccepted || parentSize.width <= 0 || dismissing || transitionRunning) return
+            // First drag move: cancel the in-flight snap and re-anchor origin to the CURRENT mid-animation position so the drag does not jump.
             if (snapJob != null) {
                 snapJob?.cancel()
                 snapJob = null
@@ -774,10 +858,11 @@ fun MiniPlayerWindow(
             // Restoring a folded window stays attached to the finger.
             val resistedX = if (collapsedSide != null) rawX else GestureResistance.beyondBounds(rawX,
                 -restX, (parentSize.width - widthPx - restX).coerceAtLeast(-restX), 128f * density.density)
-            dragX = resistedX.coerceIn(collapsedX(MiniPlayerLayout.CollapsedSide.LEFT),
+            dragX = if (collapseEnabled) resistedX.coerceIn(collapsedX(MiniPlayerLayout.CollapsedSide.LEFT),
                 collapsedX(MiniPlayerLayout.CollapsedSide.RIGHT))
-            collapseCandidate = MiniPlayerLayout.collapseSide(restX + dragX, widthPx,
-                parentSize.width, dx, dy, MiniPlayerLayout.COLLAPSE_THRESHOLD_DP * density.density)
+            else resistedX.coerceIn(dockX(MiniPlayerLayout.Corner.TOP_LEFT), dockX(MiniPlayerLayout.Corner.TOP_RIGHT))
+            collapseCandidate = if (collapseEnabled) MiniPlayerLayout.collapseSide(restX + dragX, widthPx,
+                parentSize.width, dx, dy, MiniPlayerLayout.COLLAPSE_THRESHOLD_DP * density.density) else null
             if (edgeThreshold.crossed(if (collapseCandidate != null) 1f else 0f, 1f))
                 haptics.perform(HapticsController.Event.GESTURE_THRESHOLD)
             // Partial off-screen travel lets every window size reach the bottom target.
@@ -787,7 +872,7 @@ fun MiniPlayerWindow(
                 restY + dragY + heightPx / 2, closeBounds.left, closeBounds.top, closeBounds.right, closeBounds.bottom)
             if (closeThreshold.crossed(if (hit) 1f else 0f, 1f)) haptics.perform(HapticsController.Event.DROP_TARGET)
             closeArmed = hit
-            val distance = (androidx.compose.ui.geometry.Offset(restX + dragX + widthPx / 2,
+            val distance = (Offset(restX + dragX + widthPx / 2,
                 restY + dragY + heightPx / 2) - closeBounds.center).getDistance()
             attraction = (1f - distance / with(density) { 128.dp.toPx() }).coerceIn(0f, 1f)
         }
@@ -795,7 +880,7 @@ fun MiniPlayerWindow(
             dragging = false
             closeArmed = false
             collapseCandidate = null
-            if (mini && !dismissing && !transitionRunning) {
+            if (mini && movementEnabled && !dismissing && !transitionRunning) {
                 snapJob?.cancel()
                 snapJob = null
                 val start = pinchStartWidthDp.takeIf { it > 0 } ?: spec.widthDp
@@ -810,14 +895,14 @@ fun MiniPlayerWindow(
             attraction = 0f
             dragging = false
             closeArmed = false
-            if (!mini || dismissing || transitionRunning) return
+            if (!mini || !movementEnabled || dismissing || transitionRunning) return
             pinchStartWidthDp = 0
             if (!moved || parentSize.width <= 0) return
             snapJob?.cancel()
+            corner = chooseCorner(dragX, dragY)
             val x = settledMiniX(dragX)
-            val y = clampMiniY(dragY)
-            // Released drag continues toward its dock rather than stopping and
-            // accelerating from rest again.
+            val y = snapMiniY(dragY)
+            // Released drag continues toward its dock rather than stopping and accelerating from rest again.
             val snapSpec = tween<Float>(motionDuration(220, motionScale), easing = LinearOutSlowInEasing)
             snapJob = scope.launch {
                 val ax = Animatable(dragX)
@@ -834,11 +919,12 @@ fun MiniPlayerWindow(
         handle.cancel = { collapseCandidate = null; dragging = false; closeArmed = false; handle.end(true) }
         handle.release = {
             if (dragging && closeArmed) handle.dismiss() else {
-                collapsedSide = collapseCandidate
+                collapsedSide = collapseCandidate.takeIf { movementEnabled && collapseEnabled }
                 handle.end(true)
             }
         }
         handle.collapsedSide = collapsedSide
+        handle.gesturesEnabled = movementEnabled
         handle.tap = {
             if (collapsedSide != null) {
                 haptics.perform(HapticsController.Event.SELECTION)
@@ -856,10 +942,7 @@ fun MiniPlayerWindow(
                 snapJob?.cancel()
                 snapJob = null
                 scope.launch {
-                    coroutineScope {
-                        launch { Animatable(1f).animateTo(0.5f, tween(motionDuration(MiniPlayerLayout.DISMISS_MS, motionScale), easing = FastOutLinearInEasing)) { dismissScale = value } }
-                        launch { Animatable(1f).animateTo(0f, tween(motionDuration(180, motionScale), easing = FastOutLinearInEasing)) { dismissAlpha = value } }
-                    }
+                    Animatable(1f).animateTo(0f, tween(motionDuration(180, motionScale), easing = FastOutLinearInEasing)) { dismissScale = value }
                     onDismiss()
                 }
             }
@@ -868,35 +951,36 @@ fun MiniPlayerWindow(
 
     CompositionLocalProvider(LocalMiniPlayerHandle provides if (mini) handle else null,
         LocalMiniTransitionActive provides (revealingSource && !mini),
-        LocalMiniChromeAlpha provides { if (revealingSource) ((reportedMiniDragProgress - 0.8f) / 0.2f).coerceIn(0f, 1f) else 1f },
+        LocalPlayerWindowInMotion provides (transitionRunning || entryPending || swiping),
+        LocalMiniChromeReveal provides { if (revealingSource) ((reportedMiniDragProgress - 0.8f) / 0.2f).coerceIn(0f, 1f) else 1f },
         LocalFullscreenSwipeHandle provides if (!mini && fullscreenSwipeEnabled) fullscreenSwipe else null) {
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .onGloballyPositioned { windowOffset = it.positionInWindow(); windowPositioned = true }
                 .onSizeChanged { if (it.width > 0 && it.height > 0) measuredParentSize = it },
+            // Viewport and pointer coordinates are physical window coordinates in both directions.
+            contentAlignment = AbsoluteAlignment.TopLeft,
         ) {
             if (!mini && fullscreenSwipeEnabled && fullscreenProgress > 0f) {
                 if (!swipeToMini) Box(Modifier.fillMaxSize().graphicsLayer { alpha = fullscreenProgress }.background(Color.Black))
             }
             AnimatedVisibility(visible = mini && dragging && !dismissing,
                 modifier = Modifier.zIndex(2f).absoluteOffset { IntOffset(closeBounds.left.roundToInt(), closeBounds.top.roundToInt()) }.size(96.dp, 72.dp),
-                enter = fadeIn(tween(motionDuration(100, motionScale))) + scaleIn(tween(motionDuration(160, motionScale), easing = WindowEntryEasing), initialScale = 0.8f),
-                exit = fadeOut(tween(motionDuration(100, motionScale))) + scaleOut(tween(motionDuration(100, motionScale)), targetScale = 0.9f)) {
+                enter = scaleIn(tween(motionDuration(160, motionScale), easing = WindowEntryEasing), initialScale = 0.6f),
+                exit = scaleOut(tween(motionDuration(100, motionScale), easing = FastOutLinearInEasing), targetScale = 0f)) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Box(Modifier.size(56.dp).graphicsLayer { scaleX = closeTargetScale; scaleY = closeTargetScale }
-                        .background(Color(0xCC303030), androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
+                        .background(Color(0xCC303030), CircleShape), contentAlignment = Alignment.Center) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.close_player),
                         tint = Color.White.copy(alpha = if (closeArmed) 1f else 0.95f),
                         modifier = Modifier.size(32.dp))
                     }
                 }
             }
-            // Wait until the parent reports its size; with restX/restY still 0 the
-            // window would appear at the top-left before moving to its dock.
-            if (parentSize.width > 0 && parentSize.height > 0 && viewport.width > 0 && viewport.height > 0) {
-                // Card entry scales from the destination layout; other modes keep native
-                // aspect. SurfaceHolder fixes the video buffer independently.
+            // Wait until the parent reports its size; with restX/restY still 0 the window would appear at the top-left before moving to its dock.
+            if (parentSize.width > 0 && parentSize.height > 0 && viewport.width > 0 && viewport.height > 0 && !entryPending) {
+                // Card entry scales from the destination layout; other modes keep native aspect. SurfaceHolder fixes the video buffer independently.
                 val rounding = if (localMiniTransition && mini) {
                     1f - entryProgress * (1f - localMiniProgress)
                 } else if (!mini && initialBounds != null && entryProgress < 1f && !revealingSource) {
@@ -905,8 +989,8 @@ fun MiniPlayerWindow(
                     ((embeddedBounds.width - viewport.width) / (embeddedBounds.width - widthPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
                 } else 0f
                 val corners = RoundedCornerShape((MiniPlayerLayout.CORNER_DP * rounding).dp)
-                // Only card entry scales from a known destination layout; fullscreen/mini
-                // release must use current native bounds before the effect starts.
+                val clipModifier = if (rounding > 0.001f) Modifier.clip(corners) else Modifier
+                // Only card entry scales from a known destination layout; fullscreen/mini release must use current native bounds before the effect starts.
                 val contentSize = IntSize(embeddedBounds.width.roundToInt(), embeddedBounds.height.roundToInt())
                 val scaleCardEntry = !mini && initialBounds != null && entryProgress < 1f &&
                     !fillsWindow && !revealingSource && contentSize.width > 0 && contentSize.height > 0
@@ -923,18 +1007,17 @@ fun MiniPlayerWindow(
                             val bounds = it.boundsInWindow()
                             laidOutFrame[0] = DrawnWindowFrame(frameViewport, bounds)
                             onBoundsChanged(bounds)
-                            if (mini) com.hhst.youtubelite.navigation.WatchTransition.miniBounds = bounds
+                            if (mini) WatchTransition.miniBounds = bounds
                             val laidOut = bounds.width > 0 && bounds.height > 0
                             if (laidOut && (mini && animateFromBounds != null || !mini && initialBounds != null)) entryLaidOut = true
                             if (mini && laidOut && placementRestored && !entryPending &&
                                 (animateFromBounds != null && transitionRunning || viewport == target && !transitionRunning)) onReadyForDisplay()
                         }
                         .graphicsLayer {
-                            alpha = dismissAlpha
                             scaleX = dismissScale * (1f - displayedAttraction * 0.35f)
                             scaleY = scaleX
                         }
-                        .clip(corners)
+                        .then(clipModifier)
                         .background(Color.Black)
                         .drawWithContent {
                             drawContent()
@@ -961,7 +1044,7 @@ fun MiniPlayerWindow(
                 ) {
                     Box(
                         modifier = (if (scaleCardEntry) Modifier
-                            .wrapContentSize(Alignment.TopStart, unbounded = true)
+                            .wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
                             .requiredSize(with(density) { contentSize.width.coerceAtLeast(1).toDp() }, with(density) { contentSize.height.coerceAtLeast(1).toDp() })
                             .graphicsLayer {
                                 transformOrigin = TransformOrigin(0f, 0f)

@@ -2,9 +2,12 @@ package com.hhst.youtubelite.core
 
 import android.app.LocaleManager
 import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.LocaleList
 import androidx.core.os.LocaleListCompat
+import com.hhst.youtubelite.data.media.MediaSession
 
 /**
  * API 33+ delegates to the system's per-app locales; older versions wrap activity contexts
@@ -68,6 +71,15 @@ object AppLocale {
             context.getSystemService(LocaleManager::class.java)?.applicationLocales?.toLanguageTags().orEmpty()
         } else AppSettings.language(context)
 
+    internal fun synchronizeMediaSession(context: Context) {
+        val locale = context.resources.configuration.locales[0] ?: return
+        if (locale.language.isBlank() || locale.language == "und") return
+        val region = locale.country.ifBlank {
+            Resources.getSystem().configuration.locales[0]?.country.orEmpty()
+        }.ifBlank { MediaSession.snapshot().region }
+        MediaSession.updateLocale(locale.toLanguageTag(), region)
+    }
+
     /** Applies the persisted tag; true when the system-level path was used. */
     fun apply(context: Context, tag: String): Boolean {
         AppSettings.setLanguage(context, tag)
@@ -80,14 +92,13 @@ object AppLocale {
         return false
     }
 
-    /** Wraps a base context with the persisted locale on API levels the OS does not manage. */
     fun wrap(base: Context): Context {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return base
         val tag = AppSettings.language(base)
         if (tag.isBlank()) return base
         val locales = LocaleListCompat.forLanguageTags(tag)
         if (locales.isEmpty) return base
-        val config = android.content.res.Configuration(base.resources.configuration)
+        val config = Configuration(base.resources.configuration)
         config.setLocales(locales.toLanguageTags().let(LocaleList::forLanguageTags))
         return base.createConfigurationContext(config)
     }

@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.core
 
+import com.hhst.youtubelite.content.KeywordFilterRules
+import com.hhst.youtubelite.content.KeywordFilters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,6 +19,21 @@ class ContentSnapshotsTest {
     private fun store(clock: () -> Long = System::currentTimeMillis): Pair<ContentSnapshots, File> {
         val dir = tmp.newFolder()
         return ContentSnapshots(dir, clock) to dir
+    }
+
+    @Test fun activeFiltersCannotPaintOldRowsOrOverwriteTheUnfilteredSnapshot() {
+        val original = KeywordFilters.state.value.rules
+        try {
+            KeywordFilters.update(KeywordFilterRules())
+            val (snapshots, _) = store()
+            val rows = listOf(Row("first", "Hidden phrase"), Row("second", "Allowed"))
+            snapshots.write("home", "account", "All", rows, Row::class.java)
+            KeywordFilters.update(KeywordFilterRules(true, listOf("hidden")))
+            assertNull(snapshots.read("home", "account", "All", Row::class.java))
+            snapshots.write("home", "account", "All", rows.drop(1), Row::class.java)
+            KeywordFilters.update(KeywordFilterRules())
+            assertEquals(rows, snapshots.read("home", "account", "All", Row::class.java))
+        } finally { KeywordFilters.update(original) }
     }
 
     @Test fun aSnapshotRoundTripsForItsOwnAccountAndQuery() {

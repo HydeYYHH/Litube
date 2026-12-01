@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearEasing
 import com.hhst.youtubelite.ui.design.AppMotion
 import com.hhst.youtubelite.ui.design.GestureResistance
 import com.hhst.youtubelite.ui.design.GestureThreshold
@@ -38,6 +39,7 @@ internal class CommentSheetMotion(
     private var settling: Job? = null
     private var dismissed = false
     private var closing = false
+    private var backStart: Float? = null
     private var finger = 0f
     private val thresholdCue = GestureThreshold()
     private fun threshold() = minOf(height * .28f, 144f * density).coerceAtLeast(80f * density)
@@ -50,11 +52,30 @@ internal class CommentSheetMotion(
         finger = GestureResistance.fingerDistance(offset, density)
     }
 
-    fun enter() { if (offset > 0f) settleTo(false, 0f, entering = true) }
-    fun cancel() { settling?.cancel() }
+    fun enter() { if (backStart == null && offset > 0f) settleTo(false, 0f, entering = true) }
+    fun cancel() { backStart = null; settling?.cancel() }
+
+    fun beginBack() {
+        if (!enabled() || dismissed || closing) return
+        settling?.cancel()
+        settling = null
+        backStart = if (height > 0f) (offset / height).coerceIn(0f, 1f) else 0f
+    }
+
+    fun updateBack(progress: Float) {
+        val start = backStart ?: return
+        if (!enabled() || !animateMotion()) return
+        offset = (start + (1f - start) * progress.coerceIn(0f, 1f)) * height
+    }
+
+    fun endBack(committed: Boolean) {
+        if (backStart == null) return
+        val close = committed && enabled()
+        settleTo(close, 0f, backCommit = close)
+    }
 
     fun drag(delta: Float): Float {
-        if (!enabled() || dismissed || closing) return 0f
+        if (!enabled() || dismissed || closing || backStart != null) return 0f
         if (settling != null) {
             settling?.cancel()
             settling = null
@@ -69,7 +90,7 @@ internal class CommentSheetMotion(
     }
 
     fun settle(velocity: Float) {
-        if (!enabled() || dismissed) return
+        if (!enabled() || dismissed || backStart != null) return
         val close = GestureResistance.commits(finger, velocity, threshold(), density)
         if (close && thresholdCue.crossed(threshold(), threshold())) onThreshold()
         settleTo(close, velocity)
@@ -77,8 +98,9 @@ internal class CommentSheetMotion(
 
     fun dismiss() = settleTo(close = true, velocity = 0f)
 
-    private fun settleTo(close: Boolean, velocity: Float, entering: Boolean = false) {
+    private fun settleTo(close: Boolean, velocity: Float, entering: Boolean = false, backCommit: Boolean = false) {
         if (dismissed || closing) return
+        backStart = null
         if (close) { closing = true; onDismissStarted() }
         settling?.cancel()
         settling = scope.launch {
@@ -87,7 +109,7 @@ internal class CommentSheetMotion(
             if (animateMotion()) {
                 animate(from, target, initialVelocity = velocity / height.coerceAtLeast(1f),
                     animationSpec = when {
-                        close -> tween((120 * (1f - from)).roundToInt(), easing = FastOutLinearInEasing)
+                        close -> tween((120 * (1f - from)).roundToInt(), easing = if (backCommit) LinearEasing else FastOutLinearInEasing)
                         entering -> tween(180, easing = AppMotion.Spatial)
                         else -> spring(dampingRatio = 1f, stiffness = 500f)
                     }) {

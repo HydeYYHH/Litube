@@ -4,11 +4,7 @@ import com.hhst.youtubelite.home.domain.FeedMenuEndpoint
 import java.util.Base64
 
 /**
- * TV's shared recommendation context menu (observed from signed-in Home get_panel):
- * field 175 { video_id: 1, menu_type: 4 = 158, source: 8 { type: 1 = 2, browse_id: 2 } }.
- * The recommendation source is required: omitting it returns a save/share-only menu.
- * Menu READ only — never a synthesized feedback token. Use only on recommendation feeds;
- * search, subscriptions, history and user collections must keep their own server capabilities.
+ * TV's shared recommendation context menu (field 175, observed from signed-in Home get_panel). The recommendation source is required or the menu drops to save/share only; menu READ only — never a synthesized feedback token; recommendation feeds only (search, subscriptions, history and user collections keep their own capabilities).
  */
 internal fun recommendationMenuEndpoint(videoId: String): FeedMenuEndpoint? {
     if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return null

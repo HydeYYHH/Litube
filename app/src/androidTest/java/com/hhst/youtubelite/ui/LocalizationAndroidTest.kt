@@ -86,7 +86,7 @@ class LocalizationAndroidTest {
             CompositionLocalProvider(LocalConfiguration provides configuration, LocalContext provides context,
                 LocalDensity provides Density(1f, 2f), LocalLayoutDirection provides LayoutDirection.Rtl) {
                 AppTheme {
-                    AboutScreen("LiTube", "3.0.0-devx", {}, false, "", {}, {}, {}, {}, { exports++ })
+                    AboutScreen("LiTube", "3.0.0-devx", {}, emptySet(), emptyMap(), {}, {}, {}, {}, { exports++ })
                 }
             }
         }

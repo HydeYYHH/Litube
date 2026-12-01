@@ -1,21 +1,24 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.datasource
 
 import android.net.Uri
+import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import com.hhst.youtubelite.diagnostics.AppLog
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
-import android.os.SystemClock
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import com.hhst.youtubelite.diagnostics.AppLog
 
 /** Immutable VOD manifests only. Live playlists always bypass this cache. */
 internal class VodManifestCache(private val now: () -> Long = System::currentTimeMillis) {
@@ -41,7 +44,7 @@ internal class VodManifestCache(private val now: () -> Long = System::currentTim
             Thread.currentThread().interrupt()
             throw InterruptedIOException("MANIFEST_JOIN_CANCELLED").apply { initCause(cancelled) }
         }
-        catch (_: java.util.concurrent.ExecutionException) { null }
+        catch (_: ExecutionException) { null }
         AppLog.detail(AppLog.Category.PLAYER, "hls_manifest_join", mapOf(
             "duration_ms" to SystemClock.elapsedRealtime() - began, "reused" to (bytes != null)))
         return Lookup(bytes, SystemClock.elapsedRealtime() - began)

@@ -1,14 +1,13 @@
 package com.hhst.youtubelite.player.engine
 
+import java.security.MessageDigest
+
+
 internal object PlaybackProgress {
     const val SAFE_ZONE_MS = 5_000L
 
     enum class Write { SKIP, SAVE, CLEAR }
 
-    /**
-     * Near start: skip (replay from 0). Mid-roll: save. Near/at end or
-     * [playbackEnded]: clear so a finished video cannot resume mid-roll.
-     */
     fun write(positionMs: Long, durationMs: Long, playbackEnded: Boolean): Write {
         if (playbackEnded) return Write.CLEAR
         if (durationMs > 0 && positionMs >= durationMs - SAFE_ZONE_MS) return Write.CLEAR
@@ -34,7 +33,7 @@ internal object PlaybackProgress {
     }
 
     fun cacheKey(videoId: String, owner: String): String {
-        val identity = java.security.MessageDigest.getInstance("SHA-256")
+        val identity = MessageDigest.getInstance("SHA-256")
             .digest(owner.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
         return "player:progress:$identity:$videoId"
     }

@@ -1,50 +1,86 @@
 @file:OptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
 
+import android.R
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.SurfaceView
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewGroup
 import androidx.annotation.OptIn
-import androidx.media3.common.util.UnstableApi
-import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.media3.common.util.UnstableApi
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.SystemAnimationsRule
+import com.hhst.youtubelite.core.TestJson
+import com.hhst.youtubelite.core.PhoneWindow
+import com.hhst.youtubelite.home.HomeActivity
+import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.search.SearchResultsActivity
+import com.hhst.youtubelite.watch.WatchActivity
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.After
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.Before
 
-/**
- * Vertical fullscreen swipe via real motion events against a real WatchActivity: the same SurfaceView
- * and prepared media survive both ways, the picture follows the finger, and a reversed or short drag cancels.
- */
 class WatchFullscreenSwipeAndroidTest {
+    @get:Rule val systemAnimations = SystemAnimationsRule()
+    @Before fun usePhoneWindow() = PhoneWindow.enter()
+    @After fun restoreWindow() = PhoneWindow.exit()
 
-    private fun windowBounds(fixture: OfflineWatchFixture): androidx.compose.ui.geometry.Rect {
+    private fun taggedBounds(view: View, tag: String): ComposeRect? {
         fun node(root: SemanticsNode): SemanticsNode? =
-            if (root.config.getOrNull(SemanticsProperties.TestTag) == "player-window") root
+            if (root.config.getOrNull(SemanticsProperties.TestTag) == tag) root
             else root.children.firstNotNullOfOrNull(::node)
-        fun find(view: android.view.View): SemanticsNode? {
+        fun find(view: View): SemanticsNode? {
             val owner = runCatching { view.javaClass.getMethod("getSemanticsOwner").invoke(view) as SemanticsOwner }.getOrNull()
             owner?.let { node(it.rootSemanticsNode) }?.let { return it }
-            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+            if (view is ViewGroup) for (i in 0 until view.childCount) {
                 find(view.getChildAt(i))?.let { return it }
             }
             return null
         }
-        var bounds: androidx.compose.ui.geometry.Rect? = null
-        val read = { bounds = find(fixture.activity.window.decorView)?.boundsInWindow }
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) read()
+        val found = find(view) ?: return null
+        // boundsInWindow clips a partly off-screen drag and changes its center; measure the
+        // window's full layout rectangle instead.
+        if (tag == "player-window") {
+            val position = found.positionInWindow
+            return ComposeRect(position.x, position.y,
+                position.x + found.size.width, position.y + found.size.height)
+        }
+        return found.boundsInWindow
+    }
+
+    private fun windowBounds(fixture: OfflineWatchFixture): ComposeRect {
+        var bounds: ComposeRect? = null
+        val read = { bounds = taggedBounds(fixture.activity.window.decorView, "player-window") }
+        if (Looper.myLooper() == Looper.getMainLooper()) read()
         else fixture.instrumentation.runOnMainSync { read() }
         return requireNotNull(bounds) { "Player window semantics are unavailable" }
     }
@@ -79,7 +115,7 @@ class WatchFullscreenSwipeAndroidTest {
 
     private fun shell(command: String): String {
         val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-        return android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString() }
+        return ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString() }
     }
 
     /** Auto-rotate would let the emulator's flat orientation sensor auto-enter fullscreen. */
@@ -120,8 +156,8 @@ class WatchFullscreenSwipeAndroidTest {
             val preparesAtStart = engine.mediaPrepareCount
             val positionAtStart = model.positionState.value
 
-            // Chrome (center controls, time bar) covers the vertical middle of an embedded 16:9 player,
-            // so it is hidden first; swiping with hidden chrome is the primary real-world path.
+            // Chrome covers the vertical middle of an embedded 16:9 player; hidden first —
+            // swiping with hidden chrome is the primary real-world path.
             hideChrome(fixture)
             val startX = embedded.centerX().toFloat()
             val startY = embedded.centerY().toFloat()
@@ -159,6 +195,7 @@ class WatchFullscreenSwipeAndroidTest {
             assertSame("Fullscreen must reuse the embedded SurfaceView", embeddedSurface, fixture.surface())
             assertEquals("Fullscreen must retain the decoder buffer", embeddedBuffer, embeddedSurface.holder.surfaceFrame)
             assertEquals("A swipe transition must not re-prepare media", preparesAtStart, engine.mediaPrepareCount)
+            fixture.await("Playback must resume after the landscape layout settles") { model.uiState.value.isPlaying }
             assertTrue(model.uiState.value.isPlaying)
             val landscape = surfaceBounds(fixture)!!
             val positionAfterRotation = model.positionState.value
@@ -187,7 +224,7 @@ class WatchFullscreenSwipeAndroidTest {
 
             hideChrome(fixture)
             DeviceEvidence.captureScene("watch-fullscreen-before-exit")
-            DeviceEvidence.writeJson("watch-fullscreen-exit-geometry.json", com.hhst.youtubelite.core.TestJson.any(mapOf(
+            DeviceEvidence.writeJson("watch-fullscreen-exit-geometry.json", TestJson.any(mapOf(
                 "surface" to surfaceBounds(fixture).toString(), "previousSurface" to landscape.toString(),
                 "frame" to windowBounds(fixture).toString(), "x" to cancelX, "y" to cancelStartY,
                 "width" to activity.resources.displayMetrics.widthPixels, "height" to activity.resources.displayMetrics.heightPixels,
@@ -199,7 +236,7 @@ class WatchFullscreenSwipeAndroidTest {
             assertEquals(Configuration.ORIENTATION_LANDSCAPE, activity.resources.configuration.orientation)
             fixture.await {
                 val bounds = surfaceBounds(fixture)
-                bounds != null && kotlin.math.abs(bounds.height() - (bounds.width() * 9 / 16)) < 40
+                bounds != null && abs(bounds.height() - (bounds.width() * 9 / 16)) < 40
             }
             assertSame(embeddedSurface, fixture.surface())
             assertEquals("Exit must not re-prepare either", preparesAtStart, engine.mediaPrepareCount)
@@ -247,20 +284,25 @@ class WatchFullscreenSwipeAndroidTest {
             val startX = embedded.centerX().toFloat()
             val startY = embedded.centerY().toFloat()
             swipe(fixture, startX, startY, startY - 20f * fixture.activity.resources.displayMetrics.density, 8, 60)
-            Thread.sleep(600)
-            fixture.await { !fixture.model.uiState.value.fullscreen }
+            fixture.await("Cancelled swipe must settle to the original Surface bounds") {
+                !fixture.model.uiState.value.fullscreen && surfaceBounds(fixture) == embedded
+            }
             assertEquals(embedded, surfaceBounds(fixture))
             assertSame(surface, fixture.surface())
             assertEquals(prepares, fixture.engine.mediaPrepareCount)
         }
     }
 
-    @Test fun centerDownwardDragReturnsToTheSourceAndRestoresWithoutPreparingAgain() = withAutoRotateOff {
+    @Test fun centerDownwardDragReturnsToTheSourceAndRestoresWithoutPreparingAgain() = assertDownwardMiniDrag(100f)
+
+    @Test fun leftDownwardDragFollowsTheFingerAndRestoresWithoutPreparingAgain() = assertDownwardMiniDrag(-100f)
+
+    private fun assertDownwardMiniDrag(horizontal: Float) = withAutoRotateOff {
         OfflineWatchFixture("swipeMini01").use { fixture ->
-            val sourceIntent = android.content.Intent(fixture.app, com.hhst.youtubelite.home.HomeActivity::class.java)
+            val sourceIntent = Intent(fixture.app, HomeActivity::class.java)
                 .putExtra("playback_test", true)
-            androidx.test.core.app.ActivityScenario.launch<com.hhst.youtubelite.home.HomeActivity>(sourceIntent).use { source ->
-                lateinit var sourceActivity: com.hhst.youtubelite.home.HomeActivity
+            ActivityScenario.launch<HomeActivity>(sourceIntent).use { source ->
+                lateinit var sourceActivity: HomeActivity
                 source.onActivity { sourceActivity = it }
                 fixture.launch(source = sourceActivity)
                 val model = fixture.model
@@ -282,6 +324,7 @@ class WatchFullscreenSwipeAndroidTest {
                 val startX = embedded.centerX().toFloat()
                 val startY = embedded.centerY().toFloat()
                 val endY = startY + fixture.activity.resources.displayMetrics.heightPixels * 0.20f
+                val endX = startX + horizontal
                 val downTime = SystemClock.uptimeMillis()
                 var halfwayWidth = embedded.width()
                 var halfwayCenterY = embedded.exactCenterY()
@@ -289,7 +332,7 @@ class WatchFullscreenSwipeAndroidTest {
                     downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0))
                 for (i in 1..12) {
                     fixture.instrumentation.sendPointerSync(MotionEvent.obtain(downTime, SystemClock.uptimeMillis(),
-                        MotionEvent.ACTION_MOVE, startX, startY + (endY - startY) * i / 12, 0))
+                        MotionEvent.ACTION_MOVE, startX + horizontal * i / 12, startY + (endY - startY) * i / 12, 0))
                     Thread.sleep(40)
                     if (i == 6) {
                         val frame = windowBounds(fixture)
@@ -306,15 +349,17 @@ class WatchFullscreenSwipeAndroidTest {
                 val pictureTravel = held.center.y - embeddedWindow.center.y
                 assertTrue("The picture progressively follows the drag", held.center.y > halfwayCenterY)
                 assertEquals("The picture stays under the finger", fingerTravel, pictureTravel, 2f)
+                assertEquals("The picture follows horizontal travel", horizontal,
+                    held.center.x - embeddedWindow.center.x, 2f)
                 assertSame(originalSurface, fixture.surface())
                 assertEquals(prepares, fixture.engine.mediaPrepareCount)
                 assertTrue(held.top > embedded.top)
                 fixture.instrumentation.sendPointerSync(MotionEvent.obtain(
-                    downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, startX, endY, 0))
+                    downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, endX, endY, 0))
                 fixture.await { model.uiState.value.mini && originalHost.isFinishing && sourceActivity.hasWindowFocus() }
-                fun sourceSurface(view: android.view.View): SurfaceView? {
+                fun sourceSurface(view: View): SurfaceView? {
                     if (view is SurfaceView && view.isShown) return view
-                    if (view is android.view.ViewGroup) for (index in 0 until view.childCount) {
+                    if (view is ViewGroup) for (index in 0 until view.childCount) {
                         sourceSurface(view.getChildAt(index))?.let { return it }
                     }
                     return null
@@ -322,10 +367,10 @@ class WatchFullscreenSwipeAndroidTest {
                 fixture.await { sourceSurface(sourceActivity.window.decorView) != null }
                 assertTrue(model.uiState.value.isPlaying)
                 assertEquals(prepares, fixture.engine.mediaPrepareCount)
-                val monitor = fixture.instrumentation.addMonitor(com.hhst.youtubelite.watch.WatchActivity::class.java.name, null, false)
+                val monitor = fixture.instrumentation.addMonitor(WatchActivity::class.java.name, null, false)
                 try {
                     fixture.instrumentation.runOnMainSync { model.onMiniRestore() }
-                    fixture.activity = requireNotNull(monitor.waitForActivityWithTimeout(10_000)) as com.hhst.youtubelite.watch.WatchActivity
+                    fixture.activity = requireNotNull(monitor.waitForActivityWithTimeout(10_000)) as WatchActivity
                 } finally { fixture.instrumentation.removeMonitor(monitor) }
                 fixture.await { !model.uiState.value.mini && surfaceBounds(fixture) == embedded }
                 assertTrue(model.uiState.value.isPlaying)
@@ -334,50 +379,85 @@ class WatchFullscreenSwipeAndroidTest {
         }
     }
 
-    @Test fun restoredWatchRevealsTheCurrentBrowsePageAndKeepsItsVideoBufferThroughSettle() = withAutoRotateOff {
+    @Test fun restoredWatchRevealsTheCurrentBrowsePageAndKeepsItsVideoBufferThroughSettle() {
+        repeat(3) { assertRestoredWatchHandoff() }
+    }
+
+    private fun assertRestoredWatchHandoff() = withAutoRotateOff {
         OfflineWatchFixture("miniRoute01").use { fixture ->
-            val homeIntent = android.content.Intent(fixture.app, com.hhst.youtubelite.home.HomeActivity::class.java)
+            val homeIntent = Intent(fixture.app, HomeActivity::class.java)
                 .putExtra("playback_test", true)
-            androidx.test.core.app.ActivityScenario.launch<com.hhst.youtubelite.home.HomeActivity>(homeIntent).use { home ->
-                lateinit var homeActivity: com.hhst.youtubelite.home.HomeActivity
+            ActivityScenario.launch<HomeActivity>(homeIntent).use { home ->
+                lateinit var homeActivity: HomeActivity
                 home.onActivity { homeActivity = it }
                 fixture.launch(source = homeActivity)
                 val watch = fixture.activity
                 val prepares = fixture.engine.mediaPrepareCount
                 val monitor = fixture.instrumentation.addMonitor(
-                    com.hhst.youtubelite.search.SearchResultsActivity::class.java.name, null, false)
+                    SearchResultsActivity::class.java.name, null, false)
                 val browse = try {
                     fixture.instrumentation.runOnMainSync {
-                        watch.startActivity(com.hhst.youtubelite.search.SearchResultsActivity.intent(watch, "mini return")
+                        watch.startActivity(SearchResultsActivity.intent(watch, "mini return")
                             .putExtra("playback_test", true))
                     }
-                    requireNotNull(monitor.waitForActivityWithTimeout(10_000)) as com.hhst.youtubelite.search.SearchResultsActivity
+                    requireNotNull(monitor.waitForActivityWithTimeout(10_000)) as SearchResultsActivity
                 } finally { fixture.instrumentation.removeMonitor(monitor) }
                 try {
                     fixture.await { browse.hasWindowFocus() && fixture.model.uiState.value.mini && fixture.engine.snapshot.value.firstFrameRendered }
-                    // A distinctive browse background makes an old Home snapshot,
-                    // a duplicate mini window, or a blank handoff observable.
-                    val markerDrawn = java.util.concurrent.CountDownLatch(1)
+                    // A distinctive browse background makes an old snapshot or blank handoff observable.
+                    val markerDrawn = CountDownLatch(1)
                     fixture.instrumentation.runOnMainSync {
-                        val content = browse.findViewById<android.view.ViewGroup>(android.R.id.content)
-                        content.addView(object : android.view.View(browse) {
-                            override fun onDraw(canvas: android.graphics.Canvas) {
+                        val content = browse.findViewById<ViewGroup>(R.id.content)
+                        content.addView(object : View(browse) {
+                            override fun onDraw(canvas: Canvas) {
                                 super.onDraw(canvas)
                                 markerDrawn.countDown()
                             }
-                        }.apply { setBackgroundColor(android.graphics.Color.GREEN) },
-                            content.childCount - 1, android.view.ViewGroup.LayoutParams(-1, -1))
+                        }.apply { setBackgroundColor(Color.GREEN) },
+                            content.childCount - 1, ViewGroup.LayoutParams(-1, -1))
                     }
                     assertTrue("The current browse backdrop must draw before restoring Watch",
-                        markerDrawn.await(25, java.util.concurrent.TimeUnit.SECONDS))
+                        markerDrawn.await(25, TimeUnit.SECONDS))
                     fixture.instrumentation.runOnMainSync { fixture.model.onMiniRestore() }
                     fixture.await { watch.hasWindowFocus() && !fixture.model.uiState.value.mini && fixture.engine.snapshot.value.firstFrameRendered }
                     assertSame("Restore reuses the existing WatchActivity below browse", watch, fixture.activity)
-                    val backdrop = requireNotNull(com.hhst.youtubelite.navigation.WatchTransition.backdrop)
-                    assertEquals(android.graphics.Color.GREEN, backdrop.getPixel(backdrop.width / 2, backdrop.height / 2))
                     Thread.sleep(350)
                     hideChrome(fixture)
                     val originalSurface = requireNotNull(fixture.surface())
+                    fixture.await("The restored Watch surface must own a decoded frame before dragging") {
+                        fixture.model.hasRenderedFrame(originalSurface)
+                    }
+                    // A decoder callback may precede the Surface buffer's publication; establish
+                    // the blue fixture picture before measuring its preservation.
+                    val bufferDeadline = SystemClock.elapsedRealtime() + 25_000
+                    var decodedBlue = false
+                    var lastProbeStatus = -1
+                    var lastProbePixel = 0
+                    while (!decodedBlue && SystemClock.elapsedRealtime() < bufferDeadline) {
+                        val probe = Bitmap.createBitmap(originalSurface.width, originalSurface.height, Bitmap.Config.ARGB_8888)
+                        val copied = CountDownLatch(1)
+                        var status = -1
+                        PixelCopy.request(originalSurface, probe, {
+                            status = it
+                            copied.countDown()
+                        }, Handler(Looper.getMainLooper()))
+                        assertTrue("Source readback must complete", copied.await(2, TimeUnit.SECONDS))
+                        val pixel = probe.getPixel(probe.width / 4, (probe.height * .45f).toInt())
+                        lastProbeStatus = status
+                        lastProbePixel = pixel
+                        decodedBlue = status == PixelCopy.SUCCESS && Color.alpha(pixel) > 0 &&
+                            Color.blue(pixel) > 60 && Color.green(pixel) < 40
+                        if (!decodedBlue && SystemClock.elapsedRealtime() >= bufferDeadline) {
+                            File(fixture.app.getExternalFilesDir(null), "mini-restored-source-buffer.png").outputStream().use {
+                                probe.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
+                            DeviceEvidence.captureScene("mini-restored-source-before-drag")
+                        }
+                        probe.recycle()
+                        if (!decodedBlue) Thread.sleep(16)
+                    }
+                    assertTrue("The restored source must present the decoded blue picture before dragging " +
+                        "(copy=$lastProbeStatus, pixel=$lastProbePixel)", decodedBlue)
                     val bufferSize = Rect(originalSurface.holder.surfaceFrame)
                     assertTrue("The decoded buffer must be ready before dragging", bufferSize.width() > 0 && bufferSize.height() > 0)
                     val embedded = windowBounds(fixture)
@@ -393,29 +473,46 @@ class WatchFullscreenSwipeAndroidTest {
                     }
                     val screenshot = fixture.instrumentation.uiAutomation.takeScreenshot()
                     val backgroundPixel = screenshot.getPixel(20, screenshot.height / 2)
-                    assertTrue("Drag must reveal the current green browse page", android.graphics.Color.green(backgroundPixel) > 150)
+                    assertTrue("Drag must reveal the current green browse page", Color.green(backgroundPixel) > 150)
                     screenshot.recycle()
                     assertSame(originalSurface, fixture.surface())
                     assertEquals("Dragging must preserve the video buffer size", bufferSize, Rect(originalSurface.holder.surfaceFrame))
                     DeviceEvidence.captureScene("mini-current-browse-held")
                     fixture.instrumentation.sendPointerSync(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, endY, 0))
+                    fixture.instrumentation.runOnMainSync {
+                        assertFalse("The destination must not receive mini mode before the live collapse is captured",
+                            fixture.model.uiState.value.mini)
+                        assertTrue("The outgoing Surface must still own decoder output after the swipe commits",
+                            fixture.model.surfaceClaim(originalSurface) != null)
+                    }
                     fixture.await { watch.isFinishing }
                     repeat(5) {
-                        val bounds = requireNotNull(com.hhst.youtubelite.navigation.WatchTransition.miniBounds)
+                        var before: ComposeRect? = null
+                        fixture.instrumentation.runOnMainSync { before = WatchTransition.miniBounds }
                         val screen = fixture.instrumentation.uiAutomation.takeScreenshot()
-                        java.io.File(fixture.app.getExternalFilesDir(null), "mini-handoff-$it.png").outputStream().use {
-                            screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-                        }
-                        val pixel = screen.getPixel((bounds.left + bounds.width * .25f).toInt(),
-                            (bounds.top + bounds.height * .45f).toInt())
+                        var after: ComposeRect? = null
+                        fixture.instrumentation.runOnMainSync { after = WatchTransition.miniBounds }
+                        // Browse can re-dock the mini as its inset publishes; screenshot and Compose
+                        // layout do not share a frame — sample inside both observed windows, never
+                        // an old window's exposed edge.
+                        val first = requireNotNull(before)
+                        val last = requireNotNull(after)
+                        val overlap = ComposeRect(maxOf(first.left, last.left), maxOf(first.top, last.top),
+                            minOf(first.right, last.right), minOf(first.bottom, last.bottom))
+                        assertTrue("Handoff windows must overlap (sample=$it, before=$first, after=$last)",
+                            overlap.width > 0 && overlap.height > 0)
+                        val pixel = screen.getPixel((overlap.left + overlap.width * .25f).toInt(),
+                            (overlap.top + overlap.height * .45f).toInt())
                         screen.recycle()
                         assertTrue("The blue decoded picture must cover the activity handoff (sample=$it, pixel=$pixel)",
-                            android.graphics.Color.blue(pixel) > 60 && android.graphics.Color.green(pixel) < 40)
+                            Color.blue(pixel) > 60 && Color.green(pixel) < 40)
                         Thread.sleep(20)
                     }
                     fixture.await { watch.isFinishing && browse.hasWindowFocus() && fixture.engine.snapshot.value.firstFrameRendered }
-                    val frame = requireNotNull(com.hhst.youtubelite.navigation.WatchTransition.videoFrame)
+                    val frame = requireNotNull(WatchTransition.videoFrame)
                     assertEquals(fixture.id, frame.videoId)
+                    assertSame("Handoff captures the outgoing Watch host, even if browse claims output first",
+                        originalSurface, frame.source.get())
                     assertEquals("Settling must preserve the source buffer until handoff", bufferSize,
                         frame.source.get()?.holder?.surfaceFrame?.let { Rect(it) })
                     assertEquals(prepares, fixture.engine.mediaPrepareCount)
@@ -480,6 +577,8 @@ class WatchFullscreenSwipeAndroidTest {
             val held = windowBounds(fixture)
             assertTrue("Content pull expands the container with the finger", held.height > embeddedWindow.height)
             assertTrue("Content pull has not reached fullscreen mid-drag", held.height < windowHeight)
+            assertTrue("The content pull meets firm resistance before release",
+                (held.height - embeddedWindow.height) / (windowHeight - embeddedWindow.height) < .16f)
             assertTrue("The container top moves toward the fullscreen edge", held.top <= embeddedWindow.top)
             assertFalse(fixture.model.uiState.value.fullscreen)
             fixture.instrumentation.sendPointerSync(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, endY, 0))

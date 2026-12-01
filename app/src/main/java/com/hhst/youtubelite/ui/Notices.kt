@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.ui
 
+import android.R as AndroidR
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -28,6 +29,6 @@ private fun Activity.showFailureReport(notice: AppNotice.Failure) {
             showMessage(getString(R.string.copy_all))
             target.dismiss()
         }
-        .setNegativeButton(android.R.string.cancel, null)
+        .setNegativeButton(AndroidR.string.cancel, null)
         .show()
 }

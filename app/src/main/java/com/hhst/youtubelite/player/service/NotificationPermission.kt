@@ -7,7 +7,6 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 
-/** Runtime grant for the playback notification on API 33+. */
 object NotificationPermission {
     fun requestIfNeeded(activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return

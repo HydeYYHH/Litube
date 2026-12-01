@@ -2,7 +2,10 @@ package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.watch.domain.RelatedPage
 import com.hhst.youtubelite.watch.domain.WatchPage
+import com.hhst.youtubelite.watch.domain.WatchRelated
 import com.hhst.youtubelite.watch.domain.WatchRepository
+import com.hhst.youtubelite.watch.domain.WatchVideo
+import com.hhst.youtubelite.watch.domain.WatchVideoMenuAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,8 +34,8 @@ class CachedWatchRepository(
 
     override suspend fun watch(videoId: String): WatchPage = read(videoId, fresh = false)
     override suspend fun watchFresh(videoId: String): WatchPage = read(videoId, fresh = true)
-    override suspend fun menu(video: com.hhst.youtubelite.watch.domain.WatchRelated) = delegate.menu(video)
-    override suspend fun feedback(video: com.hhst.youtubelite.watch.domain.WatchRelated, action: com.hhst.youtubelite.watch.domain.WatchVideoMenuAction) {
+    override suspend fun menu(video: WatchRelated) = delegate.menu(video)
+    override suspend fun feedback(video: WatchRelated, action: WatchVideoMenuAction) {
         delegate.feedback(video, action)
         clearMemory()
     }
@@ -41,6 +44,31 @@ class CachedWatchRepository(
         cache.clear()
         inFlight.clear()
     }
+
+    /** Patches a cached watch page in place so likes/subscribes never force a full /next reload. */
+    fun patchVideo(videoId: String, transform: (WatchVideo) -> WatchVideo) =
+        synchronized(lock) {
+            val currentIdentity = identity()
+            val key = Key(currentIdentity, videoId)
+            cache[key]?.let { entry ->
+                cache[key] = entry.copy(page = entry.page.copy(video = transform(entry.page.video)))
+            }
+        }
+
+    fun patchChannelSubscription(channelId: String, subscribed: Boolean) =
+        synchronized(lock) {
+            val currentIdentity = identity()
+            val entries = cache.entries.toList()
+            for ((key, entry) in entries) {
+                if (key.identity != currentIdentity) continue
+                val cachedChannel = entry.page.video.channelId
+                if (cachedChannel == channelId) {
+                    cache[key] = entry.copy(page = entry.page.copy(video = entry.page.video.copy(subscribed = subscribed)))
+                } else if (cachedChannel.isBlank()) {
+                    cache.remove(key)
+                }
+            }
+        }
 
     private suspend fun read(videoId: String, fresh: Boolean): WatchPage {
         val key = Key(identity(), videoId)

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import com.hhst.youtubelite.downloader.core.DownloadShareParser
 import com.hhst.youtubelite.home.HomeActivity
+import com.hhst.youtubelite.ui.NavigationTransitions
 
 /** External playback does not need to initialize the home feed first. */
 class ContentLinkActivity : Activity() {
@@ -14,15 +15,21 @@ class ContentLinkActivity : Activity() {
             DownloadShareParser.extractUrl(intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT))
         } else null
         val link = url?.let(ContentLink::parse)
-        if (link is ContentLink.Video || link is ContentLink.Short) {
+        if (link is ContentLink.Video || link is ContentLink.Short || link is ContentLink.Music) {
             val destination = link.intent(this)
             if (isTaskRoot) {
-                startActivities(arrayOf(Intent(this, HomeActivity::class.java)
-                    .putExtra(HomeActivity.EXTRA_DEFER_HOME, true), destination))
-            } else startActivity(destination)
+                startActivities(
+                    arrayOf(Intent(this, HomeActivity::class.java)
+                        .putExtra(HomeActivity.EXTRA_DEFER_HOME, true), destination),
+                    NavigationTransitions.openOptions(this, destination),
+                )
+            } else {
+                startActivity(destination, NavigationTransitions.openOptions(this, destination))
+            }
         } else {
-            startActivity(Intent(intent).setClass(this, HomeActivity::class.java))
+            val home = Intent(intent).setClass(this, HomeActivity::class.java)
+            startActivity(home, NavigationTransitions.openOptions(this, home))
         }
-        finish()
+        NavigationTransitions.finishInstant(this) { super.finish() }
     }
 }

@@ -5,23 +5,26 @@ import android.content.Intent
 import android.net.TrafficStats
 import android.os.Process
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.KeyEvent
 import android.webkit.WebView
+import android.widget.TextView
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.App
 import com.hhst.youtubelite.home.data.HomeScenario
 import com.hhst.youtubelite.home.domain.*
+import com.hhst.youtubelite.ui.showMessage
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -45,9 +48,8 @@ class HomeScreenAndroidTest {
     }
 
     @Test fun firstVisitIsNativeAndDoesNotStartNetworkingOrLegacyRuntime() {
-        // A previous suite class may have started the media runtime in this shared process;
-        // the contract is that opening this page does not start it, and first-visit traffic
-        // stays zero when the runtime is genuinely cold.
+        // A previous suite class may have started the media runtime in this shared process; the
+        // contract: opening this page never starts it, and first-visit traffic stays zero when cold.
         val runtimeStartedBefore = (ApplicationProvider.getApplicationContext<Context>() as App).mediaRuntimeStarted
         val sent = TrafficStats.getUidTxBytes(Process.myUid())
         val received = TrafficStats.getUidRxBytes(Process.myUid())
@@ -84,6 +86,33 @@ class HomeScreenAndroidTest {
         compose.onNodeWithTag("search-input").assertTextEquals("nature")
     }
 
+    @Test fun horizontalContentSwipeSwitchesToMusicAndBackToHome() {
+        launch()
+        compose.onNodeWithTag("home-screen").performTouchInput {
+            swipe(Offset(width * 0.8f, height * 0.52f), Offset(width * 0.2f, height * 0.52f))
+        }
+        compose.waitUntil(20_000) {
+            runCatching { compose.onAllNodesWithTag("music-topbar").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
+        }
+        compose.onNodeWithTag("music-topbar").performTouchInput {
+            swipe(Offset(width * 0.4f, height * 0.5f), Offset(width * 0.8f, height * 0.5f))
+        }
+        compose.waitUntil(20_000) {
+            runCatching { compose.onAllNodesWithTag("home-screen").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
+        }
+        compose.onNodeWithTag("home-empty").assertIsDisplayed()
+    }
+
+    @Test fun transientMessagesUseTextWithoutAnIcon() {
+        launch().onActivity { activity ->
+            activity.showMessage("Fixture message")
+            val overlay = activity.window.decorView.findViewWithTag<TextView>("transient-message")
+            assertEquals("Fixture message", overlay.text.toString())
+            assertTrue(overlay.compoundDrawables.all { it == null })
+            assertTrue(overlay.compoundDrawablesRelative.all { it == null })
+        }
+    }
+
     @Test fun searchQueryAndOverlaySurviveActivityRecreation() {
         val host = launch()
         compose.onAllNodesWithContentDescription("Search YouTube").onFirst().performClick()
@@ -103,7 +132,6 @@ class HomeScreenAndroidTest {
         host.onActivity { assertNull(it.lastNavigationRequest) }
         compose.onNodeWithTag("suggestion-0").performClick()
         host.onActivity { assertEquals(HomeNavigationRequest.Search("nature documentary"), it.lastNavigationRequest) }
-        // Submitting opens the local results page; it never invents home feed content.
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("search-results").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("search-query").assertTextEquals("nature documentary")
         compose.onNodeWithContentDescription("Back").performClick()
@@ -149,7 +177,7 @@ class HomeScreenAndroidTest {
             runCatching { compose.onAllNodesWithTag("video-menu").fetchSemanticsNodes().isEmpty() }.getOrDefault(false)
         }
         open()
-        compose.onNodeWithTag("home-screen").performTouchInput { click(androidx.compose.ui.geometry.Offset(10f, 10f)) }
+        compose.onNodeWithTag("home-screen").performTouchInput { click(Offset(10f, 10f)) }
         awaitClosed()
         open()
         compose.onNodeWithTag("menu-handle").performTouchInput { swipe(center, center.copy(y = center.y + 20.dp.toPx()), 300) }

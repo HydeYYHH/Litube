@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.data.media
 
+import com.hhst.youtubelite.watch.chat.liveChatTarget
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
@@ -14,6 +15,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -127,6 +129,14 @@ class MediaWatchRepositoryTest {
         assertEquals(2, interceptor.maxInFlight)
     }
 
+    @Test fun anExplicitFreshReadRequestsBothPartsAgain() = runBlocking {
+        val (repository, calls, _, _) = routedClient(mapOf("/next" to (200 to nextPage), "/player" to (200 to playerDetails)))
+        repository.watch("bunny")
+        calls.clear()
+        assertEquals("Big Buck Bunny", repository.watchFresh("bunny").video.title)
+        assertEquals(listOf("next", "player"), calls.map { it.substringAfterLast('/') }.sorted())
+    }
+
     @Test fun aFailedPageReadFailsEvenWhenDetailsSucceed() = runBlocking {
         val (repository, _, _, _) = routedClient(mapOf("/next" to (400 to "{}"), "/player" to (200 to playerDetails)))
         val failure = runCatching { repository.watch("bunny") }.exceptionOrNull()
@@ -140,5 +150,46 @@ class MediaWatchRepositoryTest {
         assertEquals("", page.video.artwork)
         assertEquals(false, page.video.live)
         assertNull(page.video.tracking)
+    }
+
+    @Test fun webAttributedDescriptionSurvivesAnUnavailablePlayerRead() = runBlocking {
+        val body = """{"videoPrimaryInfoRenderer":{"title":{"simpleText":"Video"}},
+            "videoSecondaryInfoRenderer":{"attributedDescription":{"content":"Opening\n0:42 Chapter"}}}"""
+        val (repository, _, _, _) = routedClient(mapOf("/next" to (200 to body), "/player" to (400 to "{}")))
+        assertEquals("Opening\n0:42 Chapter", repository.watch("abcdefghijk").video.description)
+    }
+
+    @Test fun playerShortDescriptionFillsAnAbsentWatchDescription() = runBlocking {
+        val body = """{"videoDetails":{"videoId":"abcdefghijk","title":"Video","shortDescription":"Full description"}}"""
+        val metadata = """{"videoDetails":{"videoId":"abcdefghijk","title":"Watch title"}}"""
+        val (repository, _, _, _) = routedClient(mapOf("/next" to (200 to metadata), "/player" to (200 to body)))
+        assertEquals("Full description", repository.watch("abcdefghijk").video.description)
+    }
+
+    @Test fun aWatchHandleCannotReplaceTheCanonicalLiveBroadcaster() = runBlocking {
+        val canonical = "UC" + "a".repeat(22)
+        val body = """{"videoDetails":{"videoId":"abcdefghijk","title":"Watch title"},
+            "videoSecondaryInfoRenderer":{"owner":{"videoOwnerRenderer":{
+                "title":{"simpleText":"Watch owner"},
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"@watch-owner"}},
+                "subscribeButton":{"subscribeButtonRenderer":{"subscribed":true}}
+            }}},"liveChatRenderer":{"continuations":[{"reloadContinuationData":{"continuation":"chat-key"}}]}}"""
+        val details = """{"videoDetails":{"videoId":"abcdefghijk","channelId":"$canonical","isLive":true}}"""
+        val (repository, _, _, _) = routedClient(mapOf("/next" to (200 to body), "/player" to (200 to details)))
+        val video = repository.watch("abcdefghijk").video
+        assertEquals(canonical, video.channelId)
+        assertEquals("Watch owner", video.channel)
+        assertEquals("Watch title", video.title)
+        assertTrue(video.subscribed)
+        assertNotNull(liveChatTarget(video, true, true, false, false, false)?.messageParams)
+    }
+
+    @Test fun aCanonicalWatchOwnerKeepsPrecedenceOverThePlayerOwner() = runBlocking {
+        val canonical = "UC" + "a".repeat(22)
+        val detailsOwner = "UC" + "b".repeat(22)
+        val body = """{"videoDetails":{"videoId":"abcdefghijk","title":"Watch title","channelId":"$canonical"}}"""
+        val details = """{"videoDetails":{"videoId":"abcdefghijk","channelId":"$detailsOwner","isLive":true}}"""
+        val (repository, _, _, _) = routedClient(mapOf("/next" to (200 to body), "/player" to (200 to details)))
+        assertEquals(canonical, repository.watch("abcdefghijk").video.channelId)
     }
 }

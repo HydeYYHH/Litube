@@ -1,9 +1,15 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.cast
 
 import android.content.ContextWrapper
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import fi.iki.elonen.NanoHTTPD
+import java.io.ByteArrayInputStream
+import java.lang.Long as JavaLong
+import java.net.HttpURLConnection
+import java.net.URL
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertArrayEquals
@@ -12,9 +18,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 class LocalStreamProxyRangeTest {
 
@@ -222,8 +225,8 @@ class LocalStreamProxyRangeTest {
             "maybeBackfillContentLength",
             String::class.java,
             entry.javaClass,
-            java.lang.Long.TYPE,
-            java.lang.Long.TYPE,
+            JavaLong.TYPE,
+            JavaLong.TYPE,
         ).apply { isAccessible = true }
         method.invoke(proxy, "v", entry, chunkStart, resolved)
     }

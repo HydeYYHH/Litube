@@ -13,6 +13,7 @@ import okhttp3.Dns
 
 /** Local receiver traffic must not follow the Internet/VPN route or an unrelated second WLAN. */
 internal object LocalCastNetwork {
+    @Suppress("DEPRECATION")
     fun networks(manager: ConnectivityManager?): List<Network> = manager?.allNetworks.orEmpty().filter { network ->
         manager?.getNetworkCapabilities(network)?.let { capabilities ->
             !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&

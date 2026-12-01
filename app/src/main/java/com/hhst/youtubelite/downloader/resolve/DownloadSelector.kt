@@ -10,8 +10,8 @@ import com.hhst.youtubelite.player.datasource.StreamSelection
 import com.hhst.youtubelite.player.datasource.SubtitleSelection
 
 /**
- * Download stream picks: unlike playback's unbounded [StreamSelection], this layer
- * caps default height at 1080p and refuses gated mux combos and silent language fallbacks.
+ * Download picks: unlike playback's unbounded [StreamSelection], caps default height
+ * at 1080p and refuses gated mux combos and silent language fallbacks.
  */
 object DownloadSelector {
     const val DEFAULT_MAX_HEIGHT = 1080
@@ -29,21 +29,14 @@ object DownloadSelector {
 
         val subtitle = subtitleOutcome(catalog, config)
 
-        val audioPick = when (val audioResult = selectAudio(files, config, catalog.videoId)) {
-            is DownloadSelection.Failed -> return audioResult
-            is DownloadSelection.Ready -> audioResult.plan.audio
-        }
-
         if (config.audioOnly) {
-            val chosen = audioPick ?: return codecUnavailable()
-            if (!DownloadCodecs.comboEnabled(null, chosen.format, audioOnly = true) &&
-                !DownloadCodecs.comboEnabled(chosen.format, null, audioOnly = false)
-            ) {
-                return codecUnavailable()
+            val audio = when (val result = selectAudio(files, config, catalog.videoId)) {
+                is DownloadSelection.Failed -> return result
+                is DownloadSelection.Ready -> result.plan.audio ?: return codecUnavailable()
             }
             return DownloadSelection.Ready(
                 DownloadPlan(
-                    audio = chosen,
+                    audio = audio,
                     subtitle = subtitle.choice,
                     subtitleFailure = subtitle.failure,
                     cover = coverChoice(catalog, config),
@@ -52,28 +45,29 @@ object DownloadSelector {
             )
         }
 
-        val videoPick = when (val videoResult = selectVideo(files, config, catalog.videoId)) {
+        val videoId = catalog.videoId
+        val videoPick = when (val videoResult = selectVideo(files, config, videoId)) {
             is DownloadSelection.Failed -> return videoResult
-            is DownloadSelection.Ready -> videoResult
+            is DownloadSelection.Ready -> videoResult.plan
         }
-        val video = videoPick.plan.video
-        val muxed = videoPick.plan.muxed
-        val audio = audioPick
-
-        val comboOk = when {
-            video != null && audio != null ->
-                DownloadCodecs.comboEnabled(video.format, audio.format, audioOnly = false)
-            muxed != null ->
-                DownloadCodecs.comboEnabled(muxed.format, null, audioOnly = false)
-            else -> false
+        val media = if (videoPick.muxed != null) videoPick else {
+            val video = videoPick.video ?: return codecUnavailable()
+            val audioFiles = files.filter { it.audioOnly }
+            val audioResult = if (audioFiles.isEmpty()) codecUnavailable() else selectAudio(audioFiles, config, videoId)
+            val audio = (audioResult as? DownloadSelection.Ready)?.plan?.audio
+            if (audio != null && DownloadCodecs.comboEnabled(video.format, audio.format, audioOnly = false)) {
+                videoPick.copy(audio = audio)
+            } else {
+                // Exact selections and ambiguous audio must remain explicit; a progressive stream can otherwise supply both tracks.
+                val fallback = if (config.videoItagHint == null &&
+                    (audioResult as? DownloadSelection.Failed)?.reason != DownloadUnavailableReason.AUDIO_TRACK_AMBIGUOUS
+                ) pickMuxed(files, config, videoId) else null
+                fallback ?: return (audioResult as? DownloadSelection.Failed ?: codecUnavailable())
+            }
         }
-        if (!comboOk) return codecUnavailable()
 
         return DownloadSelection.Ready(
-            DownloadPlan(
-                video = video,
-                audio = audio.takeIf { muxed == null },
-                muxed = muxed,
+            media.copy(
                 subtitle = subtitle.choice,
                 subtitleFailure = subtitle.failure,
                 cover = coverChoice(catalog, config),
@@ -125,13 +119,14 @@ object DownloadSelector {
     private fun selectVideo(files: List<Format>, config: DownloadConfig, videoId: String): DownloadSelection {
         val hint = config.videoItagHint
         if (hint != null && hint > 0) {
-            // An explicit confirm-sheet itag is an EXACT request: when it is
-            // gone the user must reselect, not silently drop a quality tier.
-            val hinted = files.firstOrNull { it.itag == hint }
+            // An explicit confirm-sheet itag is an EXACT request: when gone the user must reselect.
+            val hinted = files.firstOrNull { it.itag == hint && !it.audioOnly }
             if (hinted != null && DownloadCodecs.videoEnabled(hinted)) {
                 return if (hinted.videoOnly) {
                     DownloadSelection.Ready(DownloadPlan(video = mediaChoice(videoId, hinted)))
                 } else {
+                    if (!DownloadCodecs.comboEnabled(hinted, null, audioOnly = false)) return codecUnavailable()
+                    if (!matchesMuxedTrack(hinted, config)) return unavailableAudio(config.audioTrack)
                     DownloadSelection.Ready(DownloadPlan(muxed = mediaChoice(videoId, hinted)))
                 }
             }
@@ -146,19 +141,26 @@ object DownloadSelector {
         if (chosen != null) {
             return DownloadSelection.Ready(DownloadPlan(video = mediaChoice(videoId, chosen)))
         }
-        val muxedEnabled = files.filter {
-            StreamSelection.isMuxed(it) && DownloadCodecs.videoEnabled(it)
-        }
-        val muxed = pickCappedVideo(muxedEnabled, cap, config.videoQuality)
-        if (muxed != null) {
-            return DownloadSelection.Ready(DownloadPlan(muxed = mediaChoice(videoId, muxed)))
-        }
+        pickMuxed(files, config, videoId)?.let { return DownloadSelection.Ready(it) }
+        if (!config.audioTrack.isNullOrBlank() && files.any { StreamSelection.isMuxed(it) &&
+                DownloadCodecs.comboEnabled(it, null, audioOnly = false) && it.height <= cap })
+            return unavailableAudio(config.audioTrack)
         val gatedExists = files.any { it.videoOnly || StreamSelection.isMuxed(it) }
         return if (gatedExists) codecUnavailable() else fail(
             DownloadUnavailableReason.NO_FILE_STREAMS,
             "no downloadable file streams",
         )
     }
+
+    private fun pickMuxed(files: List<Format>, config: DownloadConfig, videoId: String): DownloadPlan? {
+        val candidates = files.filter { StreamSelection.isMuxed(it) &&
+            DownloadCodecs.comboEnabled(it, null, audioOnly = false) && matchesMuxedTrack(it, config) }
+        return pickCappedVideo(candidates, config.qualityCapHeight(), config.videoQuality)
+            ?.let { DownloadPlan(muxed = mediaChoice(videoId, it)) }
+    }
+
+    private fun matchesMuxedTrack(format: Format, config: DownloadConfig): Boolean =
+        config.audioTrack.isNullOrBlank() || AudioTrackIdentity.matches(format, config.audioTrack)
 
     /** [qualityLabel] is a cap, not a preference, so retries keep the stored quality string. */
     private fun pickCappedVideo(formats: List<Format>, capHeight: Int, qualityLabel: String?): Format? {
@@ -180,10 +182,7 @@ object DownloadSelector {
         val preferred = config.audioTrack
         val chosenGroup = if (!preferred.isNullOrBlank()) {
             pool.filter { AudioTrackIdentity.matches(it, preferred) }.ifEmpty {
-                return fail(
-                    DownloadUnavailableReason.AUDIO_LANGUAGE_UNAVAILABLE,
-                    "audio track $preferred is unavailable",
-                )
+                return unavailableAudio(preferred)
             }
         } else {
             val tracks = pool.groupBy(AudioTrackIdentity::key)
@@ -256,7 +255,7 @@ object DownloadSelector {
 
     private fun coverChoice(catalog: DownloadCatalog, config: DownloadConfig): DownloadSidecarChoice? {
         if (!config.includeCover) return null
-        val url = catalog.thumbnailUrl ?: return null
+        val url = catalog.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return null
         val extension = when {
             url.contains(".webp", ignoreCase = true) -> "webp"
             url.contains(".png", ignoreCase = true) -> "png"
@@ -301,6 +300,11 @@ object DownloadSelector {
     private fun ambiguousAudio() = fail(
         DownloadUnavailableReason.AUDIO_TRACK_AMBIGUOUS,
         "audio track is ambiguous; choose original or a specific track",
+    )
+
+    private fun unavailableAudio(track: String?) = fail(
+        DownloadUnavailableReason.AUDIO_LANGUAGE_UNAVAILABLE,
+        "audio track $track is unavailable",
     )
 
     private fun fail(reason: DownloadUnavailableReason, message: String) =

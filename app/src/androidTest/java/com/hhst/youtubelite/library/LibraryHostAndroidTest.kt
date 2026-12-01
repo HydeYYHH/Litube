@@ -14,6 +14,7 @@ import com.hhst.youtubelite.home.HomeActivity
 import com.hhst.youtubelite.home.data.HomeScenario
 import com.hhst.youtubelite.library.data.LibraryScenario
 import com.hhst.youtubelite.library.domain.HistoryMenuAction
+import com.hhst.youtubelite.library.domain.LibraryAction
 import com.hhst.youtubelite.library.domain.LibraryNavigationRequest
 import org.junit.After
 import org.junit.Assert.*
@@ -68,7 +69,6 @@ class LibraryHostAndroidTest {
         val host = launchYou(signedIn = false)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("you-signed-out").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Don't miss new videos").assertIsDisplayed()
-        // No fake session exists before the typed sign-in request.
         compose.onNodeWithTag("you-library").assertDoesNotExist()
         compose.onNodeWithTag("you-signed-out").assertIsDisplayed()
         compose.onNodeWithText("Sign in").performClick()
@@ -151,7 +151,6 @@ class HistoryHostAndroidTest {
             assertEquals(LibraryNavigationRequest.MenuAction("bunny", HistoryMenuAction.RemoveFromHistory), it.lastNavigationRequest)
         }
         compose.onNodeWithTag("video-menu").assertDoesNotExist()
-        // The typed request never mutates the local history rows.
         compose.onNodeWithTag("history-item-history-bunny").assertIsDisplayed()
     }
 
@@ -165,7 +164,7 @@ class HistoryHostAndroidTest {
         val host = launch(LibraryScenario.Error)
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("history-error").fetchSemanticsNodes().isNotEmpty() }
         host.onActivity {
-            it.historyViewModel.onAction(com.hhst.youtubelite.library.domain.LibraryAction.Retry)
+            it.historyViewModel.onAction(LibraryAction.Retry)
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("history-list").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("history-item-history-bunny").assertIsDisplayed()

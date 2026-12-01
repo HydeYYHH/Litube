@@ -1,8 +1,13 @@
 package com.hhst.youtubelite.channel.domain
 
+import com.hhst.youtubelite.core.VerificationRequired
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.library.domain.PlaylistCollectionPage
+import com.hhst.youtubelite.music.domain.MusicEntry
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import com.hhst.youtubelite.post.domain.ChannelPostsPage
 import com.hhst.youtubelite.post.domain.PostIdentity
 import com.hhst.youtubelite.post.domain.PostMenuAction
-import com.hhst.youtubelite.post.domain.ChannelPostsPage
 import com.hhst.youtubelite.post.domain.PostSummary
 
 data class ChannelProfile(
@@ -13,7 +18,6 @@ data class ChannelProfile(
     val banner: String?,
     val subscribers: String,
     val description: String,
-    val memberBadge: String? = null,
     val links: List<String> = emptyList(),
     val fullDescription: String = description,
     val country: String = "",
@@ -39,12 +43,11 @@ data class ChannelVideo(
 data class ChannelPage(
     val profile: ChannelProfile,
     val videos: List<ChannelVideo>,
-    val playlists: List<com.hhst.youtubelite.playlist.domain.PlaylistSummary> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
     val homeShelves: List<ChannelHomeShelf> = emptyList(),
     val videosNextKey: String? = null,
-    /** The videos tab was not part of the landing read; it loads on demand. */
+    /** Not part of the landing read; loads on demand. */
     val videosDeferred: Boolean = false,
-    /** The playlists tab was not part of the landing read; it loads on demand. */
     val playlistsDeferred: Boolean = false,
     /** Landing-page endpoints, scoped by the repository to this page's session. */
     val readReference: ChannelReadReference? = null,
@@ -56,7 +59,7 @@ interface ChannelReadReference
 data class ChannelVideosPage(val videos: List<ChannelVideo>, val nextKey: String?)
 
 data class ChannelHomeShelf(val title: String, val description: String = "", val videos: List<ChannelVideo> = emptyList(),
-    val playlists: List<com.hhst.youtubelite.playlist.domain.PlaylistSummary> = emptyList())
+    val playlists: List<PlaylistSummary> = emptyList())
 
 data class ChannelShort(
     val id: String,
@@ -90,7 +93,12 @@ data class ChannelLivePage(
 
 data class ChannelShortsPage(val shorts: List<ChannelShort>, val nextKey: String? = null)
 
-data class ChannelSearchResults(val videos: List<ChannelVideo>, val nextKey: String? = null)
+data class ChannelSearchResults(
+    val videos: List<ChannelVideo>,
+    val nextKey: String? = null,
+    val playlists: List<PlaylistSummary> = emptyList(),
+    val music: List<MusicEntry> = emptyList(),
+)
 
 interface ChannelRepository {
     suspend fun channel(channelId: String): ChannelPage
@@ -109,15 +117,17 @@ interface ChannelRepository {
 
     suspend fun posts(channelId: String): ChannelPostsPage
 
-    /** The playlists tab, read on demand so it never blocks the first paint. */
-    suspend fun playlists(channelId: String): com.hhst.youtubelite.library.domain.PlaylistCollectionPage =
-        com.hhst.youtubelite.library.domain.PlaylistCollectionPage(emptyList())
+    suspend fun posts(channelId: String, opened: ChannelPage): ChannelPostsPage = posts(channelId)
 
-    suspend fun playlists(channelId: String, opened: ChannelPage): com.hhst.youtubelite.library.domain.PlaylistCollectionPage =
+    /** The playlists tab, read on demand so it never blocks the first paint. */
+    suspend fun playlists(channelId: String): PlaylistCollectionPage =
+        PlaylistCollectionPage(emptyList())
+
+    suspend fun playlists(channelId: String, opened: ChannelPage): PlaylistCollectionPage =
         playlists(channelId)
 
-    suspend fun playlistsNext(channelId: String, cursor: String): com.hhst.youtubelite.library.domain.PlaylistCollectionPage =
-        com.hhst.youtubelite.library.domain.PlaylistCollectionPage(emptyList())
+    suspend fun playlistsNext(channelId: String, cursor: String): PlaylistCollectionPage =
+        PlaylistCollectionPage(emptyList())
 
     suspend fun postsNext(channelId: String, cursor: String): ChannelPostsPage = ChannelPostsPage(emptyList())
 
@@ -125,6 +135,12 @@ interface ChannelRepository {
     val serverSearch: Boolean get() = false
 
     suspend fun searchVideos(channelId: String, query: String): ChannelSearchResults = ChannelSearchResults(emptyList())
+
+    suspend fun searchVideos(channelId: String, query: String, opened: ChannelPage): ChannelSearchResults =
+        searchVideos(channelId, query)
+
+    suspend fun searchMusic(channelId: String, query: String, opened: ChannelPage? = null): List<MusicEntry> =
+        emptyList()
 
     suspend fun searchNext(channelId: String, cursor: String): ChannelSearchResults = ChannelSearchResults(emptyList())
 
@@ -185,29 +201,33 @@ data class ChannelUiState(
     /** First-read state of a deferred videos tab; Ready means page.videos is populated. */
     val videosTab: ChannelSection<Unit> = ChannelSection.Ready(Unit),
     /** The playlists tab; Ready carries the rows, Loading/Failed are tab-local. */
-    val playlists: ChannelSection<List<com.hhst.youtubelite.playlist.domain.PlaylistSummary>> = ChannelSection.Loading,
+    val playlists: ChannelSection<List<PlaylistSummary>> = ChannelSection.Loading,
     val shortsNextKey: String? = null,
     val liveNextKey: String? = null,
     val postsNextKey: String? = null,
     val searchNextKey: String? = null,
     val playlistsNextKey: String? = null,
-    val shortsAppend: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
-    val liveAppend: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
-    val postsAppend: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
-    val searchAppend: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
-    val playlistsAppend: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    val shortsAppend: AppendState = AppendState.Idle,
+    val liveAppend: AppendState = AppendState.Idle,
+    val postsAppend: AppendState = AppendState.Idle,
+    val searchAppend: AppendState = AppendState.Idle,
+    val playlistsAppend: AppendState = AppendState.Idle,
     val shortsSort: ChannelSortOption = ChannelSortOption.Latest,
     val liveSort: ChannelSortOption = ChannelSortOption.Latest,
     val expandedPosts: Set<String> = emptySet(),
     val subscribePending: Boolean = false,
     /** Server search results for the Search tab; null while the tab filters the first page locally. */
     val searchResults: ChannelSection<List<ChannelVideo>>? = null,
-    val videosAppend: com.hhst.youtubelite.home.domain.AppendState = com.hhst.youtubelite.home.domain.AppendState.Idle,
+    val searchPlaylists: List<PlaylistSummary> = emptyList(),
+    val searchMusic: List<MusicEntry> = emptyList(),
+    val videosAppend: AppendState = AppendState.Idle,
     /** Production mode: feedback-only menus (section/short/post) hide — their rows need tokens the server never sends. */
     val production: Boolean = false,
     /** Set when a read came back as a `/sorry` traffic challenge; loaded rows stay visible. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
     val signedIn: Boolean = false,
+    val filtered: Boolean = false,
+    val refreshing: Boolean = false,
 ) {
     val isLocalTab: Boolean
         get() = selectedTab in listOf(
@@ -221,7 +241,7 @@ data class ChannelUiState(
         )
 }
 
-enum class ChannelDestination(val label: String) { Home("Home"), Shorts("Shorts"), Subscriptions("Subscriptions"), You("You") }
+enum class ChannelDestination(val label: String) { Home("Home"), Music("Music"), Shorts("Shorts"), Subscriptions("Subscriptions"), You("You") }
 
 sealed interface ChannelNavigationRequest {
     data class Destination(val destination: ChannelDestination) : ChannelNavigationRequest
@@ -255,6 +275,7 @@ sealed interface ChannelNavigationRequest {
         val identity: PostIdentity,
         val action: PostMenuAction,
     ) : ChannelNavigationRequest
+    data class Music(val entry: MusicEntry) : ChannelNavigationRequest
 }
 
 sealed interface ChannelAction {
@@ -299,73 +320,68 @@ sealed interface ChannelAction {
     data object LoadPlaylistsNext : ChannelAction
     data object LoadSearchNext : ChannelAction
     data object RetrySearch : ChannelAction
+    data class OpenMusic(val entry: MusicEntry) : ChannelAction
 }
 
 
 object ChannelLayout {
-    // Anchors from docs/visual/channel-sampling: measured at 390/600/840/1280 CSS px
-    // (rendered as dp); inference points are marked in the measurement doc.
-    const val ToolbarHeight = 48f
-    const val PageInset = 16f
-    const val ListRowInset = 12f
-    const val DurationBadgeInset = 5f
+    // Anchors measured on the mobile channel page at 390/600/840/1280 CSS px (rendered as dp).
+    const val TOOLBAR_HEIGHT = 48f
+    const val PAGE_INSET = 16f
+    const val LIST_ROW_INSET = 12f
+    const val DURATION_BADGE_INSET = 5f
 
-    const val BannerAspect = 6.2f
+    const val BANNER_ASPECT = 6.2f
 
-    const val WideViewport = 700f
-    const val IdentityLargeViewport = 1148f
+    const val WIDE_VIEWPORT = 700f
+    const val IDENTITY_LARGE_VIEWPORT = 1148f
 
     fun avatarSize(width: Float): Float = when {
         width < 600f -> 72f
-        width < WideViewport -> 120f
+        width < WIDE_VIEWPORT -> 120f
         else -> 160f
     }
 
-    fun wide(width: Float): Boolean = width >= WideViewport
-
-    fun fullWidthSubscribe(width: Float): Boolean = !wide(width)
-
-    fun identityStart(width: Float): Float = PageInset + avatarSize(width) + PageInset
+    fun wide(width: Float): Boolean = width >= WIDE_VIEWPORT
 
     fun gridColumns(width: Float): Int = when {
         width < 600f -> 1
-        width < IdentityLargeViewport -> 2
+        width < IDENTITY_LARGE_VIEWPORT -> 2
         else -> 3
     }
 
     fun cardWidth(width: Float): Float {
         val columns = gridColumns(width)
-        return (width - PageInset * 2f - PageInset * (columns - 1f)) / columns
+        return (width - PAGE_INSET * 2f - PAGE_INSET * (columns - 1f)) / columns
     }
 
     fun menuSize(width: Float): Float = if (wide(width)) 40f else 48f
 
-    const val VideoRowHeight = 102f
-    const val ThumbnailWidth = 160f
-    const val ThumbnailHeight = 90f
-    const val ThumbnailRadius = 8f
+    const val VIDEO_ROW_HEIGHT = 102f
+    const val THUMBNAIL_WIDTH = 160f
+    const val THUMBNAIL_HEIGHT = 90f
+    const val THUMBNAIL_RADIUS = 8f
 
-    const val SubscribeHeight = 40f
-    const val SubscribeRadius = 20f
+    const val SUBSCRIBE_HEIGHT = 40f
+    const val SUBSCRIBE_RADIUS = 20f
 
-    const val TabBarHeight = 48f
-    const val TabBarBorder = 1f
-    const val TabsStartInset = 14f
-    const val TabsGap = 24f
-    const val TabMinWidth = 48f
-    const val TabUnderlineHeight = 2f
-    const val ListTopGap = 16f
+    const val TAB_BAR_HEIGHT = 48f
+    const val TAB_BAR_BORDER = 1f
+    const val TABS_START_INSET = 14f
+    const val TABS_GAP = 24f
+    const val TAB_MIN_WIDTH = 48f
+    const val TAB_UNDERLINE_HEIGHT = 2f
 
-    const val HeaderTopGap = 16f
-    const val NameGapSmall = 4f
-    const val NameGapWide = 2f
-    const val IdentityDescriptionGap = 14f
-    const val DescriptionLinksGapNarrow = 10f
-    const val DescriptionLinksGapWide = 12f
-    const val LinksSubscribeGapNarrow = 12f
-    const val LinksSubscribeGapWide = 12f
-    const val SubscribeTabBarGapNarrow = 16f
-    const val SubscribeTabBarGapWide = 24f
+    const val HEADER_TOP_GAP = 16f
+    const val NAME_GAP_SMALL = 4f
+    const val NAME_GAP_WIDE = 2f
+    const val IDENTITY_DESCRIPTION_GAP = 14f
+    const val DESCRIPTION_LINKS_GAP_NARROW = 10f
+    const val DESCRIPTION_LINKS_GAP_WIDE = 12f
+    const val LINKS_SUBSCRIBE_GAP_NARROW = 12f
+    const val LINKS_SUBSCRIBE_GAP_WIDE = 12f
+    const val SUBSCRIBE_TAB_BAR_GAP_NARROW = 16f
+    const val SUBSCRIBE_TAB_BAR_GAP_WIDE = 24f
 
     fun nameFontSize(width: Float): Float = if (width < 600f) 24f else 36f
 
@@ -373,52 +389,47 @@ object ChannelLayout {
 
     fun mergesIdentityRows(width: Float): Boolean = width >= 600f
 
-    fun identityFontSize(width: Float): Float = if (width >= IdentityLargeViewport) 14f else 12f
+    fun identityFontSize(width: Float): Float = if (width >= IDENTITY_LARGE_VIEWPORT) 14f else 12f
 
     fun identityLine(fontSize: Float): Int = if (fontSize >= 14f) 20 else 18
 
-    fun identityNameGap(width: Float): Float = if (width >= 600f) NameGapWide else NameGapSmall
+    fun identityNameGap(width: Float): Float = if (width >= 600f) NAME_GAP_WIDE else NAME_GAP_SMALL
 
     fun descriptionLinksGap(width: Float): Float =
-        if (width >= 600f) DescriptionLinksGapWide else DescriptionLinksGapNarrow
+        if (width >= 600f) DESCRIPTION_LINKS_GAP_WIDE else DESCRIPTION_LINKS_GAP_NARROW
 
     fun linksSubscribeGap(width: Float): Float =
-        if (wide(width)) LinksSubscribeGapWide else LinksSubscribeGapNarrow
+        if (wide(width)) LINKS_SUBSCRIBE_GAP_WIDE else LINKS_SUBSCRIBE_GAP_NARROW
 
     fun subscribeTabBarGap(width: Float): Float =
-        if (wide(width)) SubscribeTabBarGapWide else SubscribeTabBarGapNarrow
+        if (wide(width)) SUBSCRIBE_TAB_BAR_GAP_WIDE else SUBSCRIBE_TAB_BAR_GAP_NARROW
 
     fun descriptionLines(width: Float): Int = if (width < 600f) 2 else 1
 
     // Channel community tabs, measured at 390/600/840/1280 CSS px.
-    const val ShortsOuterInset = 1f
-    const val ShortsGap = 2f
-    const val ShortsRowGap = 3f
-    const val ShortsMinWidth = 166f
-    const val ShortsMaxColumns = 6
-    const val ShortsCardRadius = 8f
-    const val FilterChipHeight = 32f
-    const val FilterChipRadius = 8f
+    const val SHORTS_OUTER_INSET = 1f
+    const val SHORTS_GAP = 2f
+    const val SHORTS_ROW_GAP = 3f
+    const val SHORTS_MIN_WIDTH = 166f
+    const val SHORTS_MAX_COLUMNS = 6
+    const val SHORTS_CARD_RADIUS = 8f
+    const val FILTER_CHIP_HEIGHT = 32f
+    const val FILTER_CHIP_RADIUS = 8f
 
-    fun shortsColumns(width: Float): Int = (width / ShortsMinWidth).toInt().coerceIn(2, ShortsMaxColumns)
+    fun shortsColumns(width: Float): Int = (width / SHORTS_MIN_WIDTH).toInt().coerceIn(2, SHORTS_MAX_COLUMNS)
 
     fun shortsCardWidth(width: Float): Float {
         val columns = shortsColumns(width)
-        return (width - ShortsOuterInset * 2f - ShortsGap * (columns - 1f)) / columns
+        return (width - SHORTS_OUTER_INSET * 2f - SHORTS_GAP * (columns - 1f)) / columns
     }
 
-    const val LiveInset = 16f
-    const val LiveGap = 16f
-    const val LiveRowHeight = 102f
-    const val LiveThumbnailWidth = 160f
-    const val LiveThumbnailHeight = 90f
+    const val LIVE_INSET = 16f
+    const val LIVE_GAP = 16f
+    const val LIVE_ROW_HEIGHT = 102f
+    const val LIVE_THUMBNAIL_WIDTH = 160f
+    const val LIVE_THUMBNAIL_HEIGHT = 90f
 
     fun liveColumns(width: Float): Int = gridColumns(width)
-
-    fun liveCellWidth(width: Float): Float {
-        val columns = liveColumns(width)
-        return (width - LiveInset * 2f - LiveGap * (columns - 1f)) / columns
-    }
 
     /** Wide three-column rows use the compact 160x90 row; narrow two-column grids use a tile. */
     fun liveTile(width: Float): Boolean = width >= 600f && gridColumns(width) < 3

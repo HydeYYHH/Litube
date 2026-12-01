@@ -18,10 +18,9 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
 /**
- * The diagnostics schema's single kotlinx.serialization entry point. Field maps
- * are JSON-shaped trees, so they ride a value serializer instead of reflection.
- * Defaults are always written, matching the historical record shape the archive
- * reader classifies.
+ * The diagnostics schema's single kotlinx.serialization entry point. Field maps are
+ * JSON-shaped trees, so they ride a value serializer instead of reflection; defaults
+ * are always written to match the historical record shape the archive reader classifies.
  */
 internal object DiagnosticJson {
     val json: Json = Json { encodeDefaults = true; ignoreUnknownKeys = true }

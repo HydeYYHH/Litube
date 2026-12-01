@@ -7,6 +7,10 @@ import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.search.domain.*
 import com.hhst.youtubelite.search.presentation.SearchResultsViewModel
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import java.io.Closeable
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
@@ -16,9 +20,6 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /** Actual app repositories and loopback HTTP, including the metadata ViewModel window. */
 class SearchNavigationAndroidTest {
@@ -86,7 +87,8 @@ class SearchNavigationAndroidTest {
                     vm.onAction(SearchAction.VisibleResults("q", SearchFilters(), emptyList()))
                     vm.onAction(SearchAction.VisibleResults("q", SearchFilters(), listOf(videoId)))
                 }
-                withTimeout(5_000) { while (row()?.views != "100 views") delay(10) }
+                withTimeout(5_000) { while (row()?.viewCount != 100L) delay(10) }
+                assertEquals("", row()?.views)
                 assertEquals(2, fixture.players.get())
                 assertEquals("1:00", row()?.duration)
                 assertEquals("2026-11-06", row()?.age)
@@ -95,7 +97,7 @@ class SearchNavigationAndroidTest {
         }
     }
 
-    private class Fixture : java.io.Closeable {
+    private class Fixture : Closeable {
         val searches = AtomicInteger()
         val players = AtomicInteger()
         val context = AtomicReference(RequestContext(visitor = "search-fixture", generation = 1))
@@ -111,7 +113,7 @@ class SearchNavigationAndroidTest {
                     }
                     searches.incrementAndGet()
                     val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
-                    return MockResponse().setBody(document(body["params"]?.jsonPrimitive?.contentOrNull))
+                    return MockResponse().setBody(catalogSearchFixture(document(body["params"]?.jsonPrimitive?.contentOrNull)))
                         .setHeadersDelay(60, TimeUnit.MILLISECONDS)
                 }
             }
@@ -121,7 +123,8 @@ class SearchNavigationAndroidTest {
             chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
         }.build()
         private val client = MediaClient(http) { context.get() }
-        fun repository() = MediaSearchRepository(client)
+        private val session = CatalogTestSession { context.get() }
+        fun repository() = MediaSearchRepository(client, session = session)
         override fun close() {
             http.connectionPool.evictAll()
             http.dispatcher.executorService.shutdown()
@@ -132,11 +135,11 @@ class SearchNavigationAndroidTest {
     private companion object {
         const val videoId = "abcdefghijk"
         fun document(params: String?): String {
-            val date = params?.substringBefore('|').orEmpty()
-            val type = params?.substringAfter('|').orEmpty()
+            val date = readableSearchFixture(params)?.substringBefore('|').orEmpty()
+            val type = readableSearchFixture(params)?.substringAfter('|').orEmpty()
             fun option(label: String, next: String, selected: Boolean) = """{"searchFilterRenderer":{
                 "label":{"simpleText":"$label"},"status":"${if (selected) "FILTER_STATUS_SELECTED" else "FILTER_STATUS_OFF"}",
-                "navigationEndpoint":{"searchEndpoint":{"params":"$next"}}}}"""
+                "navigationEndpoint":{"searchEndpoint":{"params":"${searchFixtureParams(next.substringBefore('|'), next.substringAfter('|'))}"}}}}"""
             val types = listOf("Channel", "Playlist").joinToString(",") { option(it, "$date|$it", it == type) }
             val dates = listOf("Today", "This week").joinToString(",") { option(it, "$it|$type", it == date) }
             return """{"contents":[{"videoRenderer":{"videoId":"$videoId","title":{"simpleText":"$date|$type"}}},

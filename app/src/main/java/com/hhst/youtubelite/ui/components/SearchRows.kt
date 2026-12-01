@@ -9,6 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hhst.youtubelite.data.media.MediaSearchSuggestions
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.ui.design.rememberOnlineSearchSuggestions
 import kotlinx.coroutines.delay
 
 /** Null source (fixture builds) yields null so callers keep their deterministic fixture rows. */
@@ -22,11 +24,12 @@ class SearchRows(
 @Composable
 fun rememberSearchRows(source: MediaSearchSuggestions?, query: String): SearchRows? {
     source ?: return null
-    val session by com.hhst.youtubelite.data.media.MediaSession.changes.collectAsStateWithLifecycle()
+    val session by MediaSession.changes.collectAsStateWithLifecycle()
+    val onlineEnabled = rememberOnlineSearchSuggestions()
     var refreshTick by remember(source) { mutableIntStateOf(0) }
-    var rows by remember(source, query, session, refreshTick) { mutableStateOf(source.localRows(query)) }
-    LaunchedEffect(source, query, refreshTick, session) {
-        if (query.isBlank()) return@LaunchedEffect
+    var rows by remember(source, query, session, refreshTick, onlineEnabled) { mutableStateOf(source.localRows(query)) }
+    LaunchedEffect(source, query, refreshTick, session, onlineEnabled) {
+        if (query.isBlank() || !onlineEnabled) return@LaunchedEffect
         delay(250)
         rows = source.rows(query)
     }

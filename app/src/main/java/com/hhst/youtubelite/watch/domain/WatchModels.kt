@@ -1,5 +1,10 @@
 package com.hhst.youtubelite.watch.domain
 
+import com.hhst.youtubelite.core.VerificationRequired
+import com.hhst.youtubelite.home.domain.FeedMenuEndpoint
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveDestination
+import com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking
 import kotlin.math.floor
 
 data class WatchVideo(
@@ -23,12 +28,13 @@ data class WatchVideo(
     val avatar: String? = null,
     val commentsStatus: WatchCommentsStatus = WatchCommentsStatus.Ready,
     /** Playback-tracking endpoints; fixtures leave it null. */
-    val tracking: com.liskovsoft.youtubeapi.videoinfo.V2.PlayerTracking? = null,
+    val tracking: PlayerTracking? = null,
     /** Live-chat continuation; fixtures leave it null so goldens stay put. */
     val chatKey: String? = null,
     val sessionGeneration: Long? = null,
     /** A failed discovery read can be retried; it does not mean the host disabled chat. */
     val chatLookupFailed: Boolean = false,
+    val viewCount: Long? = null,
 )
 
 data class WatchComment(val author: String, val text: String, val artwork: String)
@@ -49,7 +55,8 @@ data class WatchRelated(
     val notInterestedToken: String? = null,
     val dontRecommendToken: String? = null,
     val feedbackGeneration: Long? = null,
-    val menuEndpoint: com.hhst.youtubelite.home.domain.FeedMenuEndpoint? = null,
+    val menuEndpoint: FeedMenuEndpoint? = null,
+    val live: Boolean = false,
 )
 
 data class WatchPage(val video: WatchVideo, val related: List<WatchRelated>, val nextKey: String? = null)
@@ -78,8 +85,8 @@ data class WatchUiState(
     val overlay: WatchOverlay = WatchOverlay.None,
     val draftQuery: String = "",
     val commentsOpen: Boolean = false,
-    val actionPending: Boolean = false,
-    val pendingVideoAction: WatchAction? = null,
+    val pendingRatingAction: WatchAction? = null,
+    val subscriptionPending: Boolean = false,
     val relatedLoading: Boolean = false,
     val relatedFailed: Boolean = false,
     val menuLoading: Boolean = false,
@@ -89,8 +96,10 @@ data class WatchUiState(
     /** Card summary painted while the page read is in flight. */
     val provisional: WatchProvisional? = null,
     /** Set when the page read came back as a `/sorry` traffic challenge. */
-    val verification: com.hhst.youtubelite.core.VerificationRequired? = null,
+    val verification: VerificationRequired? = null,
+    val filtered: Boolean = false,
 ) {
+    val ratingPending: Boolean get() = pendingRatingAction != null
     val searchOpen: Boolean get() = overlay == WatchOverlay.Search
 }
 
@@ -106,7 +115,7 @@ sealed interface WatchOverlay {
         val description: String = "",
         /** Live mode: the ViewModel owns server choices and writes; the fixture sheet stays request-only. */
         val live: Boolean = false,
-        val choices: List<com.hhst.youtubelite.saves.domain.SaveChoice>? = null,
+        val choices: List<SaveChoice>? = null,
         val choicesFailed: Boolean = false,
         val pending: Boolean = false,
     ) : WatchOverlay
@@ -167,6 +176,8 @@ sealed interface WatchNavigationRequest {
 }
 
 sealed interface WatchAction {
+    data object FilteredContent : WatchAction
+    data class FilteredRelated(val videoId: String) : WatchAction
     data object VoiceSearch : WatchAction
     data object CloseSearch : WatchAction
     data class QueryChanged(val query: String) : WatchAction
@@ -186,8 +197,8 @@ sealed interface WatchAction {
     data object OpenWith : WatchAction
     data object Share : WatchAction
     data object Save : WatchAction
-    data class SaveDestinationSelected(val destination: com.hhst.youtubelite.saves.domain.SaveDestination) : WatchAction
-    data class SaveChoiceToggled(val choice: com.hhst.youtubelite.saves.domain.SaveChoice) : WatchAction
+    data class SaveDestinationSelected(val destination: SaveDestination) : WatchAction
+    data class SaveChoiceToggled(val choice: SaveChoice) : WatchAction
     data object SaveChoicesRetry : WatchAction
     data object OpenNewPlaylist : WatchAction
     data class SaveDraftChanged(val title: String, val description: String) : WatchAction
@@ -208,41 +219,38 @@ sealed interface WatchAction {
 
 enum class WatchRelatedVariant { Phone, Grid, List, Stacked, SidebarCompact, SidebarWide }
 
-/**
- * Geometry sampled from the mobile watch page (CSS px as dp); formulas pinned in
- * `docs/visual/home-measurements.md`.
- */
+/** Geometry sampled from the mobile watch page (CSS px as dp). */
 object WatchLayout {
-    const val TopBarHeight = 0f
-    const val ActionBarHeight = 48f
+    const val TOP_BAR_HEIGHT = 0f
+    const val ACTION_BAR_HEIGHT = 48f
     /** info content (pad 12 + title 26 + gap 6 + meta 18 + pad 5) + header margin-bottom 3. */
-    const val InfoBlockHeight = 70f
-    const val MetadataSectionHeight = 166f
-    const val CommentsSectionHeight = 113f
-    const val CommentsCardHeight = 92f
+    const val INFO_BLOCK_HEIGHT = 70f
+    const val METADATA_SECTION_HEIGHT = 166f
+    const val COMMENTS_SECTION_HEIGHT = 113f
+    const val COMMENTS_CARD_HEIGHT = 92f
 
-    const val GridBreakpoint = 550f
-    const val WideShortMinWidth = 416f
-    const val SidebarBreakpoint = 931f
-    const val SidebarWideBreakpoint = 1280f
-    const val SidebarCompactWidth = 256f
-    const val SidebarWideWidth = 500f
+    const val GRID_BREAKPOINT = 550f
+    const val WIDE_SHORT_MIN_WIDTH = 416f
+    const val SIDEBAR_BREAKPOINT = 931f
+    const val SIDEBAR_WIDE_BREAKPOINT = 1280f
+    const val SIDEBAR_COMPACT_WIDTH = 256f
+    const val SIDEBAR_WIDE_WIDTH = 500f
 
-    const val ListCoverWidth = 200f
-    const val ListCoverHeight = 112f
+    const val LIST_COVER_WIDTH = 200f
+    const val LIST_COVER_HEIGHT = 112f
 
     /** Wide-short landscape: the one zone where the player scrolls with the content. */
     fun wideShort(width: Float, height: Float): Boolean =
-        width >= WideShortMinWidth && width * 9f >= height * 13f && width < SidebarBreakpoint
+        width >= WIDE_SHORT_MIN_WIDTH && width * 9f >= height * 13f && width < SIDEBAR_BREAKPOINT
 
     fun pinnedPlayer(width: Float, height: Float): Boolean =
-        !wideShort(width, height) && height >= TopBarHeight + playerHeight(width, height) + 96f
+        !wideShort(width, height) && height >= TOP_BAR_HEIGHT + playerHeight(width, height) + 96f
 
     /** Sidebar: `@media (min-width:931) and (orientation:landscape)`. */
-    fun sidebar(width: Float, height: Float): Boolean = width >= SidebarBreakpoint && width > height
+    fun sidebar(width: Float, height: Float): Boolean = width >= SIDEBAR_BREAKPOINT && width > height
 
     fun sidebarWidth(width: Float): Float =
-        if (width >= SidebarWideBreakpoint) SidebarWideWidth else SidebarCompactWidth
+        if (width >= SIDEBAR_WIDE_BREAKPOINT) SIDEBAR_WIDE_WIDTH else SIDEBAR_COMPACT_WIDTH
 
     /** Main column = viewport minus the sidebar; the player is fixed over this width only. */
     fun columnWidth(width: Float, height: Float): Float =
@@ -250,7 +258,6 @@ object WatchLayout {
 
     fun playerHeight(width: Float, height: Float): Float = columnWidth(width, height) * 9f / 16f
 
-    /** `cols = floor((width − 16) / 250)` → 2 for 550–750, 3 for ≥780. */
     fun gridColumns(width: Float): Int = floor((width - 16f) / 250f).toInt().coerceAtLeast(1)
 
     /** Cells are flush: cell = width/cols − 8, so the right inset is 8 × (cols − 1). */
@@ -258,10 +265,10 @@ object WatchLayout {
 
     fun relatedVariant(width: Float, height: Float): WatchRelatedVariant = when {
         sidebar(width, height) ->
-            if (sidebarWidth(width) >= SidebarWideWidth) WatchRelatedVariant.SidebarWide
+            if (sidebarWidth(width) >= SIDEBAR_WIDE_WIDTH) WatchRelatedVariant.SidebarWide
             else WatchRelatedVariant.SidebarCompact
         wideShort(width, height) -> WatchRelatedVariant.List
-        width < GridBreakpoint -> WatchRelatedVariant.Phone
+        width < GRID_BREAKPOINT -> WatchRelatedVariant.Phone
         width <= height -> WatchRelatedVariant.Grid
         else -> WatchRelatedVariant.Stacked
     }

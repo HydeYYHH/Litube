@@ -2,7 +2,7 @@ package com.hhst.youtubelite.player.surface
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.widget.Toast
+import com.hhst.youtubelite.ui.showMessage
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -31,6 +32,7 @@ import com.hhst.youtubelite.ui.components.AppTextButton
 @OptIn(ExperimentalLayoutApi::class)
 internal fun PlaybackFailureDialog(report: PlaybackFailureReport, onDismiss: () -> Unit, onRetry: () -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
     val title = stringResource(R.string.player_error)
     val copied = stringResource(R.string.copied)
     AppAlertDialog(
@@ -59,7 +61,7 @@ internal fun PlaybackFailureDialog(report: PlaybackFailureReport, onDismiss: () 
                 AppTextButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java)
                         ?.setPrimaryClip(ClipData.newPlainText(title, report.text))
-                    Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
+                    view.showMessage(copied)
                 }, modifier = Modifier.testTag("playback-failure-copy")) { Text(stringResource(R.string.copy_all)) }
             }
         },

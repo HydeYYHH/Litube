@@ -3,9 +3,8 @@ package com.hhst.youtubelite.player
 import com.hhst.youtubelite.player.surface.AutoFullscreen
 
 /**
- * Sensor and manual-entry history for the player presentation; the caller supplies the
- * current window per decision and applies the result. Main-thread confined: stores no
- * UI state and never changes a window itself.
+ * Sensor and manual-entry history; the caller supplies the current window per decision and
+ * applies the result. Main-thread confined: stores no UI state and never changes a window itself.
  */
 internal class FullscreenState {
     private var autoEntered = false
@@ -35,10 +34,7 @@ internal class FullscreenState {
         return changed
     }
 
-    /**
-     * Null leaves the current window alone. Reevaluate when watch becomes
-     * visible, even if the device was already in the same orientation band.
-     */
+    /** Null leaves the current window alone; reevaluate when watch becomes visible even if the orientation band is unchanged. */
     fun evaluate(window: Window): Boolean? {
         val portrait = orientationBand == AutoFullscreen.Band.PORTRAIT
         if (portrait) suppressAutoEnter = false
@@ -62,6 +58,8 @@ internal class FullscreenState {
                 autoEntered = autoEntered,
                 locked = window.locked,
                 physicalPortrait = portrait,
+                systemAutoRotate = systemAutoRotate,
+                watchVisible = window.visible && !window.mini && !inPip && !window.casting,
             ) -> {
                 autoEntered = false
                 false

@@ -2,20 +2,22 @@ package com.hhst.youtubelite.dearrow
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import org.koin.java.KoinJavaComponent.get
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import com.hhst.youtubelite.navigation.WatchTransition
+import com.hhst.youtubelite.ui.design.Artwork
+import org.koin.java.KoinJavaComponent.get
 
-/**
- * Display-layer DeArrow decoration for video cards. Originals stay canonical:
- * these helpers return the original value until (and unless) a replacement
- * arrives, so item identity, keys and persistence are untouched.
- */
+/** Display-layer DeArrow decoration; originals stay canonical until a replacement arrives, so item identity and persistence are untouched. */
 @Composable
 fun rememberDeArrowTitle(videoId: String?, original: String): String {
     if (videoId.isNullOrBlank()) return original
@@ -48,20 +50,13 @@ fun rememberDeArrowArtwork(videoId: String?, original: String): String {
 }
 
 @Composable
-fun VideoArtwork(videoId: String?, original: String, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {
-    val view = androidx.compose.ui.platform.LocalView.current
+fun VideoArtwork(videoId: String?, original: String, modifier: Modifier = Modifier) {
+    val view = LocalView.current
     val displayed = rememberDeArrowArtwork(videoId, original)
-    var bounds by remember(videoId) { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    androidx.compose.runtime.SideEffect {
-        bounds?.let { rect ->
-            if (videoId != null) com.hhst.youtubelite.navigation.WatchTransition.artwork(view, videoId,
-                rect)
-        }
-    }
-    com.hhst.youtubelite.ui.design.Artwork(displayed,
-        modifier.then(androidx.compose.ui.Modifier.onGloballyPositioned { coordinates ->
-            bounds = coordinates.boundsInWindow()
-        }), fallback = original)
+    Artwork(displayed,
+        modifier.onGloballyPositioned { coordinates ->
+            if (videoId != null) WatchTransition.artwork(view, videoId, coordinates.boundsInWindow())
+        }, fallback = original)
 }
 
 fun deArrowThumbnailUrl(videoId: String, thumbTime: Double?): String? {

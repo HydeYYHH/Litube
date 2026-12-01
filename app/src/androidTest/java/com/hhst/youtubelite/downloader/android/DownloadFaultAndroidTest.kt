@@ -1,51 +1,59 @@
 package com.hhst.youtubelite.downloader.android
 
 import android.Manifest
-import com.hhst.youtubelite.downloader.core.PublishResult
-import com.hhst.youtubelite.downloader.core.PublishRequest
-import com.hhst.youtubelite.downloader.core.NoOpScheduler
-import com.hhst.youtubelite.downloader.core.NoOpFinalizer
-import com.hhst.youtubelite.downloader.core.FileAvailability
-import com.hhst.youtubelite.downloader.core.DownloadTarget
-import com.hhst.youtubelite.downloader.core.DownloadRequest
-import com.hhst.youtubelite.downloader.core.DownloadPublisher
-import com.hhst.youtubelite.downloader.core.DownloadPhase
-import com.hhst.youtubelite.downloader.core.DownloadCoordinator
-import com.hhst.youtubelite.core.DeviceEvidence
+import android.app.Activity
 import android.app.Instrumentation
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import com.hhst.youtubelite.App
 import com.hhst.youtubelite.R
+import com.hhst.youtubelite.core.DeviceEvidence
 import com.hhst.youtubelite.downloader.core.AssetKind
+import com.hhst.youtubelite.downloader.core.DownloadCoordinator
+import com.hhst.youtubelite.downloader.core.DownloadPhase
+import com.hhst.youtubelite.downloader.core.DownloadPublisher
+import com.hhst.youtubelite.downloader.core.DownloadRequest
 import com.hhst.youtubelite.downloader.core.DownloadStatus
+import com.hhst.youtubelite.downloader.core.DownloadTarget
+import com.hhst.youtubelite.downloader.core.FileAvailability
+import com.hhst.youtubelite.downloader.core.NoOpFinalizer
+import com.hhst.youtubelite.downloader.core.NoOpScheduler
+import com.hhst.youtubelite.downloader.core.PublishRequest
+import com.hhst.youtubelite.downloader.core.PublishResult
 import com.hhst.youtubelite.downloader.data.DownloadRepository
 import com.hhst.youtubelite.downloader.data.InMemoryDownloadRepository
+import com.hhst.youtubelite.downloader.engine.AndroidNotificationPort
+import com.hhst.youtubelite.downloader.engine.BackgroundDownloadScheduler
 import com.hhst.youtubelite.downloader.engine.DownloadEngine
+import com.hhst.youtubelite.downloader.engine.DownloadNotificationPayload
+import com.hhst.youtubelite.downloader.engine.DownloadStartupReconciler
+import com.hhst.youtubelite.downloader.engine.DownloadWorkNames
 import com.hhst.youtubelite.downloader.io.AndroidNetworkMonitor
 import com.hhst.youtubelite.downloader.io.DownloadDirectories
+import com.hhst.youtubelite.downloader.io.DownloadPublisherImpl
 import com.hhst.youtubelite.downloader.io.NetworkKind
+import com.hhst.youtubelite.downloader.io.createPublishBackend
 import com.hhst.youtubelite.downloader.net.DownloadHttpClients
 import com.hhst.youtubelite.downloader.net.DownloadTransportImpl
-import com.hhst.youtubelite.downloader.engine.AndroidNotificationPort
-import com.hhst.youtubelite.downloader.engine.DownloadNotificationPayload
-import com.hhst.youtubelite.downloader.io.DownloadPublisherImpl
-import com.hhst.youtubelite.downloader.io.createPublishBackend
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalog
 import com.hhst.youtubelite.downloader.resolve.DownloadCatalogSource
 import com.hhst.youtubelite.downloader.resolve.DownloadResolverImpl
-import com.hhst.youtubelite.downloader.ui.DownloadActivity
+import com.hhst.youtubelite.downloader.ui.DownloadActionActivity
 import com.hhst.youtubelite.downloader.ui.DownloadActions
-import com.hhst.youtubelite.downloader.engine.BackgroundDownloadScheduler
-import com.hhst.youtubelite.downloader.engine.DownloadStartupReconciler
-import com.hhst.youtubelite.downloader.engine.DownloadWorkNames
+import com.hhst.youtubelite.downloader.ui.DownloadActivity
 import com.hhst.youtubelite.extractor.Format
 import java.io.File
 import java.net.ConnectException
@@ -56,7 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import com.hhst.youtubelite.downloader.ui.DownloadActionActivity
+import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -111,7 +119,7 @@ class DownloadFaultAndroidTest {
         val batchId = "batch-shade"
         val viewLabel = targetContext.getString(R.string.download_view)
         val monitor = instrumentation.addMonitor(DownloadActivity::class.java.name, null, false)
-        var launched: android.app.Activity? = null
+        var launched: Activity? = null
         try {
             AndroidNotificationPort(targetContext).notify(
                 DownloadWorkNames.notificationId(batchId),
@@ -127,29 +135,29 @@ class DownloadFaultAndroidTest {
                     showResume = false,
                 ),
             )
-            val nm = targetContext.getSystemService(android.app.NotificationManager::class.java)
+            val nm = targetContext.getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= 26) {
                 nm.createNotificationChannel(
-                    android.app.NotificationChannel(
+                    NotificationChannel(
                         "device-shade",
                         "Download shade",
-                        android.app.NotificationManager.IMPORTANCE_HIGH,
+                        NotificationManager.IMPORTANCE_HIGH,
                     ),
                 )
             }
-            val viewIntent = android.app.PendingIntent.getActivity(
+            val viewIntent = PendingIntent.getActivity(
                 targetContext,
                 0x51ADE,
                 DownloadActionActivity.intent(
                     targetContext,
                     DownloadActions.VIEW,
                     batchId,
-                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             nm.notify(
                 0x51ADE,
-                androidx.core.app.NotificationCompat.Builder(targetContext, "device-shade")
+                NotificationCompat.Builder(targetContext, "device-shade")
                     .setSmallIcon(R.drawable.ic_stat_play)
                     .setContentTitle("Download shade")
                     .setContentText(viewLabel)
@@ -245,7 +253,7 @@ class DownloadFaultAndroidTest {
         )
         val bytes = 10L * 1024L * 1024L
         val catalog = DownloadCatalog(
-            videoId = vid("radio"),
+            videoId = fixtureVideoId("radio"),
             title = "Radio clip",
             durationSec = 30L,
             formats = listOf(
@@ -360,7 +368,7 @@ class DownloadFaultAndroidTest {
         val redownload = targetContext.getString(R.string.download_redownload)
         val more = targetContext.getString(R.string.download_more_actions)
         ActivityScenario.launch<DownloadActivity>(
-            DownloadActivity.intent(targetContext, batchId = enqueued.batchId).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            DownloadActivity.intent(targetContext, batchId = enqueued.batchId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ).use { scenario ->
             scenario.onActivity { }
             instrumentation.waitForIdleSync()
@@ -411,7 +419,7 @@ class DownloadFaultAndroidTest {
         val pause = targetContext.getString(R.string.action_pause)
         val download = targetContext.getString(R.string.download)
         ActivityScenario.launch<DownloadActivity>(
-            DownloadActivity.intent(targetContext).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            DownloadActivity.intent(targetContext).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ).use { scenario ->
             scenario.onActivity { activity ->
                 assertEquals(2.0f, activity.resources.configuration.fontScale, 0.05f)
@@ -534,12 +542,11 @@ class DownloadFaultAndroidTest {
     }
 
     private fun waitDownloadReady() {
-        // The media runtime is opt-in and starts with the first download entry
-        // point; start it explicitly rather than relying on cross-test ordering.
-        (ApplicationProvider.getApplicationContext<Context>() as com.hhst.youtubelite.App)
+        // The media runtime is opt-in and starts with the first download entry point; start it explicitly rather than relying on cross-test ordering.
+        (ApplicationProvider.getApplicationContext<Context>() as App)
             .startMediaRuntime()
-        kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withTimeout(30_000) {
+        runBlocking {
+            withTimeout(30_000) {
                 GlobalContext.get().get<DownloadStartupReconciler>().awaitInitialization()
             }
         }
@@ -595,8 +602,7 @@ class DownloadFaultAndroidTest {
     }
 
     private fun clickMoreForTitle(title: String, description: String): Boolean {
-        // The batch heading and its item can have the same title. Visit the
-        // item last in the accessibility tree first, then find its nearest menu.
+        // The batch heading and its item can have the same title. Visit the item last in the accessibility tree first, then find its nearest menu.
         val titles = accessibilityNodes().filter { it.text?.toString()?.contains(title) == true }.asReversed()
         for (node in titles) {
             var parent: AccessibilityNodeInfo? = node
@@ -627,8 +633,8 @@ class DownloadFaultAndroidTest {
         DeviceEvidence.shell("settings get global airplane_mode_on").trim() == "1"
 
     private fun setAirplane(on: Boolean) {
-        val flag = if (on) "1" else "0"
-        DeviceEvidence.shell("settings put global airplane_mode_on $flag")
+        val settingValue = if (on) "1" else "0"
+        DeviceEvidence.shell("settings put global airplane_mode_on $settingValue")
         DeviceEvidence.shell("am broadcast -a android.intent.action.AIRPLANE_MODE --ez state $on")
         DeviceEvidence.shell(if (on) "svc wifi disable" else "svc wifi enable")
         DeviceEvidence.shell(if (on) "svc data disable" else "svc data enable")

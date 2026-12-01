@@ -1,7 +1,9 @@
 package com.hhst.youtubelite.subscriptions.data
 
+import com.hhst.youtubelite.home.data.FixtureHomeRepository
 import com.hhst.youtubelite.home.domain.FeedItem
 import com.hhst.youtubelite.subscriptions.domain.*
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 /** All artwork and metadata are packaged locally. This class has no network dependency. */
@@ -9,7 +11,7 @@ class FixtureSubscriptionsRepository(private val scenario: SubscriptionsScenario
     override suspend fun subscriptions(filter: SubscriptionsFilter, continuation: String?): SubscriptionsPage {
         delay(140)
         if (scenario == SubscriptionsScenario.Error || scenario == SubscriptionsScenario.PaginationError && continuation != null) {
-            throw java.io.IOException("Local error scenario")
+            throw IOException("Local error scenario")
         }
         val items = sampleVideos().filter { item ->
             when (filter) {
@@ -36,7 +38,7 @@ class FixtureSubscriptionsRepository(private val scenario: SubscriptionsScenario
 
     companion object {
         fun sampleVideos(): List<FeedItem.Video> {
-            val page = com.hhst.youtubelite.home.data.FixtureHomeRepository.samplePage()
+            val page = FixtureHomeRepository.samplePage()
             val avatars = channels().associate { it.channelId to it.avatar }
             return page.items.filterIsInstance<FeedItem.Video>().map { video ->
                 video.copy(avatar = video.avatar?.takeIf(String::isNotBlank) ?: avatars[video.channelId])

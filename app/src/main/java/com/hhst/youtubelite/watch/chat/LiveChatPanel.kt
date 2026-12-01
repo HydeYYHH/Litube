@@ -3,6 +3,7 @@ package com.hhst.youtubelite.watch.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -36,25 +37,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.comments.domain.CommentsLayout
+import com.hhst.youtubelite.ui.design.ActionProgress
 import com.hhst.youtubelite.ui.design.AppIcon
 import com.hhst.youtubelite.ui.design.AppIconButton
 import com.hhst.youtubelite.ui.design.AppText
 import com.hhst.youtubelite.ui.design.Artwork
 import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.PanelTransition
+import com.hhst.youtubelite.ui.design.appDescription
 import com.hhst.youtubelite.ui.design.rememberBottomSheetDrag
 import com.hhst.youtubelite.ui.theme.AppStyle
 import com.hhst.youtubelite.watch.domain.WatchLayout
 import kotlin.math.roundToInt
-import com.hhst.youtubelite.ui.design.appDescription
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
 
 /** Live chat on live watch pages: same dock/bottom-sheet geometry as the comments panel. */
 @Composable
@@ -74,11 +76,11 @@ fun LiveChatPanel(
                 Spacer(Modifier.weight(1f).fillMaxHeight())
                 LiveChatSurface(state, onAction, close, compact = false, listState = listState,
                     modifier = Modifier.width(WatchLayout.sidebarWidth(width).dp).fillMaxHeight()
-                        .padding(top = WatchLayout.TopBarHeight.dp).then(panelMotion))
+                        .padding(top = WatchLayout.TOP_BAR_HEIGHT.dp).then(panelMotion))
             }
         } else {
             val top = CommentsLayout.sheetTop(
-                topBar = WatchLayout.TopBarHeight,
+                topBar = WatchLayout.TOP_BAR_HEIGHT,
                 playerHeight = WatchLayout.playerHeight(width, height),
                 windowHeight = height,
             ).roundToInt().toFloat()
@@ -107,8 +109,8 @@ private fun LiveChatSurface(
     listState: LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    val shape = if (compact) RoundedCornerShape(topStart = CommentsLayout.SheetRadius.dp,
-        topEnd = CommentsLayout.SheetRadius.dp) else RectangleShape
+    val shape = if (compact) RoundedCornerShape(topStart = CommentsLayout.SHEET_RADIUS.dp,
+        topEnd = CommentsLayout.SHEET_RADIUS.dp) else RectangleShape
     val title = stringResource(if (state.replay) R.string.chat_replay else R.string.chat_live)
     val drag = rememberBottomSheetDrag(enabled = compact, onDismiss = onClose)
     Column(
@@ -118,14 +120,14 @@ private fun LiveChatSurface(
     ) {
         Column(Modifier.fillMaxWidth().then(drag.handleModifier).testTag("live-chat-drag-header")) {
         if (compact) {
-            Box(Modifier.fillMaxWidth().height(CommentsLayout.HandleStripHeight.dp), contentAlignment = Alignment.BottomCenter) {
-                Box(Modifier.width(CommentsLayout.HandleWidth.dp).height(CommentsLayout.HandleHeight.dp)
+            Box(Modifier.fillMaxWidth().height(CommentsLayout.HANDLE_STRIP_HEIGHT.dp), contentAlignment = Alignment.BottomCenter) {
+                Box(Modifier.width(CommentsLayout.HANDLE_WIDTH.dp).height(CommentsLayout.HANDLE_HEIGHT.dp)
                     .background(Color(0xFFDBDBDB), RoundedCornerShape(2.dp)))
             }
         }
         Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.weight(1f))
+            AppText(title, Modifier.weight(1f), size = 20, line = 28, weight = FontWeight.Bold)
             AppIconButton(AppIcon.Close, stringResource(R.string.a11y_close_live_chat), Modifier.testTag("live-chat-close"), onClick = onClose)
         }
         }
@@ -136,7 +138,7 @@ private fun LiveChatSurface(
                     CircularProgressIndicator(Modifier.size(28.dp), color = AppStyle.Action, strokeWidth = 3.dp)
                 }
                 LiveChatContent.Failed -> Column(Modifier.fillMaxSize().testTag("live-chat-failed").padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     AppText(stringResource(R.string.ui_couldn_t_load_the_chat), size = 14, line = 20, color = DesignTokens.Secondary)
                     Spacer(Modifier.height(8.dp))
                     AppText(stringResource(R.string.retry), Modifier.clickable { onAction(LiveChatAction.Retry) }.testTag("live-chat-retry").padding(8.dp),
@@ -183,7 +185,13 @@ private fun LiveChatSurface(
                 Modifier.fillMaxWidth().padding(16.dp).testTag("live-chat-ended"),
                 size = 14, line = 20, color = DesignTokens.Secondary)
             state.content !is LiveChatContent.Ready -> Unit
-            state.signedIn && !state.canSend -> AppText(stringResource(R.string.ui_posting_is_unavailable_for_this_chat),
+            state.connecting -> Box(Modifier.fillMaxWidth().padding(16.dp).testTag("live-chat-connecting"),
+                contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp), color = AppStyle.Action, strokeWidth = 2.dp)
+            }
+            state.signedIn && !state.canSend -> AppText(
+                state.postingRestriction?.takeIf(String::isNotBlank)
+                    ?: stringResource(R.string.ui_posting_is_unavailable_for_this_chat),
                 Modifier.fillMaxWidth().padding(16.dp).testTag("live-chat-readonly"),
                 size = 14, line = 20, color = DesignTokens.Secondary)
             state.signedIn -> {
@@ -202,9 +210,9 @@ private fun LiveChatSurface(
                     Spacer(Modifier.width(8.dp))
                     val canSend = state.draft.isNotBlank() && !state.sending
                     Box(Modifier.size(48.dp).testTag("live-chat-send")
-                        .clickable(enabled = canSend, role = androidx.compose.ui.semantics.Role.Button) { onAction(LiveChatAction.Send) }
+                        .clickable(enabled = canSend, role = Role.Button) { onAction(LiveChatAction.Send) }
                         .appDescription(R.string.a11y_send_message), contentAlignment = Alignment.Center) {
-                        if (state.sending) com.hhst.youtubelite.ui.design.ActionProgress(color = AppStyle.Action)
+                        if (state.sending) ActionProgress(color = AppStyle.Action)
                         else AppIcon(AppIcon.Send, color = if (canSend) AppStyle.Action else DesignTokens.Secondary.copy(alpha = .5f))
                     }
                 }

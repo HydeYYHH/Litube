@@ -12,7 +12,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-enum class ThemeMode(val label: String) { System("System"), Light("Light"), Dark("Dark") }
+enum class ThemeMode(val label: String) {
+    System("System"), Light("Light"), Dark("Dark"), DarkGray("Dark gray"), Dynamic("Dynamic colors")
+}
 
 object AppAppearance {
     /** Resolved darkness for the Compose theme; null means "follow the system". */
@@ -25,9 +27,9 @@ object AppAppearance {
     fun update(value: ThemeMode) {
         mode = value
         dark = when (value) {
-            ThemeMode.Dark -> true
+            ThemeMode.Dark, ThemeMode.DarkGray -> true
             ThemeMode.Light -> false
-            ThemeMode.System -> null
+            ThemeMode.System, ThemeMode.Dynamic -> null
         }
         synchronized(listeners) { listeners.toList() }.forEach { it() }
     }
@@ -47,14 +49,33 @@ object AppStyle {
     )
     val SheetShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
     val MenuShape = RoundedCornerShape(12.dp)
-    /** Sheets, dialogs and popup menus share the page's neutral black/white surface.
-     * Grey containers belong to controls and item states inside these panels. */
+    /** Sheets, dialogs and popup menus share the page's neutral black/white surface; grey containers belong to controls and item states inside these panels. */
     val Panel: Color
         @Composable get() = MaterialTheme.colorScheme.surface
+    val SheetPanel: Color
+        @Composable get() = if (AppAppearance.mode == ThemeMode.Dynamic) {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        } else {
+            Panel
+        }
+    val TonalContainer: Color
+        @Composable get() = if (LocalActionColors.current == null && AppAppearance.mode == ThemeMode.Dynamic) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        }
+    val OnTonalContainer: Color
+        @Composable get() = if (LocalActionColors.current == null && AppAppearance.mode == ThemeMode.Dynamic) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        }
     val Action: Color
-        @Composable get() = LocalActionColors.current?.foreground ?: MaterialTheme.colorScheme.onSurface
+        @Composable get() = LocalActionColors.current?.foreground ?:
+            if (AppAppearance.mode == ThemeMode.Dynamic) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     val OnAction: Color
-        @Composable get() = LocalActionColors.current?.background ?: MaterialTheme.colorScheme.surface
+        @Composable get() = LocalActionColors.current?.background ?:
+            if (AppAppearance.mode == ThemeMode.Dynamic) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surface
 }
 
 private data class ActionColors(val foreground: Color, val background: Color)

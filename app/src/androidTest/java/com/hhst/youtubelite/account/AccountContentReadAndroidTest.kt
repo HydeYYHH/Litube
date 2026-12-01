@@ -23,15 +23,8 @@ class AccountContentReadAndroidTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val arguments = InstrumentationRegistry.getArguments()
         assumeTrue(arguments.getString("network") == "1" && arguments.getString("accountReads") == "1")
-        if (!MediaSession.signedIn() && arguments.getString("awaitSignIn") == "1") {
-            val service = com.hhst.youtubelite.account.data.MediaSignInService(GlobalContext.get().get(),
-                com.hhst.youtubelite.data.media.PreferencesAuthStore(instrumentation.targetContext))
-            val code = service.loadCode()
-            File(instrumentation.targetContext.filesDir, "device-authorization-request.json").writeText(
-                JSONObject().put("url", code.verificationUrl).put("code", code.userCode).toString())
-            service.complete(service.poll(code))
-        }
-        assertTrue("Device authorization has not completed", MediaSession.signedIn())
+        MediaClient(GlobalContext.get().get<OkHttpClient>()).read { _, transport -> MediaSession.restore(transport) }
+        assumeTrue("Sign in through the app WEB login before running account reads", MediaSession.signedIn())
         val events = JSONArray()
         val failures = mutableListOf<String>()
         fun record(value: JSONObject) = synchronized(events) { events.put(value); Unit }

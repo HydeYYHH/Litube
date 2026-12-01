@@ -1,16 +1,18 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
 
 import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.core.TestJson
-import com.hhst.youtubelite.extractor.*
-import com.hhst.youtubelite.extractor.Cache
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.extractor.*
+import com.hhst.youtubelite.extractor.Cache
 import com.hhst.youtubelite.player.datasource.*
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
 import java.io.EOFException
@@ -36,10 +38,10 @@ class FallbackPreparationLifecycleAndroidTest {
     @get:Rule val activity=ActivityScenarioRule(ExtractionTestActivity::class.java)
 
     @Test fun keepFallbackUntilAudioVideoPlayback()=runBlocking(Dispatchers.IO) {
-        val inst=InstrumentationRegistry.getInstrumentation()
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
         val args=InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("network")=="1")
-        val app=inst.targetContext
+        val app=instrumentation.targetContext
         val id="bQwjr3kb_Ec"
         val extraction=GlobalContext.get().get<Extractor>().extract(id,demand=PlaybackDemand(854,null,false,setOf("avc")))
         val original=extraction.stream.await()
@@ -91,8 +93,8 @@ class FallbackPreparationLifecycleAndroidTest {
                         if(chain.request().url.toString()==master) { masterHeaders.incrementAndGet();record("master_headers",mapOf("status" to it.code)) }
                     }
                 }.build()
-            val data=PlayerDataSource.create(app,http,YoutubeMediaRequests({true},ExtractionDiagnostics()))
-            val resolver=MediaSourceResolver(data,{1_500_000L},PlaybackStartup.videoSupport(app))
+            val source=PlayerDataSource.create(app,http,YoutubeMediaRequests({true},ExtractionDiagnostics()))
+            val resolver=MediaSourceResolver(source,{1_500_000L},PlaybackStartup.videoSupport(app))
             val state=MemoryJsonCache().apply { put("player:quality","854p",60_000) }
             val fixed=object:Cache {
                 override fun getStream(videoId:String)=input
@@ -130,7 +132,7 @@ class FallbackPreparationLifecycleAndroidTest {
                 val deadline=SystemClock.elapsedRealtime()+25_000
                 while(SystemClock.elapsedRealtime()<deadline) {
                     var done=false
-                    inst.runOnMainSync {
+                    instrumentation.runOnMainSync {
                         assertNull(engine.snapshot.value.error)
                         done=player.isPlaying && player.currentPosition>=1_000
                     }
@@ -150,7 +152,7 @@ class FallbackPreparationLifecycleAndroidTest {
                     "jobCancelledAtFrame" to jobCancelledAtFrame.get(),"masterAttempts" to masterCalls.get(),
                     "masterResponses" to masterHeaders.get(),"error" to failure,"events" to synchronized(events) { events.toList() })
                 output.writeText(TestJson.any(rows));frameLatch.countDown()
-                if(created) inst.runOnMainSync { engine.stop();player.release() }
+                if(created) instrumentation.runOnMainSync { engine.stop();player.release() }
                 scope.cancel();http.dispatcher.cancelAll();http.connectionPool.evictAll();http.dispatcher.executorService.shutdown()
             }
         } } finally { prefs.setEnabled(PreferenceKeys.REMEMBER_QUALITY,oldRemember) }

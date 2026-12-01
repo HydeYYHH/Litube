@@ -3,30 +3,43 @@ package com.hhst.youtubelite.channel.presentation
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hhst.youtubelite.content.KeywordFilteredContentException
 import com.hhst.youtubelite.channel.data.ChannelScenario
 import com.hhst.youtubelite.channel.domain.*
-import com.hhst.youtubelite.watch.domain.toProvisional
+import com.hhst.youtubelite.core.AppNotice
+import com.hhst.youtubelite.core.ContinuationHistory
+import com.hhst.youtubelite.core.trafficChallenge
+import com.hhst.youtubelite.data.media.MediaException
+import com.hhst.youtubelite.diagnostics.writeFailureNotice
+import com.hhst.youtubelite.home.domain.AppendState
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
 import com.hhst.youtubelite.post.domain.PostIdentity
-import com.hhst.youtubelite.post.domain.PostMenuAction
 import com.hhst.youtubelite.post.domain.PostSummary
+import com.hhst.youtubelite.watch.domain.SignInRequiredException
+import com.hhst.youtubelite.watch.domain.UnconfirmedActionException
+import com.hhst.youtubelite.watch.domain.VideoActions
+import com.hhst.youtubelite.watch.domain.WatchProvisional
+import com.hhst.youtubelite.watch.domain.WatchProvisionalStore
+import com.hhst.youtubelite.watch.domain.toProvisional
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import com.hhst.youtubelite.core.AppNotice
-import com.hhst.youtubelite.core.ContinuationHistory
-import com.hhst.youtubelite.home.domain.AppendState
 
 class ChannelViewModel(
     private val repository: ChannelRepository,
     private val savedState: SavedStateHandle,
     channelId: String,
     scenario: ChannelScenario = ChannelScenario.Content,
-    private val videoActions: com.hhst.youtubelite.watch.domain.VideoActions? = null,
+    private val videoActions: VideoActions? = null,
 ) : ViewModel() {
     private val restoredId = savedState.get<String>("channelId") ?: channelId
     private val _state = MutableStateFlow(
@@ -95,15 +108,44 @@ class ChannelViewModel(
             videosTab = ChannelSection.Loading, playlists = ChannelSection.Loading,
             shortsNextKey = null, liveNextKey = null, postsNextKey = null, searchNextKey = null,
             playlistsNextKey = null,
-            shortsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            liveAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            postsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            searchAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            playlistsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            videosAppend = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+            shortsAppend = AppendState.Idle,
+            liveAppend = AppendState.Idle,
+            postsAppend = AppendState.Idle,
+            searchAppend = AppendState.Idle,
+            playlistsAppend = AppendState.Idle,
+            videosAppend = AppendState.Idle) }
         setOverlay(ChannelOverlay.None)
         load()
         if (uiState.value.submittedQuery.isNotBlank()) runSearch(uiState.value.submittedQuery)
+    }
+
+    fun openChannel(channelId: String) {
+        if (channelId.isBlank() || channelId == _state.value.channelId) return
+        loadJob?.cancel()
+        subscribeJob?.cancel()
+        searchJob?.cancel()
+        searchNextJob?.cancel()
+        appendJob?.cancel()
+        sectionJobs.values.forEach(Job::cancel)
+        sectionJobs.clear()
+        generation++
+        searchGeneration++
+        sectionGenerations.keys.toList().forEach { sectionGenerations[it] = sectionGenerations.getValue(it) + 1 }
+        continuations.clear()
+        emptyAppends.clear()
+        savedState["channelId"] = channelId
+        savedState["tab"] = ChannelTab.Home.name
+        savedState["channelQuery"] = ""
+        savedState["submittedQuery"] = ""
+        listOf("about", "playlistMenu", "shortMenu", "postMenu", "expandedPosts")
+            .forEach { savedState.remove<Any>(it) }
+        _state.value = ChannelUiState(
+            channelId = channelId,
+            content = ChannelContent.Loading,
+            signedIn = _state.value.signedIn,
+            production = videoActions != null,
+        )
+        load()
     }
 
     init {
@@ -141,7 +183,6 @@ class ChannelViewModel(
                 else if (subscribeJob?.isActive != true) {
                     val ready = uiState.value.content as? ChannelContent.Ready ?: return
                     val target = ready.page.profile.subscribed != true
-                    // A switched session's late failure must not publish into the new one.
                     val requestSession = sessionGeneration
                     _state.update { it.copy(subscribePending = true) }
                     subscribeJob = viewModelScope.launch {
@@ -154,13 +195,13 @@ class ChannelViewModel(
                                     profile = current.page.profile.copy(subscribed = target))), subscribePending = false)
                             }
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: com.hhst.youtubelite.watch.domain.SignInRequiredException) {
+                        catch (_: SignInRequiredException) {
                             if (sessionGeneration == requestSession) {
                                 _state.update { it.copy(subscribePending = false) }
                                 notices.trySend(AppNotice.SignIn)
                             }
                         }
-                        catch (error: com.hhst.youtubelite.watch.domain.UnconfirmedActionException) {
+                        catch (error: UnconfirmedActionException) {
                             if (sessionGeneration == requestSession) {
                                 _state.update { it.copy(subscribePending = false) }
                                 notices.trySend(report("channel_subscribe", error))
@@ -170,6 +211,11 @@ class ChannelViewModel(
                             if (sessionGeneration == requestSession) {
                                 _state.update { it.copy(subscribePending = false) }
                                 notices.trySend(report("channel_subscribe", error))
+                            }
+                        } finally {
+                            if (sessionGeneration == requestSession) {
+                                subscribeJob = null
+                                _state.update { it.copy(subscribePending = false) }
                             }
                         }
                     }
@@ -194,8 +240,8 @@ class ChannelViewModel(
                     searchJob?.cancel()
                     searchNextJob?.cancel()
                     resetContinuation(ChannelTab.Search)
-                    _state.update { it.copy(searchResults = null, searchNextKey = null,
-                        searchAppend = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+                    _state.update { it.copy(searchResults = null, searchPlaylists = emptyList(), searchMusic = emptyList(),
+                        searchNextKey = null, searchAppend = AppendState.Idle) }
                 }
             }
             ChannelAction.RetrySearch -> {
@@ -244,8 +290,8 @@ class ChannelViewModel(
                     navigation.trySend(ChannelNavigationRequest.LiveStream(uiState.value.channelId, video.id))
                 } else {
                     val profile = (uiState.value.content as? ChannelContent.Ready)?.page?.profile
-                    com.hhst.youtubelite.watch.domain.WatchProvisionalStore.put(
-                        com.hhst.youtubelite.watch.domain.WatchProvisional(
+                    WatchProvisionalStore.put(
+                        WatchProvisional(
                             videoId = video.id, title = video.title, channel = profile?.name.orEmpty(),
                             channelId = uiState.value.channelId, avatar = profile?.avatar,
                             artwork = video.artwork, views = video.views, age = video.time,
@@ -273,14 +319,16 @@ class ChannelViewModel(
             is ChannelAction.PostComments -> navigation.trySend(
                 ChannelNavigationRequest.PostComments(action.identity)
             )
+            is ChannelAction.OpenMusic -> navigation.trySend(
+                ChannelNavigationRequest.Music(action.entry)
+            )
         }
     }
 
     private fun report(operation: String, error: Exception): AppNotice =
-        com.hhst.youtubelite.diagnostics.writeFailureNotice(operation, error, mapOf(
+        writeFailureNotice(operation, error, mapOf(
             "channel_id" to (_state.value.content as? ChannelContent.Ready)?.page?.profile?.channelId))
 
-    /** Hands the tapped video's known fields to the Watch page before navigating. */
     private fun rememberProvisional(videoId: String) {
         val page = (uiState.value.content as? ChannelContent.Ready)?.page ?: return
         val video = page.videos.firstOrNull { it.id == videoId }
@@ -288,7 +336,7 @@ class ChannelViewModel(
             ?: (uiState.value.searchResults as? ChannelSection.Ready)?.value
                 ?.firstOrNull { it.id == videoId }
             ?: return
-        com.hhst.youtubelite.watch.domain.WatchProvisionalStore.put(
+        WatchProvisionalStore.put(
             video.toProvisional(page.profile.name, uiState.value.channelId, page.profile.avatar))
     }
 
@@ -305,6 +353,7 @@ class ChannelViewModel(
     }
 
     private fun ensureSectionLoaded(tab: ChannelTab) {
+        if (_state.value.refreshing) return
         val page = (_state.value.content as? ChannelContent.Ready)?.page
         val section = when (tab) {
             ChannelTab.Shorts -> _state.value.shorts
@@ -319,6 +368,7 @@ class ChannelViewModel(
     }
 
     private fun loadSection(tab: ChannelTab, keepContent: Boolean = false) {
+        if (_state.value.refreshing) return
         if (tab !in listOf(ChannelTab.Shorts, ChannelTab.Live, ChannelTab.Posts, ChannelTab.Videos, ChannelTab.Playlists)) return
         val previous = _state.value
         val section = when (tab) {
@@ -345,7 +395,7 @@ class ChannelViewModel(
                         resetContinuation(tab)
                         _state.update {
                             it.copy(shorts = if (page.shorts.isEmpty() && page.nextKey == null) ChannelSection.Empty else ChannelSection.Ready(page.shorts),
-                                shortsNextKey = page.nextKey, shortsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle)
+                                shortsNextKey = page.nextKey, shortsAppend = AppendState.Idle)
                         }
                     }
                     ChannelTab.Live -> {
@@ -355,16 +405,17 @@ class ChannelViewModel(
                         resetContinuation(tab)
                         _state.update {
                             it.copy(live = if (live.all.isEmpty() && live.nextKey == null) ChannelSection.Empty else ChannelSection.Ready(live),
-                                liveNextKey = live.nextKey, liveAppend = com.hhst.youtubelite.home.domain.AppendState.Idle)
+                                liveNextKey = live.nextKey, liveAppend = AppendState.Idle)
                         }
                     }
                     ChannelTab.Posts -> {
-                        val posts = repository.posts(uiState.value.channelId)
+                        val posts = opened?.let { repository.posts(it.profile.channelId, it) }
+                            ?: repository.posts(uiState.value.channelId)
                         if (current != sectionGenerations[tab]) return@launch
                         resetContinuation(tab)
                         _state.update {
                             it.copy(posts = if (posts.posts.isEmpty() && posts.nextKey == null) ChannelSection.Empty else ChannelSection.Ready(posts.posts),
-                                postsNextKey = posts.nextKey, postsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle)
+                                postsNextKey = posts.nextKey, postsAppend = AppendState.Idle)
                         }
                     }
                     ChannelTab.Videos -> {
@@ -377,7 +428,7 @@ class ChannelViewModel(
                             state.copy(content = content.copy(page = content.page.copy(
                                 videos = page.videos, videosNextKey = page.nextKey, videosDeferred = false)),
                                 videosTab = ChannelSection.Ready(Unit),
-                                videosAppend = com.hhst.youtubelite.home.domain.AppendState.Idle)
+                                videosAppend = AppendState.Idle)
                         }
                     }
                     ChannelTab.Playlists -> {
@@ -387,12 +438,21 @@ class ChannelViewModel(
                         resetContinuation(tab)
                         _state.update {
                             it.copy(playlists = if (page.playlists.isEmpty() && page.nextKey == null) ChannelSection.Empty else ChannelSection.Ready(page.playlists),
-                                playlistsNextKey = page.nextKey, playlistsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle)
+                                playlistsNextKey = page.nextKey, playlistsAppend = AppendState.Idle)
                         }
                     }
                     else -> Unit
                 }
             } catch (cancelled: CancellationException) {
+                if (current == sectionGenerations[tab]) _state.update {
+                    when (tab) {
+                        ChannelTab.Shorts -> it.copy(shorts = if (retainSection) previous.shorts else ChannelSection.Failed)
+                        ChannelTab.Live -> it.copy(live = if (retainSection) previous.live else ChannelSection.Failed)
+                        ChannelTab.Videos -> it.copy(videosTab = if (retainSection) previous.videosTab else ChannelSection.Failed)
+                        ChannelTab.Playlists -> it.copy(playlists = if (retainSection) previous.playlists else ChannelSection.Failed)
+                        else -> it.copy(posts = if (retainSection) previous.posts else ChannelSection.Failed)
+                    }
+                }
                 throw cancelled
             } catch (_: Exception) {
                 if (current == sectionGenerations[tab]) {
@@ -418,21 +478,47 @@ class ChannelViewModel(
         searchJob?.cancel()
         searchNextJob?.cancel()
         val request = ++searchGeneration
-        _state.update { it.copy(searchResults = ChannelSection.Loading, searchNextKey = null,
-            searchAppend = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+        _state.update { it.copy(searchResults = ChannelSection.Loading, searchPlaylists = emptyList(),
+            searchMusic = emptyList(), searchNextKey = null, searchAppend = AppendState.Idle) }
+        val openedPage = (previous.content as? ChannelContent.Ready)?.page
+        val opened = openedPage?.takeIf { it.readReference != null }
+        val targetChannelId = openedPage?.profile?.channelId?.ifBlank { uiState.value.channelId } ?: uiState.value.channelId
         searchJob = viewModelScope.launch {
             try {
-                val results = repository.searchVideos(uiState.value.channelId, query)
+                // Strictly channel-scoped search: avoid mixing global YouTube Music results into the channel page.
+                val results = opened?.let { repository.searchVideos(it.profile.channelId, query, it) }
+                    ?: repository.searchVideos(targetChannelId, query)
                 if (request != searchGeneration || query != uiState.value.submittedQuery) return@launch
                 resetContinuation(ChannelTab.Search)
+                val videoIds = results.videos.mapTo(HashSet()) { it.id }
+                val channelPlaylists = (results.playlists + openedPage?.playlists.orEmpty()
+                    .filter { it.title.contains(query, ignoreCase = true) || it.owner.contains(query, ignoreCase = true) })
+                    .distinctBy { p -> p.id }
+                val channelMusic = results.music.filter { entry ->
+                    entry.videoId == null || entry.videoId !in videoIds
+                }.distinctBy { m -> m.key }
+                val empty = results.videos.isEmpty() && channelPlaylists.isEmpty() && channelMusic.isEmpty() && results.nextKey == null
                 _state.update {
-                    it.copy(searchResults = if (results.videos.isEmpty() && results.nextKey == null) ChannelSection.Empty else ChannelSection.Ready(results.videos),
-                        searchNextKey = results.nextKey)
+                    it.copy(
+                        searchResults = if (empty) ChannelSection.Empty else ChannelSection.Ready(results.videos),
+                        searchPlaylists = channelPlaylists,
+                        searchMusic = channelMusic,
+                        searchNextKey = results.nextKey,
+                    )
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (request == searchGeneration && query == uiState.value.submittedQuery)
+                    _state.update { it.copy(searchResults = retained ?: ChannelSection.Failed,
+                        searchPlaylists = if (retained != null) previous.searchPlaylists else emptyList(),
+                        searchMusic = if (retained != null) previous.searchMusic else emptyList(),
+                        searchNextKey = previous.searchNextKey.takeIf { retained != null }) }
+                throw cancelled
+            }
             catch (_: Exception) {
                 if (request == searchGeneration && query == uiState.value.submittedQuery) {
                     _state.update { it.copy(searchResults = retained ?: ChannelSection.Failed,
+                        searchPlaylists = if (retained != null) previous.searchPlaylists else emptyList(),
+                        searchMusic = if (retained != null) previous.searchMusic else emptyList(),
                         searchNextKey = previous.searchNextKey.takeIf { retained != null }) }
                     if (retained != null) notices.trySend(AppNotice.Message("Couldn't refresh results. Try again."))
                 }
@@ -442,6 +528,7 @@ class ChannelViewModel(
 
     private fun loadSectionNext(tab: ChannelTab) {
         val state = _state.value
+        if (state.refreshing) return
         val cursor = when (tab) {
             ChannelTab.Shorts -> state.shortsNextKey
             ChannelTab.Live -> state.liveNextKey
@@ -455,11 +542,11 @@ class ChannelViewModel(
             ChannelTab.Playlists -> state.playlistsAppend
             else -> state.postsAppend
         }
-        if (append == com.hhst.youtubelite.home.domain.AppendState.Loading) return
+        if (append == AppendState.Loading) return
         sectionJobs[tab]?.cancel()
         val current = (sectionGenerations[tab] ?: 0) + 1
         sectionGenerations[tab] = current
-        val loading = com.hhst.youtubelite.home.domain.AppendState.Loading
+        val loading = AppendState.Loading
         _state.update {
             when (tab) {
                 ChannelTab.Shorts -> it.copy(shortsAppend = loading)
@@ -499,7 +586,7 @@ class ChannelViewModel(
                     val id = when (added) {
                         is ChannelShort -> added.id
                         is ChannelLiveVideo -> added.id
-                        is com.hhst.youtubelite.playlist.domain.PlaylistSummary -> added.id
+                        is PlaylistSummary -> added.id
                         is PostSummary -> added.identity.postId
                         else -> return@any false
                     }
@@ -513,8 +600,7 @@ class ChannelViewModel(
                             val ready = it.shorts as? ChannelSection.Ready ?: return@update it
                             @Suppress("UNCHECKED_CAST")
                             val added = appended.first as List<ChannelShort>
-                            // order is the loaded-sequence index; renumber so page-local
-                            // indices from each append cannot interleave the local sorts.
+                            // order is the loaded-sequence index; renumber so page-local indices from each append cannot interleave the local sorts.
                             val merged = (ready.value + added).distinctBy { s -> s.id }
                                 .mapIndexed { index, short -> short.copy(order = index) }
                             it.copy(shorts = ChannelSection.Ready(merged),
@@ -526,8 +612,7 @@ class ChannelViewModel(
                             @Suppress("UNCHECKED_CAST")
                             val added = appended.first as List<ChannelLiveVideo>
                             val page = ready.value
-                            // Live pages re-partition the combined list by liveNow, then
-                            // renumber each partition so local sorts span every loaded page.
+                            // Live pages re-partition the combined list by liveNow, then renumber each partition so local sorts span every loaded page.
                             val combined = (page.all + added).distinctBy { v -> v.id }
                             it.copy(live = ChannelSection.Ready(page.copy(
                                 current = combined.filter { v -> v.liveNow }
@@ -541,7 +626,7 @@ class ChannelViewModel(
                         ChannelTab.Playlists -> {
                             val ready = it.playlists as? ChannelSection.Ready ?: return@update it
                             @Suppress("UNCHECKED_CAST")
-                            val added = appended.first as List<com.hhst.youtubelite.playlist.domain.PlaylistSummary>
+                            val added = appended.first as List<PlaylistSummary>
                             it.copy(playlists = ChannelSection.Ready((ready.value + added).distinctBy { p -> p.id }),
                                 playlistsNextKey = nextKey,
                                 playlistsAppend = nextAppend)
@@ -556,14 +641,24 @@ class ChannelViewModel(
                         }
                     }
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (current == sectionGenerations[tab]) _state.update {
+                    when (tab) {
+                        ChannelTab.Shorts -> it.copy(shortsAppend = AppendState.Failed)
+                        ChannelTab.Live -> it.copy(liveAppend = AppendState.Failed)
+                        ChannelTab.Playlists -> it.copy(playlistsAppend = AppendState.Failed)
+                        else -> it.copy(postsAppend = AppendState.Failed)
+                    }
+                }
+                throw cancelled
+            }
             catch (_: Exception) {
                 if (current == sectionGenerations[tab]) _state.update {
                     when (tab) {
-                        ChannelTab.Shorts -> it.copy(shortsAppend = com.hhst.youtubelite.home.domain.AppendState.Failed)
-                        ChannelTab.Live -> it.copy(liveAppend = com.hhst.youtubelite.home.domain.AppendState.Failed)
-                        ChannelTab.Playlists -> it.copy(playlistsAppend = com.hhst.youtubelite.home.domain.AppendState.Failed)
-                        else -> it.copy(postsAppend = com.hhst.youtubelite.home.domain.AppendState.Failed)
+                        ChannelTab.Shorts -> it.copy(shortsAppend = AppendState.Failed)
+                        ChannelTab.Live -> it.copy(liveAppend = AppendState.Failed)
+                        ChannelTab.Playlists -> it.copy(playlistsAppend = AppendState.Failed)
+                        else -> it.copy(postsAppend = AppendState.Failed)
                     }
                 }
             }
@@ -573,39 +668,49 @@ class ChannelViewModel(
     private fun loadSearchNext() {
         val state = _state.value
         val cursor = state.searchNextKey ?: return
-        if (state.searchAppend == com.hhst.youtubelite.home.domain.AppendState.Loading) return
+        if (state.searchAppend == AppendState.Loading) return
         val request = searchGeneration
         searchNextJob?.cancel()
-        _state.update { it.copy(searchAppend = com.hhst.youtubelite.home.domain.AppendState.Loading) }
+        _state.update { it.copy(searchAppend = AppendState.Loading) }
         searchNextJob = viewModelScope.launch {
             try {
                 val page = repository.searchNext(state.channelId, cursor)
                 if (request != searchGeneration || state.submittedQuery != _state.value.submittedQuery) return@launch
                 val existingIds = (state.searchResults as? ChannelSection.Ready)?.value.orEmpty().mapTo(hashSetOf()) { it.id }
+                val existingPlaylistIds = state.searchPlaylists.mapTo(hashSetOf()) { it.id }
                 val nextKey = continuation(ChannelTab.Search).nextAfter(cursor, page.nextKey)
-                val nextAppend = recordAppendProgress(ChannelTab.Search, page.videos.any { it.id !in existingIds },
-                    nextKey)
+                val nextAppend = recordAppendProgress(
+                    ChannelTab.Search,
+                    page.videos.any { it.id !in existingIds } || page.playlists.any { it.id !in existingPlaylistIds },
+                    nextKey,
+                )
                 _state.update {
                     val ready = it.searchResults as? ChannelSection.Ready ?: return@update it
                     it.copy(searchResults = ChannelSection.Ready((ready.value + page.videos).distinctBy { v -> v.id }),
+                        searchPlaylists = (it.searchPlaylists + page.playlists).distinctBy { p -> p.id },
                         searchNextKey = nextKey,
                         searchAppend = nextAppend)
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (request == searchGeneration && state.submittedQuery == _state.value.submittedQuery)
+                    _state.update { it.copy(searchAppend = AppendState.Failed) }
+                throw cancelled
+            }
             catch (_: Exception) {
                 if (request == searchGeneration && state.submittedQuery == _state.value.submittedQuery)
-                    _state.update { it.copy(searchAppend = com.hhst.youtubelite.home.domain.AppendState.Failed) }
+                    _state.update { it.copy(searchAppend = AppendState.Failed) }
             }
         }
     }
 
     private fun loadVideosNext() {
+        if (_state.value.refreshing) return
         val ready = uiState.value.content as? ChannelContent.Ready ?: return
         val next = ready.page.videosNextKey ?: return
         if (appendJob?.isActive == true || sectionJobs[ChannelTab.Videos]?.isActive == true) return
         val requestGeneration = generation
         val sectionGeneration = sectionGenerations[ChannelTab.Videos]
-        _state.update { it.copy(videosAppend = com.hhst.youtubelite.home.domain.AppendState.Loading) }
+        _state.update { it.copy(videosAppend = AppendState.Loading) }
         appendJob = viewModelScope.launch {
             try {
                 val page = repository.videos(uiState.value.channelId, next)
@@ -625,10 +730,14 @@ class ChannelViewModel(
                         videosAppend = nextAppend,
                     )
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation && sectionGeneration == sectionGenerations[ChannelTab.Videos])
+                    _state.update { it.copy(videosAppend = AppendState.Failed) }
+                throw cancelled
+            }
             catch (_: Exception) {
                 if (requestGeneration == generation && sectionGeneration == sectionGenerations[ChannelTab.Videos])
-                    _state.update { it.copy(videosAppend = com.hhst.youtubelite.home.domain.AppendState.Failed) }
+                    _state.update { it.copy(videosAppend = AppendState.Failed) }
             }
         }
     }
@@ -678,58 +787,60 @@ class ChannelViewModel(
         sectionJobs.clear()
         sectionGenerations.keys.toList().forEach { sectionGenerations[it] = sectionGenerations.getValue(it) + 1 }
         val requestGeneration = ++generation
-        _state.update { it.copy(content = ChannelContent.Loading,
-            videosAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            shortsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            liveAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            postsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle,
-            playlistsAppend = com.hhst.youtubelite.home.domain.AppendState.Idle) }
+        _state.update { it.copy(content = retained ?: ChannelContent.Loading, refreshing = retained != null, filtered = false,
+            videosAppend = AppendState.Idle,
+            shortsAppend = AppendState.Idle,
+            liveAppend = AppendState.Idle,
+            postsAppend = AppendState.Idle,
+            playlistsAppend = AppendState.Idle) }
         loadJob = viewModelScope.launch {
             try {
                 val page = repository.channel(uiState.value.channelId)
+                currentCoroutineContext().ensureActive()
                 if (requestGeneration != generation) return@launch
                 resetContinuation(ChannelTab.Videos)
                 resetContinuation(ChannelTab.Playlists)
                 savedState["channelId"] = page.profile.channelId
-                _state.update { it.copy(channelId = page.profile.channelId, content = ChannelContent.Ready(page),
+                _state.update { it.copy(channelId = page.profile.channelId, content = ChannelContent.Ready(page), refreshing = false,
                     playlistsNextKey = null,
                     videosTab = if (page.videosDeferred) ChannelSection.Loading else ChannelSection.Ready(Unit),
                     playlists = if (page.playlistsDeferred) ChannelSection.Loading
                         else if (page.playlists.isEmpty()) ChannelSection.Empty else ChannelSection.Ready(page.playlists)) }
                 ensureSectionLoaded(_state.value.selectedTab)
             } catch (cancelled: CancellationException) {
+                if (requestGeneration == generation)
+                    _state.update { it.copy(content = if (retained == null) ChannelContent.Failed else it.content, refreshing = false) }
                 throw cancelled
-            } catch (error: com.hhst.youtubelite.data.media.MediaException) {
+            } catch (_: KeywordFilteredContentException) {
                 if (requestGeneration != generation) return@launch
-                _state.update { it.copy(content = retained ?: ChannelContent.Failed,
-                    verification = com.hhst.youtubelite.core.trafficChallenge(error) ?: it.verification) }
+                _state.update { it.copy(content = ChannelContent.Failed, refreshing = false, filtered = true, overlay = ChannelOverlay.None,
+                    verification = null, searchResults = null, shorts = ChannelSection.Empty, live = ChannelSection.Empty,
+                    posts = ChannelSection.Empty, playlists = ChannelSection.Empty) }
+            } catch (error: MediaException) {
+                if (requestGeneration != generation) return@launch
+                _state.update { it.copy(content = if (retained == null) ChannelContent.Failed else it.content, refreshing = false,
+                    verification = trafficChallenge(error) ?: it.verification) }
                 if (retained != null) {
                     notices.trySend(AppNotice.Message("Couldn't refresh channel. Try again."))
-                    // Page refresh cancelled section reads; resume only the visible
-                    // section if it had not produced content yet.
+                    // Page refresh cancelled section reads; resume only the visible section if it had not produced content yet.
                     ensureSectionLoaded(_state.value.selectedTab)
                 }
             } catch (_: Exception) {
                 if (requestGeneration != generation) return@launch
-                _state.update { it.copy(content = retained ?: ChannelContent.Failed) }
+                _state.update { it.copy(content = if (retained == null) ChannelContent.Failed else it.content, refreshing = false) }
                 if (retained != null) {
                     notices.trySend(AppNotice.Message("Couldn't refresh channel. Try again."))
-                    // Page refresh cancelled section reads; resume only the visible
-                    // section if it had not produced content yet.
                     ensureSectionLoaded(_state.value.selectedTab)
                 }
             }
         }
     }
 
-    /**
-     * Verification finished (RESULT_OK): retry once with the current identity, never
-     * automatically on another failure, so no request loop can form.
-     */
+    /** Verification finished (RESULT_OK): retry once with the current identity; never auto-retry another failure, so no request loop can form. */
     fun verificationCompleted(challengeUrl: String? = _state.value.verification?.challengeUrl) {
         if (challengeUrl == null || _state.value.verification?.challengeUrl != challengeUrl) return
         _state.update { it.copy(verification = null) }
-        load()
+        load(keepContent = true)
     }
 
     private fun continuation(tab: ChannelTab): ContinuationHistory =

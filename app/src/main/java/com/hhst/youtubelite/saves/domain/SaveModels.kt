@@ -1,11 +1,11 @@
 package com.hhst.youtubelite.saves.domain
 
-/** A local personal list that can receive a fixture video through a typed request. */
+import com.hhst.youtubelite.playlist.domain.SystemPlaylistKind
+
 data class SavePlaylist(val id: String, val title: String)
 
 /**
- * What the save sheet hands back to its host. The host decides how the request is recorded;
- * selecting a target never mutates the local fixture or shows a saved badge.
+ * A destination selected in the save sheet. The host performs the save and updates its state.
  */
 sealed interface SaveDestination {
     data object WatchLater : SaveDestination
@@ -15,7 +15,7 @@ sealed interface SaveDestination {
 data class NewPlaylistDraft(val title: String = "", val description: String = "")
 
 /** Server-backed playlist entry for the live save sheet; [contains] is the server's own flag. */
-data class SaveChoice(val id: String, val title: String, val contains: Boolean)
+data class SaveChoice(val id: String, val title: String, val contains: Boolean, val systemKind: SystemPlaylistKind? = null)
 
 /** Collection reads and confirmed writes for the current storage scope. */
 interface SaveRepository {

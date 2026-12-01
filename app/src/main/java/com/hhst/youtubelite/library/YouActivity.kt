@@ -1,24 +1,24 @@
 package com.hhst.youtubelite.library
 
-import com.hhst.youtubelite.ui.design.labelResource
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
-import com.hhst.youtubelite.ui.observeAccountChanges
-
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import com.hhst.youtubelite.core.PageSnapshotIdentity
+import com.hhst.youtubelite.music.domain.MusicEntry
+import com.hhst.youtubelite.music.openMusic
+import com.hhst.youtubelite.music.MusicPlayerActivity
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
+
 import androidx.activity.compose.BackHandler
-import com.hhst.youtubelite.ui.design.setAppContent
-import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.getValue
@@ -26,6 +26,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -35,13 +38,26 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.App
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.account.SignInFlow
+import com.hhst.youtubelite.account.domain.AccountItem
 import com.hhst.youtubelite.account.domain.AccountMenuAction
 import com.hhst.youtubelite.account.presentation.AccountMenuHeader
+import com.hhst.youtubelite.account.presentation.AccountSwitchSheet
 import com.hhst.youtubelite.account.presentation.accountMenuActions
 import com.hhst.youtubelite.channel.ChannelActivity
+import com.hhst.youtubelite.core.TrafficVerificationActivity
+import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.data.media.AccountRestoration
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.data.media.MediaClient
+import com.hhst.youtubelite.notifications.MediaNotificationsRepository
+import com.hhst.youtubelite.notifications.NotificationsActivity
+import com.hhst.youtubelite.downloader.ui.DownloadUi
 import com.hhst.youtubelite.data.media.ContentSource
 import com.hhst.youtubelite.library.data.LibraryScenario
+import com.hhst.youtubelite.library.domain.HistoryMenuAction
 import com.hhst.youtubelite.library.domain.LibraryAction
 import com.hhst.youtubelite.library.domain.LibraryContent
 import com.hhst.youtubelite.library.domain.LibraryNavigationRequest
@@ -49,32 +65,56 @@ import com.hhst.youtubelite.library.domain.LibraryOverlay
 import com.hhst.youtubelite.library.presentation.YouScreen
 import com.hhst.youtubelite.library.presentation.YouViewModel
 import com.hhst.youtubelite.library.presentation.verificationCompleted
+import com.hhst.youtubelite.player.surface.LibraryQueueSheet
 import com.hhst.youtubelite.playlist.PlaylistActivity
+import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
+import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
+import com.hhst.youtubelite.saves.presentation.SaveSheetLive
+import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
+
 import com.hhst.youtubelite.search.SearchResultsActivity
 import com.hhst.youtubelite.settings.SettingsActivity
+import com.hhst.youtubelite.share.ShareGateway
+import com.hhst.youtubelite.ui.ContentActivity
 import com.hhst.youtubelite.ui.about.AboutActivity
+import com.hhst.youtubelite.ui.RootExitBackHandler
+import com.hhst.youtubelite.ui.components.AppAlertDialog
+import com.hhst.youtubelite.ui.components.AppTextButton
 import com.hhst.youtubelite.ui.components.MainTab
 import com.hhst.youtubelite.ui.components.MainTabs
+import com.hhst.youtubelite.ui.components.rememberSearchRows
 import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.AppText
+import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
+import com.hhst.youtubelite.ui.design.MenuSheetItem
 import com.hhst.youtubelite.ui.design.SearchPanel
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.setAppContent
+import com.hhst.youtubelite.ui.observeAccountChanges
+import com.hhst.youtubelite.ui.observeAccountRestoration
+import com.hhst.youtubelite.ui.observeLibraryChanges
+import com.hhst.youtubelite.ui.renderNotice
+import com.hhst.youtubelite.ui.theme.AppStyle
 import com.hhst.youtubelite.watch.WatchActivity
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import org.koin.java.KoinJavaComponent
 
-import com.hhst.youtubelite.ui.renderNotice
-
-class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
+class YouActivity : ContentActivity() {
     lateinit var youViewModel: YouViewModel
         private set
     var lastNavigationRequest: LibraryNavigationRequest? = null
         private set
 
     private val verificationLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+        ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         // Cancelled verification keeps the card; a completed one grants one retry.
         if (result.resultCode == RESULT_OK) youViewModel.verificationCompleted(
-            result.data?.getStringExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE))
+            result.data?.getStringExtra(TrafficVerificationActivity.EXTRA_CHALLENGE))
     }
 
     /** Test seam: records the typed request without opening the downloads manager. */
@@ -83,38 +123,59 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
     private var showQueue by mutableStateOf(false)
     private var showSwitchSheet by mutableStateOf(false)
     private var confirmSignOut by mutableStateOf(false)
+    private var notificationCount by mutableStateOf<Long?>(null)
+    private var notificationGeneration: Long? = null
+    private var notificationJob: Job? = null
+    private val notificationRepository by lazy {
+        MediaNotificationsRepository(KoinJavaComponent.getKoin().get<MediaClient>())
+    }
 
-    val shareGateway: com.hhst.youtubelite.share.ShareGateway by lazy { com.hhst.youtubelite.share.ShareGateway(this) }
+    val shareGateway: ShareGateway by lazy { ShareGateway(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sources = org.koin.java.KoinJavaComponent.getKoin().get<com.hhst.youtubelite.data.media.ContentRepositories>()
-        val fixtures = com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)
-        enableEdgeToEdge(SystemBarStyle.light(Color.WHITE, Color.WHITE), SystemBarStyle.light(Color.WHITE, Color.WHITE))
-        val signedIn = if (fixtures) intent.getBooleanExtra(EXTRA_SIGNED_IN, false) else com.hhst.youtubelite.data.media.MediaSession.signedIn()
+        val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
+        val fixtures = ContentRepositories.fixtures(intent)
+        enableThemedEdgeToEdge()
+        val signedIn = if (fixtures) intent.getBooleanExtra(EXTRA_SIGNED_IN, false) else MediaSession.optimisticSignedIn()
         val scenario = if (BuildConfig.DEBUG) LibraryScenario.parse(intent.getStringExtra(EXTRA_SCENARIO)) else LibraryScenario.Content
         youViewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                 require(modelClass == YouViewModel::class.java)
-                return YouViewModel(if (fixtures) ContentSource.fixtureCatalog!!.library(scenario) else sources.library, extras.createSavedStateHandle(), scenario, signedIn,
-                    if (fixtures) null else sources.saves) as T
+                val repository = ContentSource.fixtureCatalog?.takeIf { fixtures }?.library(scenario) ?: sources.library()
+                return YouViewModel(repository, extras.createSavedStateHandle(), scenario, signedIn,
+                    if (fixtures) null else sources.saves,
+                    snapshots = if (fixtures) null else sources.snapshots,
+                    snapshotIdentity = if (fixtures) { { null } } else PageSnapshotIdentity::current) as T
             }
         })[YouViewModel::class.java]
-        if (!fixtures) observeAccountChanges(::syncSession)
+        if (!fixtures) {
+            observeAccountChanges(::syncSession)
+            observeAccountRestoration(::syncSession)
+        }
+        if (!fixtures) observeLibraryChanges { youViewModel.onAction(LibraryAction.Retry) }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 youViewModel.navigationRequests.collect { request ->
                     lastNavigationRequest = request
                     when (request) {
-                        is LibraryNavigationRequest.MenuAction -> if (request.action == com.hhst.youtubelite.library.domain.HistoryMenuAction.Share) {
-                            shareGateway.share(request.videoId)
+                        is LibraryNavigationRequest.MenuAction -> if (request.action == HistoryMenuAction.Share) {
+                            val entry = (youViewModel.uiState.value.content as? LibraryContent.Ready)
+                                ?.page?.history?.firstOrNull { it.videoId == request.videoId }
+                            shareGateway.share(request.videoId, entry?.music)
                         }
 
                         is LibraryNavigationRequest.OpenVerification -> verificationLauncher.launch(
-                            android.content.Intent(this@YouActivity, com.hhst.youtubelite.core.TrafficVerificationActivity::class.java)
-                                .putExtra(com.hhst.youtubelite.core.TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
-                        is LibraryNavigationRequest.Watch -> launchNavigation(WatchActivity.intent(this@YouActivity, request.videoId))
+                            Intent(this@YouActivity, TrafficVerificationActivity::class.java)
+                                .putExtra(TrafficVerificationActivity.EXTRA_CHALLENGE, request.challengeUrl))
+                        is LibraryNavigationRequest.Watch -> {
+                            val entry = (youViewModel.uiState.value.content as? LibraryContent.Ready)?.page?.history?.firstOrNull { it.videoId == request.videoId }
+                            if (entry?.music != null) openMusic(MusicEntry(entry.music.kind,
+                                entry.title, entry.videoId, playlistId = entry.music.playlistId, artists = entry.music.artists,
+                                album = entry.music.album, artwork = entry.artwork, subtitle = entry.author))
+                            else launchNavigation(WatchActivity.intent(this@YouActivity, request.videoId))
+                        }
                         is LibraryNavigationRequest.Channel -> launchNavigation(ChannelActivity.intent(this@YouActivity, request.channelId))
                         is LibraryNavigationRequest.Playlist -> launchNavigation(PlaylistActivity.intent(this@YouActivity, request.playlistId))
                         is LibraryNavigationRequest.Search -> launchNavigation(SearchResultsActivity.intent(this@YouActivity, request.query))
@@ -122,14 +183,14 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
                         LibraryNavigationRequest.OpenPlaylists -> launchNavigation(PlaylistsActivity.intent(this@YouActivity, scenario))
                         LibraryNavigationRequest.OpenQueue -> showQueue = true
                         LibraryNavigationRequest.OpenDownloads ->
-                            if (launchDownloads) com.hhst.youtubelite.downloader.ui.DownloadUi.openManager(this@YouActivity)
+                            if (launchDownloads) DownloadUi.openManager(this@YouActivity)
                         LibraryNavigationRequest.VoiceSearch -> if (!fixtures) openVoiceSearch()
                         LibraryNavigationRequest.SignIn -> SignInFlow.open(this@YouActivity)
                         LibraryNavigationRequest.SwitchAccount -> showSwitchSheet = true
                         LibraryNavigationRequest.SignOut -> confirmSignOut = true
-                        LibraryNavigationRequest.Settings -> startActivity(SettingsActivity.intent(this@YouActivity))
+                        LibraryNavigationRequest.Settings -> launchNavigation(SettingsActivity.intent(this@YouActivity))
                         LibraryNavigationRequest.About ->
-                            startActivity(Intent(this@YouActivity, AboutActivity::class.java))
+                            launchNavigation(Intent(this@YouActivity, AboutActivity::class.java))
                         is LibraryNavigationRequest.Destination -> openTab(request.tab)
                         // No `else`: a new request type must fail to compile here.
                     }
@@ -145,39 +206,68 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
         }
         setAppContent {
             val state by youViewModel.uiState.collectAsStateWithLifecycle()
-            com.hhst.youtubelite.ui.design.WriteProgressOverlay(youViewModel.writes)
-            youViewModel.saveSheet?.let { com.hhst.youtubelite.ui.design.WriteProgressOverlay(it.writes) }
+            val saveSheetState = youViewModel.saveSheet?.state?.collectAsStateWithLifecycle()?.value
+            val restoration by MediaSession.restoration.collectAsStateWithLifecycle()
+            WriteProgressOverlay(youViewModel.writes)
+            youViewModel.saveSheet?.let { WriteProgressOverlay(it.writes) }
             val back: () -> Unit = {
                 if (youViewModel.saveSheet?.state?.value != null) youViewModel.saveSheet?.dismiss()
                 else if (confirmSignOut) confirmSignOut = false
                 else if (showQueue) showQueue = false
                 else if (showSwitchSheet) showSwitchSheet = false
                 else if (state.overlay != LibraryOverlay.None) youViewModel.onAction(LibraryAction.CloseOverlay)
-                else MainTabs.intent(this, MainTab.Home, state.signedIn)?.let(::startActivity)
+                else finish()
             }
-            BackHandler(onBack = back)
-            YouScreen(state, youViewModel::onAction,
-                modifier = Modifier.fillMaxSize().background(com.hhst.youtubelite.ui.design.DesignTokens.Background)
-                    .windowInsetsPadding(WindowInsets.safeDrawing).imePadding())
-            if (showQueue) com.hhst.youtubelite.player.surface.LibraryQueueSheet(
+            val youOverlay = saveSheetState != null || confirmSignOut || showQueue || showSwitchSheet ||
+                state.overlay != LibraryOverlay.None
+            BackHandler(enabled = youOverlay, onBack = back)
+            RootExitBackHandler(enabled = !youOverlay)
+            Column(Modifier.fillMaxSize().background(DesignTokens.Background)
+                .windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+                if (!fixtures) when (val restoring = restoration) {
+                    AccountRestoration.Pending, AccountRestoration.Running ->
+                        AppText(stringResource(R.string.ui_finishing_sign_in),
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    is AccountRestoration.Failed -> Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("account-restore-failed"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppText(stringResource(if (restoring.canRetry) R.string.ui_something_went_wrong_please_try_again else R.string.ui_sign_in_to_continue),
+                            Modifier.weight(1f))
+                        AppTextButton(onClick = {
+                            if (restoring.canRetry) retrySavedSession() else SignInFlow.open(this@YouActivity)
+                        }, modifier = Modifier.testTag("account-restore-retry")) {
+                            AppText(stringResource(if (restoring.canRetry) R.string.retry else R.string.ui_sign_in))
+                        }
+                    }
+                    AccountRestoration.Idle -> Unit
+                }
+                YouScreen(state, { action ->
+                    if (!fixtures && action == LibraryAction.Retry &&
+                        (MediaSession.restoration.value as? AccountRestoration.Failed)?.canRetry == true) retrySavedSession()
+                    youViewModel.onAction(action)
+                }, modifier = Modifier.weight(1f).fillMaxWidth(), notificationCount = notificationCount,
+                    onNotifications = { launchNavigation(NotificationsActivity.intent(this@YouActivity)) })
+            }
+            if (showQueue) LibraryQueueSheet(
                 onDismiss = { showQueue = false },
                 onPlay = { id -> showQueue = false; launchNavigation(WatchActivity.intent(this, id)) },
+                onPlayMusic = { showQueue = false; launchNavigation(MusicPlayerActivity.intent(this)) },
             )
             youViewModel.saveSheet?.let { sheet ->
-                val sheetState by sheet.state.collectAsStateWithLifecycle()
-                sheetState?.let { current ->
-                    if (current.newPlaylist) com.hhst.youtubelite.saves.presentation.NewPlaylistSheet(
-                        draft = com.hhst.youtubelite.saves.domain.NewPlaylistDraft(current.title, current.description),
+                saveSheetState?.let { current ->
+                    if (current.newPlaylist) NewPlaylistSheet(
+                        draft = NewPlaylistDraft(current.title, current.description),
                         onDismiss = sheet::dismiss,
                         onDraftChange = { sheet.draftChanged(it.title, it.description) },
                         onSubmit = sheet::submitNewPlaylist,
                         pending = current.pending,
-                    ) else com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet(
+                    ) else SaveToPlaylistSheet(
                         playlists = emptyList(),
                         onDismiss = sheet::dismiss,
                         onSelect = {},
                         onNewPlaylist = sheet::openNewPlaylist,
-                        live = com.hhst.youtubelite.saves.presentation.SaveSheetLive(
+                        live = SaveSheetLive(
                             choices = current.choices,
                             failed = current.choicesFailed,
                             pending = current.pending,
@@ -189,7 +279,7 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
             }
             if (state.overlay == LibraryOverlay.Search) {
                 val query = state.query.trim()
-                val rows = com.hhst.youtubelite.ui.components.rememberSearchRows(if (fixtures) null else sources.suggestions, query)
+                val rows = rememberSearchRows(if (fixtures) null else sources.suggestions, query)
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
                     SearchPanel(
                         query = state.query,
@@ -209,9 +299,9 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     val actions = listOf(AccountMenuAction.SwitchAccount, AccountMenuAction.Settings, AccountMenuAction.About)
                     MenuBottomSheet(
                         items = actions.map { action ->
-                            com.hhst.youtubelite.ui.design.MenuSheetItem(null,
+                            MenuSheetItem(null,
                                 if (action == AccountMenuAction.SwitchAccount &&
-                                    (fixtures || com.hhst.youtubelite.data.media.MediaSession.accounts().none { !it.disabled })) stringResource(R.string.ui_sign_in) else stringResource(action.labelResource),
+                                    (fixtures || MediaSession.accounts().none { !it.disabled })) stringResource(R.string.ui_sign_in) else stringResource(action.labelResource),
                                 tag = "account-action-${action.tag}")
                         },
                         onDismiss = { youViewModel.onAction(LibraryAction.CloseOverlay) },
@@ -221,7 +311,7 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
                 } else {
                     MenuBottomSheet(
                         items = accountMenuActions.map { action ->
-                            com.hhst.youtubelite.ui.design.MenuSheetItem(null, stringResource(action.labelResource),
+                            MenuSheetItem(null, stringResource(action.labelResource),
                                 tag = "account-action-${action.tag}")
                         },
                         onDismiss = { youViewModel.onAction(LibraryAction.CloseOverlay) },
@@ -236,37 +326,41 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     )
                 }
             }
-            if (state.overlay is LibraryOverlay.Menu) {
-                com.hhst.youtubelite.ui.design.MenuBottomSheet(
-                    items = com.hhst.youtubelite.library.domain.HistoryMenuAction.entries.map { action ->
-                        com.hhst.youtubelite.ui.design.MenuSheetItem(action.icon(), stringResource(action.labelResource))
+            (state.overlay as? LibraryOverlay.Menu)?.let { menu ->
+                val entry = (state.content as? LibraryContent.Ready)?.page?.history?.firstOrNull { it.videoId == menu.videoId }
+                val actions = HistoryMenuAction.entries.filter { action ->
+                    fixtures || action != HistoryMenuAction.RemoveFromHistory || !entry?.removeToken.isNullOrBlank()
+                }
+                MenuBottomSheet(
+                    items = actions.map { action ->
+                        MenuSheetItem(action.icon(), stringResource(action.labelResource))
                     },
                     onDismiss = { youViewModel.onAction(LibraryAction.CloseOverlay) },
                     onSelect = { index ->
-                        youViewModel.onAction(LibraryAction.MenuSelected(com.hhst.youtubelite.library.domain.HistoryMenuAction.entries[index]))
+                        youViewModel.onAction(LibraryAction.MenuSelected(actions[index]))
                     },
                     paneTitle = stringResource(R.string.ui_history_actions),
                 )
             }
             if (showSwitchSheet) {
                 // Fixtures keep a deterministic second account so the switcher is testable offline.
-                val deviceSelected = !fixtures && com.hhst.youtubelite.data.media.MediaSession.anonymousMode()
+                val deviceSelected = !fixtures && MediaSession.anonymousMode()
                 val items = if (fixtures) {
                     val current = (state.content as? LibraryContent.Ready)?.page?.account
-                    listOfNotNull(current?.let { com.hhst.youtubelite.account.domain.AccountItem(it.channelId, it.name, it.handle, it.avatar, selected = true) }) +
-                        com.hhst.youtubelite.account.domain.AccountItem("litube-maker", "Litube Maker", "@litube-maker", "", selected = false)
+                    listOfNotNull(current?.let { AccountItem(it.channelId, it.name, it.handle, it.avatar, selected = true) }) +
+                        AccountItem("litube-maker", "Litube Maker", "@litube-maker", "", selected = false)
                 } else {
-                    val selectedId = if (deviceSelected) null else com.hhst.youtubelite.data.media.MediaSession.snapshot().accountId
-                    com.hhst.youtubelite.data.media.MediaSession.accounts().filterNot { it.disabled }.map {
-                        com.hhst.youtubelite.account.domain.AccountItem(it.id, it.name.orEmpty(), it.email.orEmpty(), it.photo.orEmpty(), it.id == selectedId)
+                    val selectedId = if (deviceSelected) null else MediaSession.snapshot().accountId
+                    MediaSession.accounts().filterNot { it.disabled }.map {
+                        AccountItem(it.id, it.name.orEmpty(), it.email.orEmpty(), it.photo.orEmpty(), it.id == selectedId)
                     }
                 }
-                com.hhst.youtubelite.account.presentation.AccountSwitchSheet(items,
+                AccountSwitchSheet(items,
                     onSelect = { id ->
                         showSwitchSheet = false
                         if (!fixtures) {
-                            if (com.hhst.youtubelite.data.media.MediaSession.selectAccount(id)) {
-                                val session = com.hhst.youtubelite.data.media.MediaSession.snapshot()
+                            if (MediaSession.selectAccount(id)) {
+                                val session = MediaSession.snapshot()
                                 youViewModel.updateSession(session.signedIn, session.generation)
                             }
                         }
@@ -274,8 +368,8 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     onUseDevice = {
                         showSwitchSheet = false
                         if (!fixtures) {
-                            com.hhst.youtubelite.data.media.MediaSession.setAnonymousMode(true)
-                            val session = com.hhst.youtubelite.data.media.MediaSession.snapshot()
+                            MediaSession.setAnonymousMode(true)
+                            val session = MediaSession.snapshot()
                             youViewModel.updateSession(session.signedIn, session.generation)
                         }
                     },
@@ -286,36 +380,36 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
                     onDismiss = { showSwitchSheet = false })
             }
             if (confirmSignOut) {
-                com.hhst.youtubelite.ui.components.AppAlertDialog(
+                AppAlertDialog(
                     onDismissRequest = { confirmSignOut = false },
-                    title = { com.hhst.youtubelite.ui.design.AppText(stringResource(R.string.ui_sign_out)) },
-                    text = { com.hhst.youtubelite.ui.design.AppText(stringResource(R.string.ui_this_removes_the_account_from_this_device_downloads_and_settings_are_k)) },
+                    title = { AppText(stringResource(R.string.ui_sign_out)) },
+                    text = { AppText(stringResource(R.string.ui_this_removes_the_account_from_this_device_downloads_and_settings_are_k)) },
                     confirmButton = {
-                        com.hhst.youtubelite.ui.components.AppTextButton(onClick = {
+                        AppTextButton(onClick = {
                             confirmSignOut = false
                             if (!fixtures) {
-                                com.hhst.youtubelite.data.media.MediaSession.signOut()
-                                val session = com.hhst.youtubelite.data.media.MediaSession.snapshot()
+                                SignInFlow.signOut()
+                                val session = MediaSession.snapshot()
                                 youViewModel.updateSession(session.signedIn, session.generation)
                             }
                         }, modifier = Modifier.testTag("account-signout-confirm")) {
-                            com.hhst.youtubelite.ui.design.AppText(stringResource(R.string.ui_sign_out_2), color = com.hhst.youtubelite.ui.theme.AppStyle.Action)
+                            AppText(stringResource(R.string.ui_sign_out_2), color = AppStyle.Action)
                         }
                     },
                     dismissButton = {
-                        com.hhst.youtubelite.ui.components.AppTextButton(onClick = { confirmSignOut = false }) {
-                            com.hhst.youtubelite.ui.design.AppText(stringResource(R.string.cancel))
+                        AppTextButton(onClick = { confirmSignOut = false }) {
+                            AppText(stringResource(R.string.cancel))
                         }
                     })
             }
         }
     }
 
-    private fun com.hhst.youtubelite.library.domain.HistoryMenuAction.icon() = when (this) {
-        com.hhst.youtubelite.library.domain.HistoryMenuAction.WatchLater -> AppIcon.Clock
-        com.hhst.youtubelite.library.domain.HistoryMenuAction.SaveToPlaylist -> AppIcon.Bookmark
-        com.hhst.youtubelite.library.domain.HistoryMenuAction.Share -> AppIcon.Share
-        com.hhst.youtubelite.library.domain.HistoryMenuAction.RemoveFromHistory -> AppIcon.Close
+    private fun HistoryMenuAction.icon() = when (this) {
+        HistoryMenuAction.WatchLater -> AppIcon.Clock
+        HistoryMenuAction.SaveToPlaylist -> AppIcon.Bookmark
+        HistoryMenuAction.Share -> AppIcon.Share
+        HistoryMenuAction.RemoveFromHistory -> AppIcon.Close
     }
 
     private fun openTab(tab: MainTab) {
@@ -326,11 +420,50 @@ class YouActivity : com.hhst.youtubelite.ui.ContentActivity() {
     override fun onResume() {
         super.onResume()
         syncSession()
+        if (!ContentRepositories.fixtures(intent)) refreshNotificationCount(force = true)
     }
 
     private fun syncSession() {
-        if (!com.hhst.youtubelite.data.media.ContentRepositories.fixtures(intent)) {
-            com.hhst.youtubelite.data.media.MediaSession.snapshot().let { youViewModel.updateSession(it.signedIn, it.generation) }
+        if (!ContentRepositories.fixtures(intent)) {
+            MediaSession.snapshot().let {
+                youViewModel.updateSession(it.signedIn || MediaSession.hasPendingSignIn(), it.generation)
+            }
+            refreshNotificationCount()
+        }
+    }
+
+    private fun refreshNotificationCount(force: Boolean = false) {
+        val current = MediaSession.snapshot()
+        if (notificationGeneration != current.generation) {
+            notificationJob?.cancel()
+            notificationCount = null
+        } else if (notificationJob?.isActive == true || !force) return
+        notificationGeneration = current.generation
+        if (!current.signedIn) {
+            notificationCount = null
+            return
+        }
+        notificationJob = lifecycleScope.launch {
+            try {
+                val count = notificationRepository.count(current.generation)
+                if (MediaSession.snapshot().generation == current.generation) notificationCount = count
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (MediaSession.snapshot().generation == current.generation) notificationCount = null
+            }
+        }
+    }
+
+    private fun retrySavedSession() {
+        lifecycleScope.launch {
+            try {
+                (application as App).restoreSavedSession(retry = true).await()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The restoration state keeps the account-page retry and failure visible.
+            }
         }
     }
 

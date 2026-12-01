@@ -10,6 +10,7 @@ import com.hhst.youtubelite.downloader.core.DownloadTarget
 import com.hhst.youtubelite.core.PipAutoEnter
 import com.hhst.youtubelite.downloader.engine.BackgroundDownloadScheduler
 import com.hhst.youtubelite.extractor.Promise
+import com.hhst.youtubelite.ui.NavigationTransitions
 import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 
@@ -65,17 +66,13 @@ class DownloadActionReceiver : BroadcastReceiver() {
     }
 }
 
-/**
- * Visible trampoline so resume registers UIDT from a legal user interaction.
- * View/Resume open [DownloadActivity] with [DownloadActions.EXTRA_BATCH_ID].
- */
+/** Visible trampoline so resume registers UIDT from a legal user interaction; View/Resume open [DownloadActivity] with [DownloadActions.EXTRA_BATCH_ID]. */
 class DownloadActionActivity : Activity() {
     private var pipHandle: PipAutoEnter.Handle? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Nested with DownloadActivity: always increment so onDestroy cannot
-        // drop the manager's suppress while it is still in front.
+        // Nested with DownloadActivity: always increment so onDestroy cannot drop the manager's suppress while it is still in front.
         pipHandle = PipAutoEnter.suppress()
         val action = intent.action
         val batchId = intent.getStringExtra(DownloadActions.EXTRA_BATCH_ID)
@@ -83,12 +80,11 @@ class DownloadActionActivity : Activity() {
             DownloadActions.handle(action, batchId)
         }
         if (action == DownloadActions.VIEW || action == DownloadActions.RESUME) {
-            startActivity(
-                DownloadActivity.intent(this, batchId = batchId)
-                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            )
+            val manager = DownloadActivity.intent(this, batchId = batchId)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(manager, NavigationTransitions.openOptions(this, manager))
         }
-        finish()
+        NavigationTransitions.finishInstant(this) { super.finish() }
     }
 
     override fun onDestroy() {

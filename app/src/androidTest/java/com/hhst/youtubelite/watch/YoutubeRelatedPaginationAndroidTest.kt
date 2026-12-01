@@ -3,6 +3,7 @@ package com.hhst.youtubelite.watch
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.extractor.ExtractionTestActivity
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -14,7 +15,7 @@ import org.koin.core.context.GlobalContext
 
 /** Explicitly invoked real-network acceptance for the watch related-feed continuation. */
 class YoutubeRelatedPaginationAndroidTest {
-    @get:Rule val activity = ActivityScenarioRule(com.hhst.youtubelite.extractor.ExtractionTestActivity::class.java)
+    @get:Rule val activity = ActivityScenarioRule(ExtractionTestActivity::class.java)
 
     @Test fun relatedFeedPagesBeyondTheFirstPage() = runBlocking(Dispatchers.IO) {
         val videoId = InstrumentationRegistry.getArguments().getString("relatedVideoId").orEmpty().trim()

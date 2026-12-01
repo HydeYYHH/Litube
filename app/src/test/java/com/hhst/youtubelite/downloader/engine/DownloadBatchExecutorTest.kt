@@ -8,25 +8,26 @@ import com.hhst.youtubelite.downloader.core.NoOpTransport
 import com.hhst.youtubelite.downloader.core.request
 import com.hhst.youtubelite.downloader.io.DownloadDirectories
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 class DownloadBatchExecutorTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
     fun theDefaultLimitStillAllowsOnlyTwoItemsAcrossBatches() = runTest {
-        val h = SchedulerHarness(33)
+        val harness = SchedulerHarness(33)
         val release = CompletableDeferred<Unit>()
         var active = 0
         var peak = 0
@@ -38,8 +39,8 @@ class DownloadBatchExecutorTest {
                 return DownloadResolveOutcome.Ignored
             }
         }
-        val executor = executor(h, resolver)
-        val batches = (0 until 6).map { h.wired.enqueue(request("limit-$it"), "limit-$it") }
+        val executor = executor(harness, resolver)
+        val batches = (0 until 6).map { harness.wired.enqueue(request("limit-$it"), "limit-$it") }
         val jobs = batches.map { launch { executor.executeTransfer(it.batchId) } }
         runCurrent()
         assertEquals(2, active)
@@ -51,8 +52,8 @@ class DownloadBatchExecutorTest {
 
     @Test
     fun duplicateTransferWaitsUntilTheFirstExecutionEnds() = runTest {
-        val h = SchedulerHarness(33)
-        val batch = h.wired.enqueue(request("a"), "single")
+        val harness = SchedulerHarness(33)
+        val batch = harness.wired.enqueue(request("a"), "single")
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var calls = 0
@@ -72,7 +73,7 @@ class DownloadBatchExecutorTest {
                 } finally { active-- }
             }
         }
-        val executor = executor(h, resolver)
+        val executor = executor(harness, resolver)
         val first = launch { executor.executeTransfer(batch.batchId) }
         entered.await()
         val second = launch { executor.executeTransfer(batch.batchId) }
@@ -87,8 +88,8 @@ class DownloadBatchExecutorTest {
 
     @Test
     fun cancellingTheOwnerReleasesTheWaitingExecution() = runTest {
-        val h = SchedulerHarness(33)
-        val batch = h.wired.enqueue(request("a"), "cancel")
+        val harness = SchedulerHarness(33)
+        val batch = harness.wired.enqueue(request("a"), "cancel")
         val entered = CompletableDeferred<Unit>()
         var calls = 0
         val resolver = object : DownloadResolver {
@@ -100,7 +101,7 @@ class DownloadBatchExecutorTest {
                 return DownloadResolveOutcome.Ignored
             }
         }
-        val executor = executor(h, resolver)
+        val executor = executor(harness, resolver)
         val first = launch { executor.executeTransfer(batch.batchId) }
         entered.await()
         val second = launch { executor.executeTransfer(batch.batchId) }
@@ -111,8 +112,8 @@ class DownloadBatchExecutorTest {
         assertTrue(calls > 1)
     }
 
-    private fun TestScope.executor(h: SchedulerHarness, resolver: DownloadResolver) = DownloadBatchExecutor(
-        DownloadEngine(h.wired, h.repo, resolver, NoOpTransport, NoOpFinalizer, NoOpPublisher,
-            DownloadDirectories(folder.newFolder()), ioDispatcher = StandardTestDispatcher(testScheduler)), h.repo, h.wired, h.scheduler,
+    private fun TestScope.executor(harness: SchedulerHarness, resolver: DownloadResolver) = DownloadBatchExecutor(
+        DownloadEngine(harness.wired, harness.repo, resolver, NoOpTransport, NoOpFinalizer, NoOpPublisher,
+            DownloadDirectories(folder.newFolder()), ioDispatcher = StandardTestDispatcher(testScheduler)), harness.repo, harness.wired, harness.scheduler,
     )
 }

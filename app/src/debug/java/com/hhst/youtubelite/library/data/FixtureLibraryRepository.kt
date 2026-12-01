@@ -3,6 +3,7 @@ package com.hhst.youtubelite.library.data
 import com.hhst.youtubelite.library.domain.*
 import com.hhst.youtubelite.playlist.data.FixturePlaylistRepository
 import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 class FixtureLibraryRepository(private val scenario: LibraryScenario = LibraryScenario.Content,
@@ -13,7 +14,7 @@ class FixtureLibraryRepository(private val scenario: LibraryScenario = LibrarySc
     private fun guard() {
         if (scenario == LibraryScenario.Error && !failedOnce) {
             failedOnce = true
-            throw java.io.IOException("Local error scenario")
+            throw IOException("Local error scenario")
         }
     }
 

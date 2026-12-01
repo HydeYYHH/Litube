@@ -8,4 +8,20 @@
         <item quantity="many">و %1$d رابطًا آخر</item>
         <item quantity="other">و%1$d رابط آخر</item>
     </plurals>
+    <plurals name="ui_view_count">
+        <item quantity="zero">%1$s مشاهدات</item>
+        <item quantity="one">%1$s مشاهدة</item>
+        <item quantity="two">مشاهدتان (%1$s)</item>
+        <item quantity="other">%1$s مشاهدة</item>
+        <item quantity="few">%1$s مشاهدات</item>
+        <item quantity="many">%1$s مشاهدة</item>
+    </plurals>
+    <plurals name="ui_video_count">
+        <item quantity="zero">%1$s فيديوهات</item>
+        <item quantity="one">%1$s فيديو</item>
+        <item quantity="two">فيديوهان (%1$s)</item>
+        <item quantity="other">%1$s فيديو</item>
+        <item quantity="few">%1$s فيديوهات</item>
+        <item quantity="many">%1$s فيديو</item>
+    </plurals>
 </resources>

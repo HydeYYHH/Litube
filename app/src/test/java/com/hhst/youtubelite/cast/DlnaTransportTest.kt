@@ -2,16 +2,22 @@ package com.hhst.youtubelite.cast
 
 import com.yinnho.upnpcast.DLNACast
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
@@ -65,6 +71,78 @@ class DlnaTransportTest {
                 val request = server.takeRequest(3, TimeUnit.SECONDS)!!
                 assertEquals("close", request.getHeader("Connection"))
                 assertEquals("A renderer must not receive Play on a reused SetURI socket", 0, request.sequenceNumber)
+            }
+        }
+    }
+
+    @Test fun httpRetryInstructionsDoNotReplaySetUriOrStartPlay() = runBlocking {
+        for (status in listOf(408, 503)) MockWebServer().use { server ->
+            server.enqueue(response().setResponseCode(status).setHeader("Retry-After", "0"))
+            repeat(2) { server.enqueue(response()) }
+            val target = requireNotNull(DlnaDescription.parse(description().toByteArray(), server.url("/desc")))
+            val failure = runCatching {
+                DlnaTransport(client).cast(target, "http://phone/video", "Video", "video/mp4")
+            }.exceptionOrNull()
+            assertTrue(failure is DlnaRequestException)
+            val error = failure as DlnaRequestException
+            assertEquals("SetAVTransportURI", error.stage)
+            assertEquals(status, error.status)
+            assertEquals(1, server.requestCount)
+            assertEquals("\"${target.serviceType}#SetAVTransportURI\"", server.takeRequest().getHeader("SOAPAction"))
+        }
+    }
+
+    @Test fun brokenSoapResponsesPreserveWhetherHttpHeadersWereReceived() = runBlocking {
+        for (headersReceived in listOf(false, true)) MockWebServer().use { server ->
+            server.enqueue(response().setSocketPolicy(if (headersReceived)
+                SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY else SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            val target = requireNotNull(DlnaDescription.parse(description().toByteArray(), server.url("/desc")))
+            val failure = runCatching {
+                DlnaTransport(client).cast(target, "http://phone/video", "Video", "video/mp4")
+            }.exceptionOrNull()
+            assertTrue(failure is DlnaRequestException)
+            val error = failure as DlnaRequestException
+            assertEquals("SetAVTransportURI", error.stage)
+            assertEquals(target.control, error.endpoint)
+            assertEquals(if (headersReceived) 200 else null, error.status)
+            assertTrue(error.cause is IOException)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun cancellingSetUriWhileWaitingForHeadersOrBodyNeverSendsPlay() = runBlocking {
+        for (delayBody in listOf(false, true)) MockWebServer().use { server ->
+            val reply = response()
+            if (delayBody) reply.throttleBody(1, 1, TimeUnit.SECONDS)
+            else reply.setSocketPolicy(SocketPolicy.NO_RESPONSE)
+            // QueueDispatcher.peek throttles SOAP body; delay response until MockWebServer recorded the request.
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = reply
+            }
+            val target = requireNotNull(DlnaDescription.parse(description().toByteArray(), server.url("/desc")))
+            val bodyStarted = CountDownLatch(1)
+            val http = client.newBuilder().dispatcher(okhttp3.Dispatcher())
+                .callTimeout(0, TimeUnit.MILLISECONDS).eventListener(object : EventListener() {
+                override fun responseBodyStart(call: Call) { bodyStarted.countDown() }
+            }).build()
+            val pending = async(Dispatchers.Default) {
+                DlnaTransport(http).cast(target, "http://phone/video", "Video", "video/mp4")
+            }
+            try {
+                val request = server.takeRequest(3, TimeUnit.SECONDS)
+                assertNotNull("The complete SetURI request must arrive before cancellation", request)
+                assertEquals("\"${target.serviceType}#SetAVTransportURI\"", request!!.getHeader("SOAPAction"))
+                if (delayBody) assertTrue(bodyStarted.await(3, TimeUnit.SECONDS))
+                assertTrue("The requested response phase must still be waiting", pending.isActive)
+                withTimeout(1_000) { pending.cancelAndJoin() }
+                assertTrue(pending.isCancelled)
+                withTimeout(2_000) { while (http.dispatcher.runningCallsCount() > 0) delay(10) }
+                assertEquals(1, server.requestCount)
+            } finally {
+                pending.cancel()
+                http.dispatcher.cancelAll()
+                http.connectionPool.evictAll()
+                http.dispatcher.executorService.shutdownNow()
             }
         }
     }
@@ -168,6 +246,9 @@ class DlnaTransportTest {
             val set = server.takeRequest()
             assertEquals("/control", set.path)
             assertEquals("\"${target.serviceType}#SetAVTransportURI\"", set.getHeader("SOAPAction"))
+            assertEquals("text/xml; charset=\"utf-8\"", set.getHeader("Content-Type"))
+            assertEquals(set.body.size.toString(), set.getHeader("Content-Length"))
+            assertNull(set.getHeader("Transfer-Encoding"))
             val fields = DlnaDescription.values(set.body.readByteArray())
             assertEquals("http://phone/stream?x=1&y=2", fields["CurrentURI"])
             assertEquals("A & <B>", DlnaDescription.values(fields["CurrentURIMetaData"]!!.toByteArray())["title"])

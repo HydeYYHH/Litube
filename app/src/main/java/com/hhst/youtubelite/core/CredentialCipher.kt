@@ -3,6 +3,7 @@ package com.hhst.youtubelite.core
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.hhst.youtubelite.diagnostics.AppLog
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -10,10 +11,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Credential-at-rest encryption: every stored value is AES-256-GCM sealed with a
- * non-exportable AndroidKeyStore key. Storage format: `v1:` + base64(iv ‖ ciphertext).
- * A decrypt failure (key invalidation, corrupt record) reads as a missing value so
- * the caller falls back to the signed-out path instead of crashing.
+ * Credential-at-rest encryption: AES-256-GCM sealed with a non-exportable AndroidKeyStore key;
+ * format `v1:` + base64(iv ‖ ciphertext). A decrypt failure reads as a missing value so the caller
+ * falls back to the signed-out path instead of crashing.
  */
 object CredentialCipher {
     private const val KEY_ALIAS = "media-auth-v1"
@@ -56,8 +56,8 @@ object CredentialCipher {
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(body), Charsets.UTF_8)
         } catch (error: Exception) {
-            com.hhst.youtubelite.diagnostics.AppLog.event(
-                com.hhst.youtubelite.diagnostics.AppLog.Category.STORAGE, "credential_decrypt_failed",
+            AppLog.event(
+                AppLog.Category.STORAGE, "credential_decrypt_failed",
                 mapOf("reason" to error.javaClass.simpleName))
             null
         }

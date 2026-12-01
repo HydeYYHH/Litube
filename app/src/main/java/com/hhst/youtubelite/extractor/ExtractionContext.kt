@@ -1,5 +1,6 @@
 package com.hhst.youtubelite.extractor
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.transportError
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,10 +34,7 @@ interface EngineDiagnostics {
     fun event(stage: String, profile: String, detail: String, elapsedMillis: Long, httpStatus: Int)
 }
 
-/**
- * Immutable per-task extraction state: session, transport, budget, cancellation.
- * Challenge solver and poToken minter share the same fences as resolution.
- */
+/** Immutable per-task extraction state: session, transport, budget, cancellation. Challenge solver and poToken minter share the same fences as resolution. */
 class ExtractionContext(
     val session: YoutubeWebSession,
     private val transport: ExtractionTransport,
@@ -100,11 +98,10 @@ class ExtractionContext(
             try {
                 return request(attempt)
             } catch (failure: IOException) {
-                val error = com.liskovsoft.youtubeapi.videoinfo.V2.transportError(failure)
+                val error = transportError(failure)
                 diagnostics.event("request-failed", ExtractionReadRetry.stage(url),
                     "$method:${error.code}:${error.cause.orEmpty()}", (System.nanoTime() - started) / 1_000_000, 0)
-                // Same captured identity, deadline and one retry allowance across nested phases.
-                // A failed shared producer recovers here before publishing failure to its waiters.
+                // Same captured identity, deadline and one retry allowance across nested phases; a failed shared producer recovers here before publishing failure to its waiters.
                 check()
                 if (!ExtractionReadRetry.allowed(method, url, failure) || remainingMillis() < 500 ||
                     !networkRetryAvailable.compareAndSet(true, false)) throw failure

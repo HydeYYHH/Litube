@@ -13,33 +13,35 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.test.platform.app.InstrumentationRegistry
-import com.hhst.youtubelite.extractor.Format
-import com.hhst.youtubelite.extractor.Metadata
-import com.hhst.youtubelite.extractor.Stream
 import com.hhst.youtubelite.extractor.ExtractionDiagnostics
+import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.extractor.MediaProtocol
 import com.hhst.youtubelite.extractor.MediaRange
 import com.hhst.youtubelite.extractor.MediaRequestPlan
+import com.hhst.youtubelite.extractor.Metadata
+import com.hhst.youtubelite.extractor.Stream
 import com.hhst.youtubelite.extractor.StreamClient
 import com.hhst.youtubelite.extractor.WebAccount
-import com.hhst.youtubelite.extractor.YoutubeWebSession
 import com.hhst.youtubelite.extractor.YoutubeMediaRequests
-import kotlinx.serialization.json.JsonObject
-import okhttp3.OkHttpClient
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.RecordedRequest
-import okio.Buffer
-import org.junit.Assert.*
-import org.junit.Test
+import com.hhst.youtubelite.extractor.YoutubeWebSession
+import java.io.EOFException
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.serialization.json.JsonObject
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
+import org.junit.Assert.*
+import org.junit.Test
 
 @UnstableApi
 class PlaybackLoadErrorAndroidTest {
@@ -102,7 +104,7 @@ class PlaybackLoadErrorAndroidTest {
 
     @Test fun tinyInitializationReadsHaveABoundedConnectionBudget() {
         val server = MockWebServer().apply {
-            enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             start()
         }
         val http = OkHttpClient()
@@ -321,7 +323,7 @@ class PlaybackLoadErrorAndroidTest {
     @Test fun transientResponsesAndUnclassifiedIoKeepMedia3RetryPolicy() {
         val normal = DefaultLoadErrorHandlingPolicy()
         for (error in listOf(status(404), status(416), status(429), status(500),
-            IOException("ordinary I/O"), java.io.EOFException())) {
+            IOException("ordinary I/O"), EOFException())) {
             val load = info(error)
             assertEquals(normal.getRetryDelayMsFor(load), policy.getRetryDelayMsFor(load))
         }

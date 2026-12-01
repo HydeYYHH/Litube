@@ -1,22 +1,25 @@
 package com.hhst.youtubelite.shorts
 
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.SavedStateHandle
+import com.hhst.youtubelite.shorts.data.ShortsPreloader
 import com.hhst.youtubelite.shorts.data.ShortsRepository
 import com.hhst.youtubelite.shorts.data.ShortsScenario
 import com.hhst.youtubelite.shorts.domain.ShortDetail
 import com.hhst.youtubelite.shorts.domain.ShortItem
-import com.hhst.youtubelite.shorts.domain.fillFrom
+import com.hhst.youtubelite.shorts.domain.ShortsAction
 import com.hhst.youtubelite.shorts.domain.ShortsContent
 import com.hhst.youtubelite.shorts.domain.ShortsPage
-import com.hhst.youtubelite.shorts.domain.ShortsAction
+import com.hhst.youtubelite.shorts.domain.fillFrom
 import com.hhst.youtubelite.shorts.presentation.ShortsViewModel
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -29,8 +32,9 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ShortsHydrationTest {
+    private val models = mutableListOf<ShortsViewModel>()
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
-    @After fun cleanup() { Dispatchers.resetMain() }
+    @After fun cleanup() { models.forEach { it.viewModelScope.cancel() }; Dispatchers.resetMain() }
 
     private fun thinItem(id: String) = ShortItem(id, "Title $id", "Author $id", "ch-$id", "art", "", "", "")
 
@@ -55,7 +59,7 @@ class ShortsHydrationTest {
                 return if (calls == 1) null else ShortDetail(item.copy(views = "2K views", avatar = "avatar"))
             }
         }
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         vm.onPlaybackReady("s1")
@@ -74,7 +78,7 @@ class ShortsHydrationTest {
             override suspend fun shorts() = feed(listOf("s1", "s2"))
             override suspend fun hydrate(itemId: String): ShortDetail? { reads += itemId; return null }
         }
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         vm.onPlaybackReady("s1")
@@ -95,7 +99,7 @@ class ShortsHydrationTest {
             override suspend fun shortsNext(cursor: String) = ShortsPage(listOf(
                 item.copy(title = "Another title", views = "3K views", avatar = "avatar"), thinItem("s2")))
         }
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.LoadMore)
         advanceUntilIdle()
@@ -130,13 +134,13 @@ class ShortsHydrationTest {
 
     @Test fun theSelectedPreparationIsRetainedUntilItsFirstFrameBeforeWarmingTheNext() = runTest {
         val events = mutableListOf<String>()
-        val preloader = object : com.hhst.youtubelite.shorts.data.ShortsPreloader {
+        val preloader = object : ShortsPreloader {
             override fun select(videoId: String) { events += "select:$videoId" }
             override fun preload(videoId: String?) { events += "preload:$videoId" }
             override fun cancel() { events += "cancel" }
         }
         val vm = ShortsViewModel(HydratingRepository(listOf("s1", "s2", "s3")),
-            SavedStateHandle(), ShortsScenario.Content, "s1", preloader = preloader)
+            SavedStateHandle(), ShortsScenario.Content, "s1", preloader = preloader).also(models::add)
         advanceUntilIdle()
         events.clear()
         vm.onAction(ShortsAction.SelectItem("s1"))
@@ -155,7 +159,7 @@ class ShortsHydrationTest {
 
     @Test fun onlyTheSelectedItemHydratesAndRevisitsReuseItsDetail() = runTest {
         val repo = HydratingRepository(listOf("s1", "s2", "s3", "s4"))
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.SelectItem("s2"))
         advanceUntilIdle()
@@ -176,7 +180,7 @@ class ShortsHydrationTest {
     @Test fun fastSwipesRetainClaimedMetadataAndCancelReadsOutsideTheWindow() = runTest {
         val gate = CompletableDeferred<Unit>()
         val repo = HydratingRepository(listOf("s1", "s2", "s3", "s4", "s5"), gate)
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.SelectItem("s1"))
         vm.onPlaybackReady("s1")
@@ -199,7 +203,7 @@ class ShortsHydrationTest {
 
     @Test fun detailsWaitForARealFrameAndFastSwipesDoNotReadSkippedItems() = runTest {
         val repo = HydratingRepository(listOf("s1", "s2", "s3"))
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         advanceTimeBy(500)
@@ -217,7 +221,7 @@ class ShortsHydrationTest {
     @Test fun stalledPlaybackStillGetsDetailsAndItsFirstFrameDoesNotRestartTheRead() = runTest {
         val gate = CompletableDeferred<Unit>()
         val repo = HydratingRepository(listOf("s1", "s2"), gate)
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         advanceTimeBy(2_999)
@@ -236,7 +240,7 @@ class ShortsHydrationTest {
 
     @Test fun openingTheMenuDoesNotWaitForPlayback() = runTest {
         val repo = HydratingRepository(listOf("s1", "s2"))
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         vm.onAction(ShortsAction.OpenMenu("s1"))
@@ -248,7 +252,7 @@ class ShortsHydrationTest {
     @Test fun returningBeforeCancellationCompletesStillHydratesTheSelectedItem() = runTest {
         val gate = CompletableDeferred<Unit>()
         val repo = HydratingRepository(listOf("s1", "s2"), gate)
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         vm.onPlaybackReady("s1")
@@ -266,7 +270,7 @@ class ShortsHydrationTest {
 
     @Test fun nextTwoDetailsAreReadyBeforeSelectionAndAreNotFetchedAgain() = runTest {
         val repo = HydratingRepository(listOf("s1", "s2", "s3", "s4"))
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         advanceTimeBy(500)
@@ -286,7 +290,7 @@ class ShortsHydrationTest {
     @Test fun accountChangeCancelsUpcomingMetadataAndDiscardsOldDetails() = runTest {
         val gate = CompletableDeferred<Unit>()
         val repo = HydratingRepository(listOf("s1", "s2", "s3"), gate)
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         runCurrent()
         vm.onAction(ShortsAction.SelectItem("s1"))
         vm.onPlaybackReady("s1")
@@ -301,7 +305,7 @@ class ShortsHydrationTest {
 
     @Test fun hydrationNeverBlocksTheFeed() = runTest {
         val repo = HydratingRepository(listOf("s1", "s2"), CompletableDeferred())
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         advanceUntilIdle()
         vm.onAction(ShortsAction.SelectItem("s1"))
         runCurrent()
@@ -311,7 +315,7 @@ class ShortsHydrationTest {
 
     @Test fun revisitingAnEvictedDetailReloadsTrackingWithoutReloadingTheFeed() = runTest {
         val repo = HydratingRepository((1..32).map { "s$it" })
-        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1")
+        val vm = ShortsViewModel(repo, SavedStateHandle(), ShortsScenario.Content, "s1").also(models::add)
         advanceUntilIdle()
         for (id in (1..30).map { "s$it" }) {
             vm.onAction(ShortsAction.SelectItem(id))

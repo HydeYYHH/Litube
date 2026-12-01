@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.downloader.android
 
 import android.content.pm.ActivityInfo
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -9,6 +10,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -17,13 +19,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.downloader.core.BatchSnapshot
 import com.hhst.youtubelite.downloader.core.BatchSource
+import com.hhst.youtubelite.downloader.core.DownloadRequest
 import com.hhst.youtubelite.downloader.ui.BatchConfirmSheet
 import com.hhst.youtubelite.downloader.ui.SingleVideoConfirmSheet
 import com.hhst.youtubelite.ui.theme.AppTheme
-import org.junit.Before
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,11 +41,6 @@ class DownloadConfirmSheetAndroidTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    @Before
-    fun reset() {
-        resetOverlayState()
-    }
-
     @Test
     fun singleConfirmSheet_tokensAndQuality() {
         val harness = DownloadAndroidHarness()
@@ -48,7 +48,7 @@ class DownloadConfirmSheetAndroidTest {
             AppTheme(darkTheme = true, dynamicColor = false) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     SingleVideoConfirmSheet(
-                    videoId = vid("dQw4w9wgGcQ"),
+                    videoId = "dQw4w9wgGcQ",
                     title = "Sample clip",
                     author = "Channel",
                     thumbnailUrl = null,
@@ -87,8 +87,8 @@ class DownloadConfirmSheetAndroidTest {
             source = BatchSource.PLAYLIST,
             name = "Playlist batch",
             items = listOf(
-                request("dQw4w9wgGcQ", "One"),
-                request("jNQXAC9IVRw", "Two"),
+                DownloadRequest("dQw4w9wgGcQ", "One"),
+                DownloadRequest("jNQXAC9IVRw", "Two"),
             ),
         )
         composeRule.setContent {
@@ -103,10 +103,11 @@ class DownloadConfirmSheetAndroidTest {
                 )
             }
         }
+        val summary = composeRule.activity.getString(R.string.download_batch_meta, 2, BatchSource.PLAYLIST.name)
         composeRule.waitUntil(8_000) {
-            composeRule.onAllNodesWithText("Playlist batch").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText(summary).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Playlist batch").assertIsDisplayed()
+        composeRule.onNodeWithText(summary).assertIsDisplayed()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.download_select_all)).assertIsDisplayed()
         composeRule.onNodeWithText("One").assertIsDisplayed()
         composeRule.onNodeWithText("Two").assertIsDisplayed()
@@ -115,14 +116,14 @@ class DownloadConfirmSheetAndroidTest {
     }
 
     @Test
-    fun singleConfirmSheet_landscapeStillShowsMediaToggle() {
+    fun musicConfirmSheet_landscapeInitiallySelectsAudio() {
         composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         composeRule.waitForIdle()
         val harness = DownloadAndroidHarness()
         composeRule.setContent {
             AppTheme(darkTheme = false, dynamicColor = false) {
                 SingleVideoConfirmSheet(
-                    videoId = vid("dQw4w9wgGcQ"),
+                    videoId = "dQw4w9wgGcQ",
                     title = "Sample clip",
                     author = "Channel",
                     thumbnailUrl = null,
@@ -130,6 +131,7 @@ class DownloadConfirmSheetAndroidTest {
                     onDismiss = {},
                     onSubmitted = {},
                     embedded = true,
+                    preferAudio = true,
                 )
             }
         }
@@ -139,7 +141,42 @@ class DownloadConfirmSheetAndroidTest {
                 .isNotEmpty()
         }
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.download_video)).assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.download_audio)).assertIsDisplayed()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.download_audio)).assertIsDisplayed().assertIsSelected()
         composeRule.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    @Test
+    fun modalConfirmSheet_backFromPickerReturnsToMainOptionsBeforeDismissing() {
+        val harness = DownloadAndroidHarness()
+        var dismissed = false
+        composeRule.setContent {
+            AppTheme(darkTheme = true, dynamicColor = false) {
+                SingleVideoConfirmSheet(
+                    videoId = "dQw4w9wgGcQ",
+                    title = "Sample clip",
+                    author = "Channel",
+                    thumbnailUrl = null,
+                    viewModel = harness.viewModel,
+                    onDismiss = { dismissed = true },
+                    onSubmitted = {},
+                    embedded = false,
+                )
+            }
+        }
+        composeRule.waitUntil(8_000) {
+            composeRule.onAllNodesWithText("1080p").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.download_quality)).performScrollTo().performClick()
+        composeRule.onNodeWithText("720p").assertIsDisplayed()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        composeRule.waitUntil(3_000) {
+            composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.download_video))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertFalse(dismissed)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        composeRule.waitUntil(3_000) { dismissed }
+        assertTrue(dismissed)
     }
 }

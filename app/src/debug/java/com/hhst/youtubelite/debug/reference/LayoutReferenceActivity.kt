@@ -11,6 +11,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.File
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /** Read-only reference collector. Runs with a separate, anonymous WebView data directory. */
 class LayoutReferenceActivity : Activity() {
@@ -72,7 +73,7 @@ class LayoutReferenceActivity : Activity() {
               icons:Array.from(document.querySelectorAll('svg')).filter(e=>e.getBoundingClientRect().height>0).slice(0,20).map(e=>({svg:e.outerHTML,label:e.closest('[aria-label]')?.getAttribute('aria-label')})),
               inlineStyles:Array.from(document.querySelectorAll('style')).map(e=>e.textContent)})
         """.trimIndent()) { value ->
-            val decoded = runCatching { org.json.JSONTokener(value).nextValue() as String }.getOrDefault("{}")
+            val decoded = runCatching { JSONTokener(value).nextValue() as String }.getOrDefault("{}")
             File(directory, "$label-$stage.json").writeText(JSONObject(decoded).toString(2))
         }
     }

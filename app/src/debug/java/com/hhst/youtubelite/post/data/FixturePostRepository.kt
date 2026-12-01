@@ -6,25 +6,21 @@ import com.hhst.youtubelite.post.domain.PostDetail
 import com.hhst.youtubelite.post.domain.PostIdentity
 import com.hhst.youtubelite.post.domain.PostRepository
 import com.hhst.youtubelite.post.domain.PostSummary
+import java.io.IOException
 import kotlinx.coroutines.delay
 
-/**
- * Fixed local post fixtures. No post, feedback or comment request ever leaves the device.
- *
- * The same records back the channel Posts cards, the Home post card and the post detail page, so
- * a post keeps one identity everywhere it appears.
- */
+/** Fixed local post fixtures; no request leaves the device, and the same records back Posts cards, Home post card and detail so a post keeps one identity. */
 class FixturePostRepository(private val scenario: PostScenario = PostScenario.Content) : PostRepository {
     override suspend fun post(identity: PostIdentity): PostDetail? {
         delay(120)
-        if (scenario == PostScenario.Error) throw java.io.IOException("Local post error scenario")
+        if (scenario == PostScenario.Error) throw IOException("Local post error scenario")
         if (scenario == PostScenario.Empty) return null
         return sampleDetail(identity)
     }
 
     override suspend fun channelPosts(channelId: String): ChannelPostsPage {
         delay(120)
-        if (scenario == PostScenario.Error) throw java.io.IOException("Local post error scenario")
+        if (scenario == PostScenario.Error) throw IOException("Local post error scenario")
         if (scenario == PostScenario.Empty) return ChannelPostsPage(emptyList())
         return ChannelPostsPage(samplePosts(channelId))
     }

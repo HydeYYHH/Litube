@@ -1,16 +1,19 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
 
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import com.hhst.youtubelite.core.JsonCache
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.extension.PreferenceKeys
-import com.hhst.youtubelite.player.QueueOwner
 import com.hhst.youtubelite.player.PlayerViewModel
+import com.hhst.youtubelite.player.QueueOwner
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import org.junit.Assert.*
 import org.junit.Test
+import org.koin.core.context.GlobalContext
 
 class RemoteResumeAndroidTest {
     @Test fun aNewShortStartsAtZeroWithoutReadingAccountProgress() {
@@ -29,7 +32,7 @@ class RemoteResumeAndroidTest {
                 assertEquals(1, calls.get())
                 fixture.instrumentation.runOnMainSync {
                     fixture.engine.stop()
-                    org.koin.core.context.GlobalContext.get().get<PlayerViewModel>().apply {
+                    GlobalContext.get().get<PlayerViewModel>().apply {
                         onShortsOpened()
                         openShort(fixture.id)
                     }

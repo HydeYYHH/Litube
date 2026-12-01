@@ -3,10 +3,7 @@ package com.hhst.youtubelite.extractor
 import com.hhst.youtubelite.core.JsonCache
 import java.util.concurrent.TimeUnit
 
-/**
- * Shared entry TTLs for every [Cache] layer. Defined once so the mem layer can
- * never drift out of sync with the disk layer's expiry.
- */
+/** Shared entry TTLs for every [Cache] layer, defined once so the mem layer can never drift out of sync with the disk layer's expiry. */
 internal object CacheTtl {
     val METADATA_MS: Long = TimeUnit.HOURS.toMillis(6)
     val STREAM_MS: Long = TimeUnit.MINUTES.toMillis(2)

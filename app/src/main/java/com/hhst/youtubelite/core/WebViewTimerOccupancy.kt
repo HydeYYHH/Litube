@@ -2,10 +2,7 @@ package com.hhst.youtubelite.core
 
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * [android.webkit.WebView.pauseTimers]/[resumeTimers] are process-global and shared
- * by every WebView; occupancy tracks who needs timers running. Count 0 pauses, > 0 resumes.
- */
+/** WebView pause/resumeTimers are process-global; occupancy counts who needs them running (0 pauses, >0 resumes). */
 interface WebViewTimerClock {
     /** Timer changes must not wait for another thread. */
     fun pauseTimers()

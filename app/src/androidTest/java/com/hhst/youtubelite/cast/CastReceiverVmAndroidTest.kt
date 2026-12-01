@@ -18,17 +18,22 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
+import kotlin.math.abs
 
-/** Simulated receiver: run on a SECOND AVD with `-e castVm 1`, paired with CastVmAndroidTest. */
+/** Software receiver in a separate package, foreground on the dedicated AVD; paired by castVmId. */
 class CastReceiverVmAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     @Test fun serveReceiver() {
         assumeTrue("Run explicitly with -e castVm 1",
             InstrumentationRegistry.getArguments().getString("castVm") == "1")
+        val audioOnly = InstrumentationRegistry.getArguments().getString("castVmAudioOnly") == "1"
+        val receiverId = InstrumentationRegistry.getArguments().getString("castVmId")
+        val receiverName = receiverId?.let { "Cast VM $it" } ?: "Cast VM"
         lateinit var web: WebView
         compose.runOnUiThread { web = WebView(compose.activity).apply {
             settings.javaScriptEnabled = true
@@ -54,8 +59,8 @@ class CastReceiverVmAndroidTest {
         val server = CastVmFixture.context().serverSocketFactory.createServerSocket(8009) as SSLServerSocket
         server.soTimeout = 120_000
         nsd.registerService(NsdServiceInfo().apply {
-            serviceName = "Cast-VM"; serviceType = "_googlecast._tcp."; port = 8009
-            setAttribute("fn", "Cast VM"); setAttribute("ca", "1"); setAttribute("id", "cast-vm")
+            serviceName = receiverId?.let { "Cast-VM-$it" } ?: "Cast-VM"; serviceType = "_googlecast._tcp."; port = 8009
+            setAttribute("fn", receiverName); setAttribute("ca", "1"); setAttribute("id", receiverId?.let { "cast-vm-$it" } ?: "cast-vm")
         }, NsdManager.PROTOCOL_DNS_SD, registration)
         assertTrue(registered.await(20, TimeUnit.SECONDS))
         var frames = 0L
@@ -117,20 +122,77 @@ class CastReceiverVmAndroidTest {
                             }
                             "GET_STATUS" -> mediaStatus(message, requestId)
                             "PAUSE" -> { sawPause = true; paused = true; js("document.querySelector('video').pause()"); mediaStatus(message, requestId) }
-                            "PLAY" -> { paused = false; js("document.querySelector('video').play()"); mediaStatus(message, requestId) }
-                            "SEEK" -> { sawSeek = true; js("document.querySelector('video').currentTime=${payload.optDouble("currentTime")}"); mediaStatus(message, requestId) }
+                            "PLAY" -> {
+                                paused = false; js("document.querySelector('video').play()")
+                                if (sawSeek) {
+                                    val deadline = android.os.SystemClock.elapsedRealtime() + 15_000
+                                    while (js("Boolean(window.castSeekSample && Number.isFinite(window.castSeekSample.elapsedMs))") != "true" &&
+                                        android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(25)
+                                    // Send the post-seek PLAYING acknowledgement only after an actual presented target frame.
+                                }
+                                mediaStatus(message, requestId)
+                            }
+                            "SEEK" -> {
+                                sawSeek = true
+                                js("""(function(){
+                                    var v=document.querySelector('video'),target=${payload.optDouble("currentTime")};
+                                    var sample=window.castSeekSample={startedAt:performance.now(),target:target,kind:${if (audioOnly) "\"audio\"" else "\"videoFrame\""}};
+                                    if (${audioOnly}) {
+                                        v.addEventListener('seeked',function(){sample.seeked=true;sample.audioBytesAtSeeked=v.webkitAudioDecodedByteCount||0;},{once:true});
+                                        function audio(){
+                                            var bytes=v.webkitAudioDecodedByteCount||0;
+                                            if(sample.seeked&&!v.seeking&&!v.paused&&Math.abs(v.currentTime-target)<0.5&&bytes>sample.audioBytesAtSeeked){
+                                                sample.elapsedMs=performance.now()-sample.startedAt;sample.mediaTime=v.currentTime;sample.audioBytesAfter=bytes;
+                                            }else{setTimeout(audio,25);}
+                                        }
+                                        setTimeout(audio,0);
+                                    }else{
+                                        function video(now,frame){
+                                            if(Math.abs(frame.mediaTime-target)<0.5){sample.elapsedMs=performance.now()-sample.startedAt;sample.mediaTime=frame.mediaTime;}
+                                            else{v.requestVideoFrameCallback(video);}
+                                        }
+                                        v.requestVideoFrameCallback(video);
+                                    }
+                                    v.currentTime=target;
+                                })()""")
+                                mediaStatus(message, requestId)
+                            }
                             "SET_PLAYBACK_RATE" -> { js("document.querySelector('video').playbackRate=${payload.optDouble("playbackRate")}"); mediaStatus(message, requestId) }
                             "STOP" -> { js("document.querySelector('video').pause()"); mediaStatus(message, requestId) }
                         }
                     }
                 }
             }
+            val seekRaw = js("JSON.stringify(window.castSeekSample || {})")
+            val seek = JSONObject(JSONArray("[$seekRaw]").getString(0))
+            val proof = JSONObject().put("complete", false).put("decodedVideoFrames", frames)
+                .put("audioOnly", audioOnly).put("decodedAudioBytes", audioBytes).put(if (audioOnly) "seekDecodedAudio" else "seekDecodedFrame", seek)
+                .put("sawLoad", sawLoad).put("sawPause", sawPause).put("sawSeek", sawSeek)
+            val proofFile = File(compose.activity.filesDir, "cast-vm-decoding.json")
+            proofFile.writeText(proof.toString())
             assertTrue("No Cast LOAD", sawLoad)
-            assertTrue("Video never decoded: $frames", frames > 10)
+            if (audioOnly) assertEquals("Pure audio must not decode video", 0L, frames)
+            else assertTrue("Video never decoded: $frames", frames > 10)
             assertTrue("Audio never decoded: $audioBytes", audioBytes > 0)
             assertTrue("No pause", sawPause)
             assertTrue("No seek", sawSeek)
+            assertTrue("Seek requires actual receiver decode progress: $seek", seek.optDouble("elapsedMs") in 0.0..15_000.0)
+            assertTrue("The presented frame must belong to the requested seek", abs(seek.optDouble("mediaTime") - seek.getDouble("target")) < 0.5)
+            if (audioOnly) {
+                assertTrue("Audio seeked event required", seek.getBoolean("seeked"))
+                assertTrue("Additional audio decoding required after seeked", seek.getLong("audioBytesAfter") > seek.getLong("audioBytesAtSeeked"))
+            }
+            proofFile.writeText(proof.put("complete", true).toString())
         } finally {
+            val file = File(compose.activity.filesDir, "cast-vm-decoding.json")
+            if (!file.exists()) runCatching {
+                val raw = js("JSON.stringify(window.castSeekSample || {})")
+                val sample = JSONObject(JSONArray("[$raw]").getString(0))
+                file.writeText(JSONObject().put("complete", false).put("audioOnly", audioOnly)
+                    .put("decodedVideoFrames", frames).put("decodedAudioBytes", audioBytes)
+                    .put(if (audioOnly) "seekDecodedAudio" else "seekDecodedFrame", sample)
+                    .put("sawLoad", sawLoad).put("sawPause", sawPause).put("sawSeek", sawSeek).toString())
+            }
             server.close(); nsd.unregisterService(registration)
             compose.runOnUiThread { web.destroy() }
         }

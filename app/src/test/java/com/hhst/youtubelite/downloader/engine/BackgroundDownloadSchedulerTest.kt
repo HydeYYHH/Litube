@@ -93,45 +93,45 @@ class BackgroundDownloadSchedulerTest {
 
     @Test
     fun rejectedUidtFallsBackToExecutableWork() = runTest {
-        val h = SchedulerHarness(sdk = 34)
-        h.uidt.rejectRegistration = true
-        val result = h.wired.enqueue(request("a"), "rejected")
-        val work = h.work.enqueued.single()
+        val harness = SchedulerHarness(sdk = 34)
+        harness.uidt.rejectRegistration = true
+        val result = harness.wired.enqueue(request("a"), "rejected")
+        val work = harness.work.enqueued.single()
         assertEquals(result.batchId, work.batchId)
         assertEquals(DownloadWorkKind.TRANSFER, work.kind)
-        assertTrue(h.uidt.active.isEmpty())
-        val record = h.repo.transact { scheduleForTask(result.created.single().taskId) }
+        assertTrue(harness.uidt.active.isEmpty())
+        val record = harness.repo.transact { scheduleForTask(result.created.single().taskId) }
         assertEquals("wm", record?.backend)
     }
 
     @Test
     fun userResumeKeepsAnActiveWorkManagerBatch() = runTest {
-        val h = SchedulerHarness(sdk = 34, legal = false)
-        val result = h.wired.enqueue(request("a"), "existing")
-        h.scheduler.noteUserInitiated()
-        h.scheduler.schedule(result.created.single().taskId)
-        assertEquals(1, h.work.enqueued.size)
-        assertTrue(h.uidt.registered.isEmpty())
-        assertEquals("wm", h.scheduler.plans.last().backend)
+        val harness = SchedulerHarness(sdk = 34, legal = false)
+        val result = harness.wired.enqueue(request("a"), "existing")
+        harness.scheduler.noteUserInitiated()
+        harness.scheduler.schedule(result.created.single().taskId)
+        assertEquals(1, harness.work.enqueued.size)
+        assertTrue(harness.uidt.registered.isEmpty())
+        assertEquals("wm", harness.scheduler.plans.last().backend)
     }
 
     @Test
     fun api33_enqueue_usesLongRunningWmWithNetwork_finalizeHasNone() = runTest {
-        val h = SchedulerHarness(sdk = 33)
-        val batchId = h.wired.enqueue(request("a"), "s1").batchId
-        val transfer = h.work.enqueued.single { it.kind == DownloadWorkKind.TRANSFER }
+        val harness = SchedulerHarness(sdk = 33)
+        val batchId = harness.wired.enqueue(request("a"), "s1").batchId
+        val transfer = harness.work.enqueued.single { it.kind == DownloadWorkKind.TRANSFER }
         assertEquals(DownloadWorkNames.transfer(batchId), transfer.uniqueName)
         assertTrue(transfer.requiresNetwork)
-        assertEquals(0, h.uidt.registered.size)
-        h.scheduler.enqueueFinalize(batchId)
-        val finalize = h.work.enqueued.single { it.kind == DownloadWorkKind.FINALIZE }
+        assertEquals(0, harness.uidt.registered.size)
+        harness.scheduler.enqueueFinalize(batchId)
+        val finalize = harness.work.enqueued.single { it.kind == DownloadWorkKind.FINALIZE }
         assertFalse(finalize.requiresNetwork)
     }
 
     @Test
     fun api34_confirm_registersOneUidtJobPerBatch() = runTest {
-        val h = SchedulerHarness(sdk = 34)
-        val result = h.wired.enqueueBatch(
+        val harness = SchedulerHarness(sdk = 34)
+        val result = harness.wired.enqueueBatch(
             snapshot = BatchSnapshot(
                 source = BatchSource.VIDEO,
                 name = "B",
@@ -140,39 +140,39 @@ class BackgroundDownloadSchedulerTest {
             selection = BatchSelection(indexes = setOf(0, 1)),
             submissionId = "s1",
         )
-        assertEquals(1, h.uidt.registered.size)
-        assertEquals(result.batchId, h.uidt.registered.single().batchId)
-        assertEquals(0, h.work.enqueued.count { it.kind == DownloadWorkKind.TRANSFER })
+        assertEquals(1, harness.uidt.registered.size)
+        assertEquals(result.batchId, harness.uidt.registered.single().batchId)
+        assertEquals(0, harness.work.enqueued.count { it.kind == DownloadWorkKind.TRANSFER })
         assertEquals(
             DownloadWorkNames.notificationId(result.batchId),
-            h.notifications.posted.first().first,
+            harness.notifications.posted.first().first,
         )
     }
 
     @Test
     fun api34_resume_registersUidt_networkDoesNot() = runTest {
-        val h = SchedulerHarness(sdk = 34)
-        val id = h.wired.enqueue(request("a"), "s1").created.single().taskId
-        h.uidt.registered.clear()
-        h.wired.pause(DownloadTarget.Task(id))
-        h.wired.resume(DownloadTarget.Task(id))
-        assertEquals(1, h.uidt.registered.size)
-        h.uidt.registered.clear()
-        val gen = h.repo.transact { getTask(id) }!!.executionGeneration
-        h.wired.reportExecution(id, gen, DownloadStatus.WAITING_NETWORK)
-        h.wired.onNetworkRestored()
-        assertTrue(h.uidt.registered.isEmpty())
+        val harness = SchedulerHarness(sdk = 34)
+        val id = harness.wired.enqueue(request("a"), "s1").created.single().taskId
+        harness.uidt.registered.clear()
+        harness.wired.pause(DownloadTarget.Task(id))
+        harness.wired.resume(DownloadTarget.Task(id))
+        assertEquals(1, harness.uidt.registered.size)
+        harness.uidt.registered.clear()
+        val gen = harness.repo.transact { getTask(id) }!!.executionGeneration
+        harness.wired.reportExecution(id, gen, DownloadStatus.WAITING_NETWORK)
+        harness.wired.onNetworkRestored()
+        assertTrue(harness.uidt.registered.isEmpty())
     }
 
     @Test
     fun duplicateSchedule_orSystemRestore_doesNotDoubleRun() = runTest {
-        val h = SchedulerHarness(sdk = 33)
-        val batchId = h.wired.enqueue(request("a"), "s1").batchId
-        assertEquals(1, h.work.enqueued.size)
-        val taskId = h.wired.ownedTaskIds(batchId).single()
-        h.scheduler.repair(taskId)
-        assertEquals(1, h.work.enqueued.size)
-        assertEquals("already-present", h.scheduler.plans.last().outcome)
+        val harness = SchedulerHarness(sdk = 33)
+        val batchId = harness.wired.enqueue(request("a"), "s1").batchId
+        assertEquals(1, harness.work.enqueued.size)
+        val taskId = harness.wired.ownedTaskIds(batchId).single()
+        harness.scheduler.repair(taskId)
+        assertEquals(1, harness.work.enqueued.size)
+        assertEquals("already-present", harness.scheduler.plans.last().outcome)
 
         val h34 = SchedulerHarness(sdk = 34)
         val batch34 = h34.wired.enqueue(request("a"), "s2").batchId

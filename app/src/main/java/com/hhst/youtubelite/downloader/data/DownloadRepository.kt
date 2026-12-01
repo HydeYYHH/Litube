@@ -14,10 +14,7 @@ import com.hhst.youtubelite.downloader.core.ScheduleRecord
 import com.hhst.youtubelite.downloader.core.TaskSnapshot
 import kotlinx.coroutines.flow.Flow
 
-/**
- * Transactional task store. UI never talks to this directly; [downloader.core.DownloadCoordinator]
- * is the command surface.
- */
+/** Transactional task store; UI must go through DownloadCoordinator, not this interface. */
 interface DownloadRepository {
     suspend fun <T> transact(block: suspend DownloadSession.() -> T): T
 

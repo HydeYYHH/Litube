@@ -1,8 +1,10 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.player.engine
 
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,6 +36,14 @@ import com.hhst.youtubelite.extractor.YoutubeWebSession
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.sponsor.SponsorBlockManager
+import java.io.Closeable
+import java.io.IOException
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,14 +66,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.koin.core.context.GlobalContext
-import java.io.Closeable
-import java.io.IOException
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Callable
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Exercises recovery through real refused responses, rather than invoking private error handlers. */
 class PlaybackAttemptLifecycleAndroidTest {
@@ -153,11 +155,9 @@ class PlaybackAttemptLifecycleAndroidTest {
             fixture.main { engine.retry() }
             fixture.awaitFailure(VIDEO_A)
 
-            // Retry starts with a fresh extraction. Its automatic recovery may join that
-            // extraction, but must still submit one new source before becoming terminal.
+            // Retry starts with a fresh extraction; recovery may join it but must still submit one new source before terminal.
             fixture.assertExhausted(VIDEO_A, expectedRefusals = 4)
-            // Completed fresh results are shared for ten seconds. A slow device may
-            // legitimately resolve once more after that window, within the same budget.
+            // Fresh results are shared for ten seconds; a slow device may legitimately resolve once more after that window.
             assertTrue(fixture.freshReads.count { it == VIDEO_A } in 2..3)
             assertEquals(preparedBeforeRetry + 2, fixture.engine.mediaPrepareCount)
         }
@@ -187,8 +187,7 @@ class PlaybackAttemptLifecycleAndroidTest {
             assertEquals(listOf(VIDEO_A), fixture.freshReads.toList())
             assertEquals(1, fixture.refusals.count { it == VIDEO_A })
 
-            // This joins the blocked producer only to observe its eventual settlement.
-            // Cancelling playback must not need to cancel this shared extraction.
+            // Joins the blocked producer only to observe its settlement; cancelling playback must not cancel this shared extraction.
             val pending = fixture.extractor.extractFresh(VIDEO_A)
             val oldRecoveryJob = fixture.playbackJob()
             assertTrue("The recovery waiter must still be blocked", oldRecoveryJob.isActive)
@@ -212,8 +211,7 @@ class PlaybackAttemptLifecycleAndroidTest {
                 assertEquals("Controlled late recovery failure", producerResult.exceptionOrNull()?.message)
             } else producerResult.getOrThrow()
             pending.metadata.get(15, TimeUnit.SECONDS)
-            // Producer completion alone cannot order the Engine's IO -> Main cleanup.
-            // Join its captured waiter before checking that neither success nor catch committed.
+            // Producer completion alone cannot order the Engine's IO -> Main cleanup; join its captured waiter before checking commits.
             runBlocking { withTimeout(15_000) { oldRecoveryJob.join() } }
             fixture.main {
                 val state = engine.snapshot.value

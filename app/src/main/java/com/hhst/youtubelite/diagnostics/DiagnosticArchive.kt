@@ -114,8 +114,8 @@ internal object DiagnosticArchive {
                     "; task: " + (record.context?.taskId ?: record.fields["task"] ?: "unknown") +
                     "; operation: " + (record.context?.operationId ?: "unknown"))
                 appendLine("- Evidence: timeline.jsonl:" + (index + 1))
-                val scene = record.incidentId?.let(incidents::get).orEmpty()
-                val state = scene.lastOrNull { it.recordKind == "snapshot" && it.category == record.category }
+                val incidentEvents = record.incidentId?.let(incidents::get).orEmpty()
+                val state = incidentEvents.lastOrNull { it.recordKind == "snapshot" && it.category == record.category }
                 appendLine("- Failure stage: " + (record.fields["phase"] ?: record.fields["stage"] ?: state?.fields?.get("phase") ?: "unknown"))
                 appendLine("- Session: " + (record.context?.castSessionId ?: record.session))
                 record.incidentId?.let { id ->
@@ -155,7 +155,6 @@ internal object DiagnosticArchive {
             entry("manifest.json", DiagnosticJson.encodeMap(manifest))
         }
     }
-    /** Long/string member reads that never surface JsonNull as content. */
     private fun JsonElement?.memberText(): String? =
         (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
 

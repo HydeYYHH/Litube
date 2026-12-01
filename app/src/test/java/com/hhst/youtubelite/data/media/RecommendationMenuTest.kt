@@ -1,20 +1,23 @@
 package com.hhst.youtubelite.data.media
 
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+
 import com.hhst.youtubelite.home.domain.FeedItem
 import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.search.domain.SearchResult
 import com.hhst.youtubelite.watch.domain.WatchRelated
 import com.hhst.youtubelite.watch.domain.WatchVideoMenuAction
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestContext
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.Base64
-import kotlinx.serialization.json.*
 
 class RecommendationMenuTest {
     private val panel = """{"content":{"engagementPanelSectionListRenderer":{"content":{"listViewModel":{"listItems":[
@@ -23,7 +26,7 @@ class RecommendationMenuTest {
         {"listItemViewModel":{"rendererContext":{"commandContext":{"onTap":{"innertubeCommand":{"feedbackEndpoint":{
         "feedbackToken":"channel-token","uiActions":{"hideEnclosingContainerUis":[]}}}}}}}}
     ]}}}}}"""
-    private var session = RequestContext(accountId = "a", accessToken = "access", generation = 7)
+    private var session = RequestContext(accountId = "a", webSession = WebSession("SAPISID=" + "access"), generation = 7)
     private val calls = mutableListOf<Request>()
     private val client = MediaClient(OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
@@ -51,8 +54,8 @@ class RecommendationMenuTest {
         repository.menu(related("lmnopqrstuv"))
         assertEquals(2, calls.size)
         calls.forEachIndexed { index, request ->
-            assertEquals("Bearer access", request.header("Authorization"))
-            val buffer = okio.Buffer().also { request.body!!.writeTo(it) }
+            assertTrue(request.header("Authorization")!!.startsWith("SAPISIDHASH "))
+            val buffer = Buffer().also { request.body!!.writeTo(it) }
             val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
             assertEquals("PAcontext_menu", body.getValue("panelId").jsonPrimitive.content)
             val bytes = Base64.getUrlDecoder().decode(body.getValue("params").jsonPrimitive.content)
@@ -62,13 +65,13 @@ class RecommendationMenuTest {
         }
         repository.feedback(loaded, WatchVideoMenuAction.DontRecommend)
         assertEquals("feedback", calls.last().url.encodedPath.substringAfterLast('/'))
-        val body = okio.Buffer().also { calls.last().body!!.writeTo(it) }.readUtf8()
+        val body = Buffer().also { calls.last().body!!.writeTo(it) }.readUtf8()
         assertTrue(body.contains("channel-token"))
         assertFalse(body.contains("video-token"))
     }
 
     @Test fun homeRecommendationsUseTheSameReadAndOnlySendFeedbackOnSelection() = runBlocking {
-        val repository = MediaHomeRepository(client)
+        val repository = MediaHomeRepository(client, session = CatalogTestSession { session })
         val loaded = repository.menu(home())
         assertEquals("video-token", loaded.notInterestedToken)
         assertEquals("channel-token", loaded.dontRecommendToken)
@@ -89,7 +92,7 @@ class RecommendationMenuTest {
 
     @Test fun searchResultsDoNotGainRecommendationActionsByVideoId() = runBlocking {
         val result = SearchResult("abcdefghijk", "Video", "Channel", "UCchannel", "", "", "", "", feedbackGeneration = 7)
-        assertEquals(result, MediaSearchRepository(client).menu(result))
+        assertEquals(result, MediaSearchRepository(client, session = CatalogTestSession { session }).menu(result))
         assertTrue(calls.isEmpty())
         assertNull(recommendationMenuEndpoint("invalid"))
     }

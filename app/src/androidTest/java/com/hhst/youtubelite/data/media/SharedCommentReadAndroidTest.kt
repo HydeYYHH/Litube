@@ -41,7 +41,9 @@ class SharedCommentReadAndroidTest {
             val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).addInterceptor { chain ->
                 chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
             }.build()
-            val client = MediaClient(http) { RequestContext(visitor = "comment-fixture") }
+            val context = RequestContext(visitor = "comment-fixture")
+            val client = MediaClient(http) { context }
+            val session = CatalogTestSession { context }
             val sharedTimes = mutableListOf<Long>()
             val separateTimes = mutableListOf<Long>()
             suspend fun trial(shared: Boolean): Long {
@@ -51,7 +53,7 @@ class SharedCommentReadAndroidTest {
                 val beforePlayer = players.get()
                 assertEquals("Fixture title", MediaWatchRepository(client, reads).watch(videoId).video.title)
                 val started = SystemClock.elapsedRealtime()
-                val page = MediaCommentsRepository(client, reads).comments(CommentTarget.Video(videoId), CommentSort.Top, null)
+                val page = MediaCommentsRepository(client, reads, session).comments(CommentTarget.Video(videoId), CommentSort.Top, null)
                 val elapsed = SystemClock.elapsedRealtime() - started
                 assertEquals("Hello", page.threads.single().body)
                 assertEquals("42", page.total)

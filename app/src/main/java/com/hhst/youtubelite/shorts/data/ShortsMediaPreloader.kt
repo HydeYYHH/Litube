@@ -1,55 +1,66 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 
 package com.hhst.youtubelite.shorts.data
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.SystemClock
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
-import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Format as MediaFormat
-import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
-import androidx.media3.datasource.DataSpec
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.UriUtil
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.data.media.MediaSession
 import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.downloader.net.DownloadBitrate
+import com.hhst.youtubelite.extension.ExtensionManager
+import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.extractor.Extractor
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.extractor.PlaybackDemand
 import com.hhst.youtubelite.extractor.Stream
 import com.hhst.youtubelite.extractor.VideoId
-import com.hhst.youtubelite.extension.ExtensionManager
-import com.hhst.youtubelite.extension.PreferenceKeys
+import com.hhst.youtubelite.player.datasource.PlaybackClaim
 import com.hhst.youtubelite.player.datasource.PlaybackStartup
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.datasource.PrefetchDeadline
 import com.hhst.youtubelite.player.datasource.StreamSelection
+import com.hhst.youtubelite.player.datasource.VodManifestCache
+import com.hhst.youtubelite.player.engine.AdaptiveQualityPolicy
+import com.hhst.youtubelite.player.engine.PlaybackViewport
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.io.ByteArrayOutputStream
-import kotlin.coroutines.coroutineContext
 
 /**
- * Warms the shared playback cache with the head of the next short so a swipe
- * lands on buffered bytes instead of a cold fetch. Reads go through the same
- * [PlayerDataSource] factories as playback so request plans and cache keys match;
- * prefetch is not viewing — nothing here touches history or watch reporting.
+ * Warms the shared playback cache with the head of the next short so a swipe lands on buffered bytes instead of a cold fetch.
+ * Reads go through the same [PlayerDataSource] factories as playback so cache keys match; prefetch is not viewing — nothing here touches history or watch reporting.
  */
 class ShortsMediaPreloader(
     private val context: Context,
@@ -57,12 +68,14 @@ class ShortsMediaPreloader(
     private val dataSources: PlayerDataSource,
     private val prefs: ExtensionManager? = null,
     private val demandFor: (String) -> PlaybackDemand? = { null },
+    private val bandwidthEstimate: () -> Long = { DefaultBandwidthMeter.getSingletonInstance(context).bitrateEstimate },
 ) : ShortsPreloader {
     /** One audio head and one video head may overlap; retargets share this bound. */
     private val networkPermit = Semaphore(2)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private var job: Job? = null
+    private var keywordRevision = KeywordFilters.state.value.revision
     @Volatile private var target: String? = null
     private val warmed = object : LinkedHashMap<String, Long>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > MAX_WARMED
@@ -71,6 +84,13 @@ class ShortsMediaPreloader(
     override fun preload(videoId: String?) {
         val id = videoId?.let(VideoId::parse) ?: run { cancel(); return }
         synchronized(lock) {
+            val revision = KeywordFilters.state.value.revision
+            if (revision != keywordRevision) {
+                job?.cancel()
+                target = null
+                warmed.clear()
+                keywordRevision = revision
+            }
             if (id == target && (job?.isActive == true || warmed[id]?.let { it > 0 } == true)) return
             if (target != null && target != id) AppLog.detail(
                 AppLog.Category.PLAYER, "shorts_prefetch_retarget",
@@ -84,8 +104,7 @@ class ShortsMediaPreloader(
 
     override fun select(videoId: String) {
         synchronized(lock) {
-            // Keep matching work until the engine claims it. PlaybackClaim then makes
-            // byte warming yield while the player reuses the extraction and cached spans.
+            // Keep matching work until the engine claims it; PlaybackClaim then makes byte warming yield while the player reuses the extraction and cached spans.
             if (target == videoId) return
             job?.cancel()
             job = null
@@ -107,26 +126,50 @@ class ShortsMediaPreloader(
     /** Bytes this session's prefetch wrote for [videoId]; telemetry uses it to tell a prefetch hit from a cold start. */
     fun prefetchedBytes(videoId: String): Long = synchronized(lock) { warmed[videoId] ?: 0L }
 
+    private fun isMeteredNetwork(): Boolean {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        return runCatching { cm?.isActiveNetworkMetered == true }.getOrDefault(false)
+    }
+
+    private fun defaultShortsMaxHeight(): Int {
+        val metrics = context.resources.displayMetrics
+        val shortSide = minOf(metrics.widthPixels, metrics.heightPixels)
+        val displayCap = AdaptiveQualityPolicy.displayHeightCap(shortSide)
+        return AdaptiveQualityPolicy.maxAutoVideoHeight(
+            metered = isMeteredNetwork(),
+            dataSaver = false,
+            viewport = PlaybackViewport.SHORTS,
+            displayMaxHeight = displayCap,
+        )
+    }
+
     private suspend fun run(videoId: String, demand: PlaybackDemand?) {
         val session = MediaSession.snapshot().generation
+        val filterRevision = KeywordFilters.state.value.revision
         if (MediaSession.privateBrowsing() || prefs?.isEnabled(PreferenceKeys.DATA_SAVER) == true) return
+        // Debounce rapid Shorts flings so skipped cards never spend bandwidth.
+        delay(FLING_DEBOUNCE_MS)
         coroutineContext.ensureActive()
         val preparation = extractor.prefetch(videoId, demand)
         try {
+            if (KeywordFilters.state.value.rules.active) {
+                val metadata = preparation.extraction.metadata.await()
+                if (KeywordFilters.blocks(metadata.title, metadata.author, metadata.description)) return
+            }
             val stream = preparation.extraction.stream.await()
             coroutineContext.ensureActive()
             // Resolved URLs outlive nothing: bail out when identity or privacy moved while the read was in flight.
-            if (MediaSession.privateBrowsing() || MediaSession.snapshot().generation != session) return
+            if (MediaSession.privateBrowsing() || MediaSession.snapshot().generation != session ||
+                KeywordFilters.state.value.revision != filterRevision) return
             val requestContext = coroutineContext
             val checkActive = {
                 requestContext.ensureActive()
-                // Playback owns this video now: its reads are the ones that matter, so the warm
-                // stops instead of sharing the pipe with the first frame. Yield rather than
-                // cancel — the resolved stream stays claimable by the player that just started.
-                if (com.hhst.youtubelite.player.datasource.PlaybackClaim.blocks(videoId)) {
+                // Playback owns this video now: its reads matter, so the warm stops instead of sharing the pipe with the first frame. Yield rather than cancel — the resolved stream stays claimable by the player that just started.
+                if (PlaybackClaim.blocks(videoId)) {
                     throw WarmingYield()
                 }
                 if (MediaSession.privateBrowsing() || MediaSession.snapshot().generation != session ||
+                    KeywordFilters.state.value.revision != filterRevision ||
                     prefs?.isEnabled(PreferenceKeys.DATA_SAVER) == true) throw CancellationException("Prefetch stopped")
             }
             val formats = pickFormats(stream, demand)
@@ -139,8 +182,7 @@ class ShortsMediaPreloader(
                     mapOf("video_id" to videoId, "bytes" to cached, "formats" to formats.size, "transport" to transport))
             }
         } catch (yield: WarmingYield) {
-            // Playback claimed the video: stop reading bytes; the shared stream and cached spans
-            // remain available to the foreground owner.
+            // Playback claimed the video: stop reading bytes; the shared stream and cached spans remain available to the foreground owner.
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -148,8 +190,7 @@ class ShortsMediaPreloader(
             AppLog.event(AppLog.Category.PLAYER, "shorts_prefetch_skip",
                 mapOf("video_id" to videoId, "reason" to "error", "kind" to error.javaClass.simpleName))
         } finally {
-            // Release this speculative owner. Extractor keeps an extraction already claimed
-            // by playback alive independently of its prefetch owners.
+            // Release this speculative owner. Extractor keeps an extraction already claimed by playback alive independently of its prefetch owners.
             preparation.cancel()
         }
     }
@@ -163,21 +204,18 @@ class ShortsMediaPreloader(
     }
 
     private suspend fun cacheFormatHeads(videoId: String, formats: List<Format>, deadline: Long, checkActive: () -> Unit): Long = coroutineScope {
-        // pickFormats selects at most one audio/video rendition. Separate per-format
-        // budgets preserve the 4 MiB total without making video wait for audio's RTT.
+        val perFormatBudget = if (isMeteredNetwork()) METERED_PER_FORMAT_BUDGET_BYTES else PER_FORMAT_BUDGET_BYTES
         formats.take(2).map { format ->
             async {
                 networkPermit.withPermit {
-                    runInterruptible { head(videoId, format, PER_FORMAT_BUDGET_BYTES, deadline, checkActive) }
+                    runInterruptible { head(videoId, format, perFormatBudget, deadline, checkActive) }
                 }
             }
         }.awaitAll().sum()
     }
 
     /**
-     * Warms the next short's HLS head through playback's own manifest/media
-     * sources so reads land in the caches playback hits and spans key exactly
-     * as playback's `hls:v1:` keys.
+     * Warms the next short's HLS head through playback's own manifest/media sources so reads land in the caches playback hits and spans key exactly as playback's `hls:v1:` keys.
      */
     private suspend fun cacheHlsHead(videoId: String, stream: Stream, session: Long, demand: PlaybackDemand?, checkActive: () -> Unit): Long {
         val plan = stream.hlsRequestPlan ?: run { skip(videoId, "no_hls_plan"); return 0 }
@@ -197,18 +235,16 @@ class ShortsMediaPreloader(
         coroutineContext.ensureActive()
         val multivariant = parser.parse(Uri.parse(masterUrl), master.inputStream()) as? HlsMultivariantPlaylist
             ?: run { skip(videoId, "master_unparsed"); return 0 }
-        // Use playback's decoder-aware selector and shared bandwidth estimate. Highest height /
-        // bitrate alone can warm another codec or frame rate, leaving the first frame cold.
-        val maxHeight = demand?.height?.takeIf { it > 0 } ?: Int.MAX_VALUE
-        val parameters = TrackSelectionParameters.Builder(context).apply {
-            if (maxHeight != Int.MAX_VALUE) {
-                setMinVideoSize(0, maxHeight)
-                setMaxVideoSize(Int.MAX_VALUE, maxHeight)
-            }
+        // Use playback's decoder-aware selector and shared bandwidth estimate; highest height/bitrate alone can warm another codec or frame rate, leaving the first frame cold.
+        val requestedHeight = demand?.height?.takeIf { it > 0 }
+        val maxHeight = requestedHeight ?: defaultShortsMaxHeight()
+        val parameters = TrackSelectionParameters.Builder().apply {
+            if (requestedHeight != null) setMinVideoSize(0, requestedHeight)
+            if (maxHeight != Int.MAX_VALUE) setMaxVideoSize(Int.MAX_VALUE, maxHeight)
         }.build()
         val variant = pickHlsVariant(multivariant.variants, maxHeight) { formats ->
             PlaybackStartup.selectFormat(formats,
-                DefaultBandwidthMeter.getSingletonInstance(context).bitrateEstimate,
+                bandwidthEstimate(),
                 parameters, PlaybackStartup.videoSupport(context))
         }
             ?: run { skip(videoId, "no_variant", mapOf("variants" to multivariant.variants.size)); return 0 }
@@ -231,7 +267,7 @@ class ShortsMediaPreloader(
             if (MediaSession.privateBrowsing() || MediaSession.snapshot().generation != session) return 0
             val playlist = parser.parse(Uri.parse(mediaUrl), media.inputStream()) as? HlsMediaPlaylist
                 ?: run { skip(videoId, "media_unparsed"); return 0 }
-            var remaining = TOTAL_BUDGET_BYTES
+            var remaining = if (isMeteredNetwork()) METERED_TOTAL_BUDGET_BYTES else TOTAL_BUDGET_BYTES
             var cached = 0L
             val mediaDeadline = SystemClock.elapsedRealtime() + WARM_TIME_MS
             val segments = playlist.segments.take(HLS_MAX_SEGMENTS)
@@ -257,25 +293,25 @@ class ShortsMediaPreloader(
         if (candidates.none { it.hasDashRanges }) return emptyList()
         val videos = StreamSelection.preferPlayable(candidates.filter { it.videoOnly && it.hasDashRanges }, false)
         val audios = StreamSelection.preferPlayable(
-            StreamSelection.audioCandidates(candidates.filter { it.audioOnly && it.hasDashRanges }), false)
+            StreamSelection.audioCandidates(candidates.filter { it.audioOnly && it.hasDashRanges }, demand?.audioTrack), false)
         val pool = StreamSelection.filterBest(videos)
-        val parameters = TrackSelectionParameters.Builder(context).apply {
-            demand?.height?.takeIf { it > 0 }?.let {
-                setMinVideoSize(0, it); setMaxVideoSize(Int.MAX_VALUE, it)
-            }
+        val requestedHeight = demand?.height?.takeIf { it > 0 }
+        val maxHeight = requestedHeight ?: defaultShortsMaxHeight()
+        val parameters = TrackSelectionParameters.Builder().apply {
+            if (requestedHeight != null) setMinVideoSize(0, requestedHeight)
+            if (maxHeight != Int.MAX_VALUE) setMaxVideoSize(Int.MAX_VALUE, maxHeight)
         }.build()
-        // Auto playback is no longer capped at 480p. Use its bandwidth/decoder-aware choice
-        // here as well, otherwise all the warmed bytes can belong to an unused rendition.
+        // Use playback's bandwidth/decoder-aware choice here as well; otherwise all the warmed bytes can belong to an unused rendition.
         val mediaFormats = pool.map { format ->
             MediaFormat.Builder().setId(format.itag?.toString())
                 .setWidth(format.width).setHeight(format.height).setFrameRate(format.fps.toFloat())
                 .setAverageBitrate(format.bitrate).setCodecs(format.codec)
                 .setContainerMimeType(format.mimeType)
-                .setSampleMimeType(androidx.media3.common.MimeTypes.getVideoMediaMimeType(format.codec.orEmpty()))
+                .setSampleMimeType(MimeTypes.getVideoMediaMimeType(format.codec.orEmpty()))
                 .build()
         }
         val selected = PlaybackStartup.selectFormat(mediaFormats,
-            DefaultBandwidthMeter.getSingletonInstance(context).bitrateEstimate,
+            bandwidthEstimate(),
             parameters, PlaybackStartup.videoSupport(context))
         val video = selected?.let { pool.getOrNull(mediaFormats.indexOf(it)) }
         val audio = audios.maxByOrNull { it.bitrate }
@@ -285,7 +321,7 @@ class ShortsMediaPreloader(
     private fun head(videoId: String, format: Format, budget: Long, deadline: Long, checkActive: () -> Unit): Long {
         val plan = format.requestPlan ?: return 0
         val total = plan.resourceLength.takeIf { it > 0 }
-            ?: com.hhst.youtubelite.downloader.net.DownloadBitrate.queryParam(format.url, "clen")?.toLongOrNull()
+            ?: DownloadBitrate.queryParam(format.url, "clen")?.toLongOrNull()
             ?: -1L
         val length = headBytes(format).coerceAtMost(budget).let { if (total > 0) minOf(it, total) else it }
         if (length <= 0) return 0
@@ -305,7 +341,7 @@ class ShortsMediaPreloader(
         val total = if (ranged) segment.byteRangeLength else -1L
         val length = budget.let { if (total > 0) minOf(it, total) else it }
         if (length <= 0) return 0
-        return cacheHead(videoId, source, androidx.media3.common.util.UriUtil.resolve(baseUri, segment.url), start, length, deadline, checkActive)
+        return cacheHead(videoId, source, UriUtil.resolve(baseUri, segment.url), start, length, deadline, checkActive)
     }
 
     /** One request per head; cancellation checks belong between reads, not new HTTP requests. */
@@ -335,7 +371,7 @@ class ShortsMediaPreloader(
         return written
     }
 
-    private class WarmingDeadline : java.io.IOException("Prefetch budget exhausted")
+    private class WarmingDeadline : IOException("Prefetch budget exhausted")
 
     /** Time-bounded as well as size-bounded: a few-hundred-KB playlist on a slow link is seconds of speculative reading that could outlast the tap. */
     private fun readPlaylist(source: DataSource, url: String, deadline: Long, checkActive: () -> Unit): ByteArray {
@@ -352,7 +388,7 @@ class ShortsMediaPreloader(
                 if (read == C.RESULT_END_OF_INPUT) return out.toByteArray()
                 out.write(buffer, 0, read)
             }
-            throw java.io.IOException("Prefetch playlist exceeds size budget")
+            throw IOException("Prefetch playlist exceeds size budget")
         } finally {
             runCatching { source.close() }
         }
@@ -371,12 +407,15 @@ class ShortsMediaPreloader(
         const val WARM_TIME_MS = 2000L
         /** Playlist documents are not optional, so they get a wider bound than the media bytes. */
         const val PLAYLIST_TIME_MS = 4000L
-        const val TOTAL_BUDGET_BYTES = 4L * 1024 * 1024
-        const val PER_FORMAT_BUDGET_BYTES = 2L * 1024 * 1024
+        const val TOTAL_BUDGET_BYTES = 1024L * 1024
+        const val PER_FORMAT_BUDGET_BYTES = 512L * 1024
+        const val METERED_TOTAL_BUDGET_BYTES = 256L * 1024
+        const val METERED_PER_FORMAT_BUDGET_BYTES = 192L * 1024
+        const val FLING_DEBOUNCE_MS = 500L
         /** Check the time budget and foreground handover after each read on the same connection. */
         const val PREFETCH_READ_BYTES = 32 * 1024
         const val DEFAULT_MEDIA_BYTES = 256L * 1024
-        const val PLAYLIST_LIMIT_BYTES = com.hhst.youtubelite.player.datasource.VodManifestCache.MAX_DOCUMENT_BYTES
+        const val PLAYLIST_LIMIT_BYTES = VodManifestCache.MAX_DOCUMENT_BYTES
         const val HLS_MAX_SEGMENTS = 2
         const val MAX_WARMED = 8
 

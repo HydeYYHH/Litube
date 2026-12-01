@@ -28,24 +28,24 @@ import org.junit.Test
 
 class DownloadResolverGenerationTest {
     @Test fun staleAdmissionCannotResolveTheResumedGeneration() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("generation"), "generation").created.single().taskId
-        val admitted = h.generation(id)
-        h.coordinator.pause(DownloadTarget.Task(id))
-        h.coordinator.resume(DownloadTarget.Task(id))
-        val resumed = h.repo.transact { snapshot(id) }!!
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("generation"), "generation").created.single().taskId
+        val admitted = harness.generation(id)
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        harness.coordinator.resume(DownloadTarget.Task(id))
+        val resumed = harness.repo.transact { snapshot(id) }!!
         val catalogs = Catalogs { media("current") }
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, catalogs)
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, catalogs)
 
         assertEquals(DownloadResolveOutcome.Stale, resolver.resolve(id, admitted))
         assertEquals(0, catalogs.reads)
-        assertEquals(resumed, h.repo.transact { snapshot(id) })
+        assertEquals(resumed, harness.repo.transact { snapshot(id) })
         assertTrue(resolver.sourcesOf(id, resumed.task.executionGeneration).isEmpty())
     }
 
     @Test fun lateCatalogCannotOverwriteTheResumedSources() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("generation"), "generation").created.single().taskId
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("generation"), "generation").created.single().taskId
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var first = true
@@ -57,21 +57,21 @@ class DownloadResolverGenerationTest {
                 media("old", 4)
             } else media("new", 8)
         }
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, catalogs)
-        val admitted = h.generation(id)
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, catalogs)
+        val admitted = harness.generation(id)
         val old = async { resolver.resolve(id, admitted) }
         started.await()
-        h.coordinator.pause(DownloadTarget.Task(id))
-        h.coordinator.resume(DownloadTarget.Task(id))
-        val current = h.generation(id)
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        harness.coordinator.resume(DownloadTarget.Task(id))
+        val current = harness.generation(id)
         assertTrue(resolver.sourcesOf(id, current).isEmpty())
         assertTrue(resolver.resolve(id, current) is DownloadResolveOutcome.Ready)
-        val snapshot = h.repo.transact { snapshot(id) }
+        val snapshot = harness.repo.transact { snapshot(id) }
         val sources = resolver.sourcesOf(id, current)
         release.complete(Unit)
 
         assertEquals(DownloadResolveOutcome.Stale, old.await())
-        assertEquals(snapshot, h.repo.transact { snapshot(id) })
+        assertEquals(snapshot, harness.repo.transact { snapshot(id) })
         assertEquals(sources, resolver.sourcesOf(id, current))
         assertTrue(sources.all { "id=new" in it.url })
         assertTrue(resolver.sourcesOf(id, admitted).isEmpty())
@@ -79,58 +79,58 @@ class DownloadResolverGenerationTest {
     }
 
     @Test fun aResolutionAcceptedBeforeResumeCannotPublishItsCacheAfterResume() = runTest {
-        val h = DownloadHarness()
-        val gated = CommittedResolutionGate(h.repo)
+        val harness = DownloadHarness()
+        val gated = CommittedResolutionGate(harness.repo)
         val coordinator = DownloadCoordinator(gated)
         val id = coordinator.enqueue(request("generation"), "generation").created.single().taskId
         var catalog = media("old", 4)
         val resolver = DownloadResolverImpl(coordinator, gated, Catalogs { catalog })
-        val admitted = h.generation(id)
+        val admitted = harness.generation(id)
         gated.arm()
         val old = async { resolver.resolve(id, admitted) }
         gated.committed.await()
         // reportResolved has committed, but the old resolver has not published its cache.
         coordinator.pause(DownloadTarget.Task(id))
         coordinator.resume(DownloadTarget.Task(id))
-        val current = h.generation(id)
+        val current = harness.generation(id)
         catalog = media("new", 8)
         assertTrue(resolver.resolve(id, current) is DownloadResolveOutcome.Ready)
-        val snapshot = h.repo.transact { snapshot(id) }
+        val snapshot = harness.repo.transact { snapshot(id) }
         val sources = resolver.sourcesOf(id, current)
         gated.release.complete(Unit)
 
         assertEquals(DownloadResolveOutcome.Stale, old.await())
-        assertEquals(snapshot, h.repo.transact { snapshot(id) })
+        assertEquals(snapshot, harness.repo.transact { snapshot(id) })
         assertEquals(sources, resolver.sourcesOf(id, current))
         assertTrue(resolver.sourcesOf(id, admitted).isEmpty())
     }
 
     @Test fun lateCatalogCannotPublishAfterPauseWithoutResume() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("generation"), "generation").created.single().taskId
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("generation"), "generation").created.single().taskId
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, Catalogs {
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, Catalogs {
             started.complete(Unit)
             release.await()
             media("old")
         })
-        val admitted = h.generation(id)
+        val admitted = harness.generation(id)
         val old = async { resolver.resolve(id, admitted) }
         started.await()
-        h.coordinator.pause(DownloadTarget.Task(id))
-        val paused = h.repo.transact { snapshot(id) }
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        val paused = harness.repo.transact { snapshot(id) }
         release.complete(Unit)
 
         assertEquals(DownloadResolveOutcome.Stale, old.await())
-        assertEquals(paused, h.repo.transact { snapshot(id) })
+        assertEquals(paused, harness.repo.transact { snapshot(id) })
         assertTrue(resolver.sourcesOf(id, admitted).isEmpty())
         assertNull(resolver.lastPlan)
     }
 
     @Test fun lateForbiddenRecoveryCannotAdoptTheResumedGeneration() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("generation"), "generation").created.single().taskId
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("generation"), "generation").created.single().taskId
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var catalog = media("original", 4)
@@ -140,31 +140,31 @@ class DownloadResolverGenerationTest {
             release.await()
             media("old-refresh", 12)
         }
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, catalogs)
-        val admitted = h.generation(id)
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, catalogs)
+        val admitted = harness.generation(id)
         assertTrue(resolver.resolve(id, admitted) is DownloadResolveOutcome.Ready)
         val identity = resolver.sourcesOf(id, admitted).single().resourceIdentity
         val old = async { resolver.recoverSource(id, admitted, identity) }
         started.await()
-        h.coordinator.pause(DownloadTarget.Task(id))
-        h.coordinator.resume(DownloadTarget.Task(id))
-        val current = h.generation(id)
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        harness.coordinator.resume(DownloadTarget.Task(id))
+        val current = harness.generation(id)
         catalog = media("new", 8)
         assertTrue(resolver.resolve(id, current) is DownloadResolveOutcome.Ready)
-        val snapshot = h.repo.transact { snapshot(id) }
+        val snapshot = harness.repo.transact { snapshot(id) }
         val sources = resolver.sourcesOf(id, current)
         release.complete(Unit)
 
         assertNull(old.await())
-        assertEquals(snapshot, h.repo.transact { snapshot(id) })
+        assertEquals(snapshot, harness.repo.transact { snapshot(id) })
         assertEquals(sources, resolver.sourcesOf(id, current))
         assertFalse(resolver.recoverForbidden(id, admitted))
         assertEquals(1, catalogs.refreshes)
     }
 
     @Test fun staleBackupIsRejectedWhileTheCurrentGenerationCanStillUseItsBackup() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("generation"), "generation").created.single().taskId
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("generation"), "generation").created.single().taskId
         val session = YoutubeWebSession("generation", WebAccount.ANONYMOUS, 0, null, null, null,
             "visitor", "browser-UA", 0, null, "test", JsonObject(emptyMap()), { "" })
         fun plan(client: StreamClient) = MediaRequestPlan(session, client, MediaProtocol.HTTPS, MediaRange.HEADER)
@@ -172,19 +172,19 @@ class DownloadResolverGenerationTest {
             muxedFormat(360, client = "VISIONOS").copy(requestPlan = plan(StreamClient.VISIONOS)),
             muxedFormat(240, client = "ANDROID").copy(requestPlan = plan(StreamClient.ANDROID_VR)),
         ))
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, Catalogs { catalog })
-        val admitted = h.generation(id)
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, Catalogs { catalog })
+        val admitted = harness.generation(id)
         assertTrue(resolver.resolve(id, admitted) is DownloadResolveOutcome.Ready)
         val oldIdentity = resolver.sourcesOf(id, admitted).single().resourceIdentity
-        h.coordinator.pause(DownloadTarget.Task(id))
-        h.coordinator.resume(DownloadTarget.Task(id))
-        val current = h.generation(id)
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        harness.coordinator.resume(DownloadTarget.Task(id))
+        val current = harness.generation(id)
         assertTrue(resolver.resolve(id, current) is DownloadResolveOutcome.Ready)
-        val snapshot = h.repo.transact { snapshot(id) }
+        val snapshot = harness.repo.transact { snapshot(id) }
         val sources = resolver.sourcesOf(id, current)
 
         assertNull(resolver.backupSource(id, admitted, oldIdentity))
-        assertEquals(snapshot, h.repo.transact { snapshot(id) })
+        assertEquals(snapshot, harness.repo.transact { snapshot(id) })
         assertEquals(sources, resolver.sourcesOf(id, current))
         val backup = resolver.backupSource(id, current, sources.single().resourceIdentity)
         assertNotNull(backup)

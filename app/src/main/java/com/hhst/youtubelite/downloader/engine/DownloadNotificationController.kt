@@ -1,15 +1,12 @@
 package com.hhst.youtubelite.downloader.engine
 
+import com.hhst.youtubelite.content.KeywordFilters
 import com.hhst.youtubelite.downloader.core.BatchView
 import com.hhst.youtubelite.downloader.core.CompletionKind
 import com.hhst.youtubelite.downloader.core.DownloadPhase
 import com.hhst.youtubelite.downloader.core.FileAvailability
 
-/**
- * Per-batch notification. Progress posts at most once per second; pause,
- * cancel, fail, and batch completion flush immediately. Attachments never
- * fire their own complete notification.
- */
+/** Per-batch notification. Progress posts at most once per second; pause, cancel, fail, and batch completion flush immediately. Attachments never fire their own complete notification. */
 class DownloadNotificationController(
     private val port: DownloadNotificationPort,
     private val clock: () -> Long = { System.currentTimeMillis() },
@@ -19,6 +16,7 @@ class DownloadNotificationController(
     private val lastPayload = HashMap<String, DownloadNotificationPayload>()
 
     fun restore(view: BatchView) {
+        if (hidden(view)) return
         val payload = payload(view)
         if (!payload.complete) return
         lastPayload[view.batch.id] = payload
@@ -27,11 +25,17 @@ class DownloadNotificationController(
 
     fun publish(view: BatchView) {
         val batchId = view.batch.id
+        if (hidden(view)) {
+            port.cancel(DownloadWorkNames.notificationId(batchId))
+            lastProgressAt.remove(batchId)
+            lastSignature.remove(batchId)
+            lastPayload.remove(batchId)
+            return
+        }
         val payload = payload(view)
         val signature = signature(view)
         val critical = signature != lastSignature[batchId]
-        // Room emits for every chunk and every batch. Unchanged notifications,
-        // especially completed batches, need no reinflation in the system shade.
+        // Room emits for every chunk and every batch; unchanged notifications, especially completed batches, need no reinflation in the system shade.
         if (lastPayload[batchId] == payload) {
             lastSignature[batchId] = signature
             return
@@ -94,5 +98,8 @@ class DownloadNotificationController(
         return "${view.stats.completed}:${view.stats.failed}:${view.stats.cancelled}:" +
             "${view.stats.paused}:${view.stats.running}:$statuses"
     }
+
+    private fun hidden(view: BatchView): Boolean = KeywordFilters.blocks(view.batch.name) ||
+        view.items.isNotEmpty() && view.items.all { KeywordFilters.blocks(it.item.title, it.item.author, it.task.task.title, it.task.task.author) }
 
 }

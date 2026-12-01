@@ -4,17 +4,20 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.ui.design.AppIcon
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -25,16 +28,16 @@ class IconRenderingAndroidTest {
 
     @Test fun playbackAndMenuGlyphsHaveHollowInteriorsInBothRenderers() {
         val glyphs = listOf(
-            Triple(AppIcon.Play, com.hhst.youtubelite.R.drawable.ic_play, 10 to 12),
-            Triple(AppIcon.Pause, com.hhst.youtubelite.R.drawable.ic_pause, 8 to 12),
-            Triple(AppIcon.Delete, com.hhst.youtubelite.R.drawable.ic_delete, 12 to 12),
+            Triple(AppIcon.Play, R.drawable.ic_play, 10 to 12),
+            Triple(AppIcon.Pause, R.drawable.ic_pause, 8 to 12),
+            Triple(AppIcon.Delete, R.drawable.ic_delete, 12 to 12),
         )
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(2f, 1f)) {
                 Row(Modifier.background(Color.White)) {
                     glyphs.forEach { (icon, resource, _) ->
                         AppIcon(icon, Modifier.testTag("app-${icon.name}"), color = Color.Black)
-                        androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(resource), null,
+                        Icon(painterResource(resource), null,
                             Modifier.size(24.dp).testTag("xml-${icon.name}"), tint = Color.Black)
                     }
                 }

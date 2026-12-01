@@ -121,8 +121,8 @@ class SettingsBackupTest {
     }
 
     @Test fun hapticOnlyBackupIsApplied() {
-        val data = requireNotNull(SettingsBackup.parse("""{"schema":"litube-settings","version":1,"hapticStrength":70}"""))
-        SettingsBackup.apply(data, manager, downloadPrefs)
+        val backup = requireNotNull(SettingsBackup.parse("""{"schema":"litube-settings","version":1,"hapticStrength":70}"""))
+        SettingsBackup.apply(backup, manager, downloadPrefs)
         assertEquals(70, manager.hapticStrength())
     }
 

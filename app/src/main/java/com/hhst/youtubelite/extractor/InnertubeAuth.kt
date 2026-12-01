@@ -1,9 +1,8 @@
 package com.hhst.youtubelite.extractor
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
 
-/** Innertube request headers, including multi-SID SAPISID authorization for signed-in sessions. */
+/** Playback challenge headers use the same WEB credentials as MSC requests. */
 object InnertubeAuth {
     fun headers(
         session: YoutubeWebSession,
@@ -27,40 +26,10 @@ object InnertubeAuth {
         headers["Cookie"] = listOf(cookie)
         if (session.account == WebAccount.ANONYMOUS) return headers
         headers["X-Youtube-Bootstrap-Logged-In"] = listOf("true")
-        val values = LinkedHashMap<String, String>()
-        for (part in cookie.split(";")) {
-            val equal = part.indexOf('=')
-            if (equal > 0) values[part.substring(0, equal).trim()] = part.substring(equal + 1)
-        }
-        val schemes = arrayOf("SAPISIDHASH", "SAPISID1PHASH", "SAPISID3PHASH")
-        val sids = arrayOf(
-            values["SAPISID"] ?: values["__Secure-3PAPISID"],
-            values["__Secure-1PAPISID"],
-            values["__Secure-3PAPISID"],
-        )
-        val authorization = StringBuilder()
-        for (i in schemes.indices) {
-            val sid = sids[i] ?: continue
-            val user = !session.userSessionId.isNullOrEmpty()
-            val input = (if (user) session.userSessionId + " " else "") +
-                timestampSeconds + " " + sid + " " + origin
-            if (authorization.isNotEmpty()) authorization.append(' ')
-            authorization.append(schemes[i]).append(' ').append(timestampSeconds)
-                .append('_').append(sha1(input))
-            if (user) authorization.append("_u")
-        }
-        if (authorization.isNotEmpty()) {
-            headers["Authorization"] = listOf(authorization.toString())
-            headers["X-Origin"] = listOf(origin)
-            headers["X-Goog-AuthUser"] = listOf(session.accountIndex.toString())
-            if (!session.delegatedId.isNullOrEmpty()) {
-                headers["X-Goog-PageId"] = listOf(session.delegatedId)
-            }
-        }
+        val web = session.requestContext?.webSession ?: WebSession(cookie, session.accountIndex)
+        web.headers(timestampSeconds).forEach { (name, value) -> headers[name] = listOf(value) }
+        session.delegatedId?.let { headers["X-Goog-PageId"] = listOf(it) }
         return headers
     }
 
-    private fun sha1(input: String): String =
-        MessageDigest.getInstance("SHA-1").digest(input.toByteArray(StandardCharsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }

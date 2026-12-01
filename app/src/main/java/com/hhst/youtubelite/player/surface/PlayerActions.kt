@@ -2,16 +2,16 @@ package com.hhst.youtubelite.player.surface
 
 import com.hhst.youtubelite.player.QueueItem
 import com.hhst.youtubelite.player.QueueOwner
+import com.hhst.youtubelite.player.engine.LoopMode
 
-/**
- * Playback intents handled by [player.PlayerViewModel]; window/activity side
- * effects live on [PlayerWindowActions].
- */
+/** Playback intents handled by [player.PlayerViewModel]; window/activity side effects live on [PlayerWindowActions]. */
 interface PlayerPlaybackActions {
     fun onPlayPause()
     fun onSeek(positionMs: Long)
     fun onToggleControls()
     fun onHideControls()
+    fun onToggleMute() {}
+    fun onToggleAutoplay() {}
     fun onFullscreenToggle()
     /** A swipe exit keeps the current direction; the button retains its own policy. */
     fun onFullscreenSwipeExit() = onFullscreenToggle()
@@ -23,7 +23,8 @@ interface PlayerPlaybackActions {
     fun onSpeed(speed: Float)
     fun onQuality(label: String?)
     fun onSubtitle(trackKey: String?)
-    fun onLoopMode(mode: com.hhst.youtubelite.player.engine.LoopMode)
+    fun onLoopMode(mode: LoopMode)
+    fun onLoopChapter(index: Int?) {}
     fun onNext()
     fun onPrevious()
     fun onDoubleTapSeek(offsetMs: Long)
@@ -36,21 +37,17 @@ interface PlayerPlaybackActions {
     fun onAudioTrack(trackKey: String?)
     /** May trigger a bounded audio-catalog supplement. */
     fun onAudioMenuOpened() {}
-    /** Applies live and persists. */
     fun onSubtitleStyle(style: SubtitleStyle)
+    fun onQueueEntry(entryId: String) = onQueueItem(entryId)
     fun onQueueItem(url: String)
     fun onResize(mode: ResizeMode)
     fun onQueueEnabled(enabled: Boolean)
     fun onQueueClear()
+    fun onQueueClearRecommendations() {}
     fun onQueueRemove(videoId: String)
-    /**
-     * [owner] is the queue owner captured at drag start; a commit from a
-     * switched identity is dropped, never applied to the newly active queue.
-     */
+    /** [owner] captured at drag start; a commit from a switched identity is dropped, never applied to the newly active queue. */
     fun onQueueMove(fromIndex: Int, toIndex: Int, owner: QueueOwner? = null)
-    /** Page media-menu "Add to queue". */
     fun onQueueAdd(item: QueueItem)
-    /** Video action panel "Play next": after the playing entry, moving an existing entry. */
     fun onQueueAddNext(item: QueueItem)
     fun onRetry()
     fun onErrorDetails() {}
@@ -62,18 +59,15 @@ interface PlayerPlaybackActions {
     fun onMiniClose()
     fun onMiniRestore()
     fun onSponsorSkipCancel()
-    /** User tapped the countdown card. */
     fun onSponsorSkipNow()
-    /** Manual skip via the chip while inside a suppressed segment. */
     fun onSponsorChipSkip()
-    /**
-     * Gates cast device discovery scanning, too battery-hungry to leave
-     * running outside the dialog. No-op by default so implementors that do
-     * not own cast discovery stay unaffected.
-     */
+    /** Gates cast device discovery scanning, too battery-hungry to leave running outside the dialog. No-op by default so implementors that do not own cast discovery stay unaffected. */
     fun onCastDiscovery(enabled: Boolean) {}
-    /** Finger up: gesture overlays (edge sliders) clear. */
     fun onGestureEnd()
+    fun onSleepTimerMinutes(minutes: Int) {}
+    fun onSleepTimerExtend(extraMinutes: Int = 5) {}
+    fun onSleepTimerEndOfTrack() {}
+    fun onSleepTimerCancel() {}
 }
 
 interface PlayerWindowActions {
@@ -82,9 +76,9 @@ interface PlayerWindowActions {
     fun onVolume(delta: Float)
     fun onPip()
     fun onShare()
+    fun onShareAt(positionMs: Long) { onShare() }
     /** Fires the system share sheet with the cast link (proxy already ensured by [PlayerPlaybackActions.onShareCastLink]). */
     fun shareCastLink()
-    /** Finger up: reset per-gesture accumulators. */
     fun onGestureEnd() {}
 }
 
@@ -92,7 +86,6 @@ interface PlayerSurfaceCallbacks : PlayerPlaybackActions, PlayerWindowActions {
     override fun onGestureEnd()
 }
 
-/** Compose-friendly merge of the two action surfaces. */
 class PlayerCallbackBridge(
     private val playback: PlayerPlaybackActions,
     private val window: PlayerWindowActions,

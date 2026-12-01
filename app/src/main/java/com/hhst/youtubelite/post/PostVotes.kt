@@ -11,13 +11,17 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import com.hhst.youtubelite.account.ChatWebSignInActivity
+import com.hhst.youtubelite.account.SignInActivity
 import com.hhst.youtubelite.data.media.ContentRepositories
+import com.hhst.youtubelite.gallery.GalleryActivity
+import com.hhst.youtubelite.post.domain.PostDetailAction
+import com.hhst.youtubelite.post.domain.PostIdentity
 import com.hhst.youtubelite.post.presentation.PostCardActionsViewModel
 import com.hhst.youtubelite.post.presentation.PostCardInteractions
 import com.hhst.youtubelite.ui.observeAccountChanges
 import com.hhst.youtubelite.ui.renderNotice
 import kotlinx.coroutines.launch
+import org.koin.java.KoinJavaComponent
 
 /** Register alongside the host's other launchers, before a deferred Home is started. */
 class PostCardActionHost(private val activity: ComponentActivity) {
@@ -26,7 +30,7 @@ class PostCardActionHost(private val activity: ComponentActivity) {
         ViewModelProvider(activity, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = PostCardActionsViewModel(
-                org.koin.java.KoinJavaComponent.getKoin().get<ContentRepositories>().posts) as T
+                KoinJavaComponent.getKoin().get<ContentRepositories>().posts()) as T
         })[PostCardActionsViewModel::class.java]
     }
 
@@ -36,20 +40,19 @@ class PostCardActionHost(private val activity: ComponentActivity) {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.actionNotices.collect { activity.renderNotice(it) } }
                 launch { model.authorizationRequests.collect {
-                    authorization.launch(Intent(activity, ChatWebSignInActivity::class.java)
-                        .putExtra(ChatWebSignInActivity.EXTRA_POST_AUTHORIZATION, true))
+                    authorization.launch(Intent(activity, SignInActivity::class.java))
                 } }
             }
         }
     }
 
-    fun rate(identity: com.hhst.youtubelite.post.domain.PostIdentity, liked: Boolean) = model.onAction(identity,
-        if (liked) com.hhst.youtubelite.post.domain.PostDetailAction.Like else com.hhst.youtubelite.post.domain.PostDetailAction.Dislike)
+    fun rate(identity: PostIdentity, liked: Boolean) = model.onAction(identity,
+        if (liked) PostDetailAction.Like else PostDetailAction.Dislike)
 
     @Composable fun interactions(): PostCardInteractions {
         val state by model.uiState.collectAsStateWithLifecycle()
         return PostCardInteractions(state, model::onAction) { urls, index ->
-            com.hhst.youtubelite.gallery.GalleryActivity.open(activity, urls, index)
+            GalleryActivity.open(activity, urls, index)
         }
     }
 }

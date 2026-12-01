@@ -3,13 +3,12 @@ package com.hhst.youtubelite.ui.design
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.home.presentation.LoadingSpinner
 
 /** Shared edge gesture. Only unconsumed downward scroll can start a pull. */
@@ -68,6 +68,7 @@ class PullRefreshState internal constructor(private val threshold: Float) {
     }
 
     internal suspend fun settle(target: Float) {
+        if (offset == target) return
         Animatable(offset).animateTo(target, spring(dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow)) { offset = value }
         offset = target
@@ -89,9 +90,9 @@ fun rememberPullRefreshState(
         motion.refreshing = refreshing
         motion.canPull = canPull
     }
-    val haptic = rememberHapticAction(com.hhst.youtubelite.core.HapticsController.Event.GESTURE_THRESHOLD)
+    val haptic = rememberHapticAction(HapticsController.Event.GESTURE_THRESHOLD)
     val thresholdCue = remember(motion) { GestureThreshold() }
-    val armed = motion.progress >= 1f
+    val armed by remember(motion) { derivedStateOf { motion.progress >= 1f } }
     LaunchedEffect(armed, motion.pressed) {
         if (!motion.pressed) thresholdCue.reset()
         else if (!motion.busy && thresholdCue.crossed(motion.progress, 1f)) haptic()
@@ -126,8 +127,7 @@ fun Modifier.pullRefreshGesture(state: PullRefreshState): Modifier =
                     val pressed = event.changes.any { it.pressed }
                     if (pressed && !state.pressed) state.cancelled = !state.enabled || state.busy
                     if (!pressed && state.pressed) {
-                        // Eligibility belongs to this gesture, not a later recomposition: a
-                        // busy pull must stay rejected if the request finishes on release.
+                        // Eligibility belongs to this gesture, not a later recomposition: a busy pull must stay rejected if the request finishes on release.
                         state.cancelled = state.cancelled || !state.enabled || state.busy ||
                             event.changes.any { it.previousPressed && it.isConsumed }
                         state.release++
@@ -142,25 +142,29 @@ fun Modifier.pullRefreshGesture(state: PullRefreshState): Modifier =
     }
 
 @Composable
-fun BoxScope.PullRefreshIndicator(state: PullRefreshState, tag: String, anchor: Dp = 0.dp) {
-    if (state.offset <= 0f && !state.busy) return
+fun BoxScope.PullRefreshIndicator(
+    state: PullRefreshState,
+    tag: String,
+    anchor: Dp = 0.dp,
+    anchorDpProvider: (() -> Float)? = null,
+) {
+    val visible by remember(state) { derivedStateOf { state.offset > 0f || state.busy } }
+    if (!visible) return
     Surface(Modifier.align(Alignment.TopCenter)
         .graphicsLayer {
-            translationY = anchor.toPx() + ((state.offset - 40.dp.toPx()) / 2f).coerceAtLeast(4.dp.toPx())
-            alpha = if (state.busy) 1f else state.progress
-            val scale = 0.65f + 0.35f * state.progress
+            val anchorPx = anchorDpProvider?.invoke()?.dp?.toPx() ?: anchor.toPx()
+            translationY = anchorPx + ((state.offset - 40.dp.toPx()) / 2f).coerceAtLeast(4.dp.toPx())
+            val scale = if (state.busy) 1f else state.progress
             scaleX = scale
             scaleY = scale
         }.size(40.dp).testTag(tag), shape = CircleShape,
         color = DesignTokens.Background, shadowElevation = 3.dp) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Crossfade(state.busy, animationSpec = tween(120), label = "refresh-indicator") { busy ->
-                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-                    if (busy) LoadingSpinner()
-                    else AppIcon(AppIcon.Refresh, Modifier.size(24.dp).graphicsLayer {
-                        rotationZ = state.progress * 180f
-                    })
-                }
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                if (state.busy) LoadingSpinner()
+                else AppIcon(AppIcon.Refresh, Modifier.size(24.dp).graphicsLayer {
+                    rotationZ = state.progress * 180f
+                })
             }
         }
     }
@@ -177,6 +181,7 @@ fun <T> RefreshableContent(
     contentKey: Any? = Unit,
     tag: String = "refresh",
     canPull: () -> Boolean = { true },
+    retainContentInState: Boolean = false,
     content: @Composable BoxScope.(T) -> Unit,
 ) {
     var retained by remember(contentKey) { mutableStateOf(value) }
@@ -200,7 +205,10 @@ fun <T> RefreshableContent(
         // A zero-consuming scroll host lets empty and error pages participate as well.
         .scrollable(rememberScrollableState { 0f }, Orientation.Vertical, enabled = enabled)) {
         Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
-            content(if (refreshing && retaining) retained else value)
+            content(if (refreshing && retaining && !retainContentInState) retained else value)
+        }
+        if (retainContentInState && refreshing && !retaining) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).testTag("$tag-background-indicator"))
         }
         PullRefreshIndicator(pullMotion, "$tag-indicator")
     }

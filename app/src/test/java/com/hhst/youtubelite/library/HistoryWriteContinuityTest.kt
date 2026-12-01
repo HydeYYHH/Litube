@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import com.hhst.youtubelite.library.data.*
 import com.hhst.youtubelite.library.domain.*
 import com.hhst.youtubelite.library.presentation.*
+import com.hhst.youtubelite.saves.domain.SaveChoice
+import com.hhst.youtubelite.saves.domain.SaveRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.*
@@ -14,12 +16,12 @@ class HistoryWriteContinuityTest {
     @Before fun setup() { Dispatchers.setMain(StandardTestDispatcher()) }
     @After fun cleanup() { Dispatchers.resetMain() }
     private fun entry(id: String) = HistoryEntry(id, id, id, "Author", "channel", "", "1:00", section = "Today", removeToken = id)
-    private val saves = object : com.hhst.youtubelite.saves.domain.SaveRepository {
-        override suspend fun choices(videoId: String) = emptyList<com.hhst.youtubelite.saves.domain.SaveChoice>()
+    private val saves = object : SaveRepository {
+        override suspend fun choices(videoId: String) = emptyList<SaveChoice>()
         override suspend fun setContaining(playlistId: String, videoId: String, contains: Boolean) = Unit
         override suspend fun saveWatchLater(videoId: String) = Unit
         override suspend fun create(title: String, description: String, videoId: String) =
-            com.hhst.youtubelite.saves.domain.SaveChoice("new", title, true)
+            SaveChoice("new", title, true)
         override suspend fun savePlaylistToLibrary(playlistId: String) = Unit
     }
     private inner class Repository : LibraryRepository {

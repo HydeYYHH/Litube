@@ -1,7 +1,9 @@
 package com.hhst.youtubelite.shorts.data
 
+import com.hhst.youtubelite.channel.data.FixtureChannelRepository
 import com.hhst.youtubelite.shorts.domain.ShortItem
 import com.hhst.youtubelite.shorts.domain.ShortsPage
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 class FixtureShortsRepository(private val scenario: ShortsScenario = ShortsScenario.Content,
@@ -9,10 +11,10 @@ class FixtureShortsRepository(private val scenario: ShortsScenario = ShortsScena
 ) : ShortsRepository {
     override suspend fun shorts(): ShortsPage {
         delay(140)
-        if (scenario == ShortsScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ShortsScenario.Error) throw IOException("Local error scenario")
         return ShortsPage(if (scenario == ShortsScenario.Empty) emptyList() else channelId?.let { id ->
-            val profile = com.hhst.youtubelite.channel.data.FixtureChannelRepository.profile(id)
-            com.hhst.youtubelite.channel.data.FixtureChannelRepository.sampleShorts().map { item ->
+            val profile = FixtureChannelRepository.profile(id)
+            FixtureChannelRepository.sampleShorts().map { item ->
                 ShortItem(item.id, item.title, profile.name, id, item.artwork, item.views, "1.2K", "42")
             }
         } ?: sample())

@@ -1,45 +1,47 @@
-@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@file:AndroidxOptIn(UnstableApi::class)
 package com.hhst.youtubelite.player.engine
 
 import android.app.NotificationManager
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.net.Uri
+import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
 import android.view.SurfaceView
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import com.hhst.youtubelite.watch.WatchActivity
-import com.hhst.youtubelite.player.PlaybackActivity
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.DeviceEvidence
+import com.hhst.youtubelite.core.PhoneWindow
 import com.hhst.youtubelite.core.PipAutoEnter
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.extractor.*
+import com.hhst.youtubelite.player.PlaybackActivity
 import com.hhst.youtubelite.player.PlayerViewModel
 import com.hhst.youtubelite.player.QueueItem
 import com.hhst.youtubelite.player.QueueRepository
-import kotlinx.coroutines.*
+import com.hhst.youtubelite.watch.WatchActivity
 import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.*
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.koin.core.context.GlobalContext
-import org.junit.After
-import org.junit.Before
 
 class PipAudioOnlyAndroidTest {
-    @Before fun enterPhoneWindow() = com.hhst.youtubelite.core.PhoneWindow.enter()
+    @Before fun enterPhoneWindow() = PhoneWindow.enter()
 
     @After fun exitPhoneWindow() {
-        com.hhst.youtubelite.core.PhoneWindow.exit()
+        PhoneWindow.exit()
     }
 
 
@@ -137,7 +139,7 @@ class PipAudioOnlyAndroidTest {
                 icon.setBounds(0, 0, 240, 240)
                 icon.draw(Canvas(bitmap))
                 val rows = (0 until 240).filter { y ->
-                    (0 until 240).any { x -> android.graphics.Color.alpha(bitmap.getPixel(x, y)) > 127 }
+                    (0 until 240).any { x -> Color.alpha(bitmap.getPixel(x, y)) > 127 }
                 }
                 bitmap.recycle()
                 rows.last() - rows.first() + 1

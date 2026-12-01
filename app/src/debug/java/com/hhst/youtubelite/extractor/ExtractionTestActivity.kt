@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.extractor
 
 import android.app.Activity
+import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -11,7 +12,7 @@ class ExtractionTestActivity : Activity() {
         private set
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (android.os.Build.VERSION.SDK_INT >= 27) {
+        if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         } else {

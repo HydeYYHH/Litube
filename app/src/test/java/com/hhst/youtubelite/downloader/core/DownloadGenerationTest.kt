@@ -10,16 +10,16 @@ class DownloadGenerationTest {
 
     @Test
     fun staleGeneration_runningCallbackIgnored() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
-        h.coordinator.reportExecution(id, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER)
-        h.coordinator.pause(DownloadTarget.Task(id))
-        val genAfterPause = h.repo.transact { getTask(id) }!!.executionGeneration
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        harness.coordinator.reportExecution(id, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER)
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        val genAfterPause = harness.repo.transact { getTask(id) }!!.executionGeneration
         assertTrue(genAfterPause > 0)
         assertFalse(
-            h.coordinator.reportExecution(id, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER),
+            harness.coordinator.reportExecution(id, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER),
         )
-        val snap = h.repo.transact { snapshot(id) }!!
+        val snap = harness.repo.transact { snapshot(id) }!!
         assertEquals(DownloadStatus.PAUSED, snap.task.status)
         assertTrue(snap.task.userPaused)
         assertEquals(DownloadPhase.TRANSFER, snap.task.phase)
@@ -27,19 +27,19 @@ class DownloadGenerationTest {
 
     @Test
     fun staleGeneration_chunkAndPublishIgnored() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
-        h.coordinator.pause(DownloadTarget.Task(id))
-        val componentId = h.repo.transact { snapshot(id) }!!.assets.single().components.first().component.id
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        harness.coordinator.pause(DownloadTarget.Task(id))
+        val componentId = harness.repo.transact { snapshot(id) }!!.assets.single().components.first().component.id
         assertFalse(
-            h.coordinator.reportChunk(
+            harness.coordinator.reportChunk(
                 id,
                 0,
                 DownloadChunk("late", componentId, 0, 1, 2, verified = true),
             ),
         )
-        assertFalse(h.coordinator.reportAssetPublished(id, 0, AssetKind.VIDEO, "file://late.mp4"))
-        val snap = h.repo.transact { snapshot(id) }!!
+        assertFalse(harness.coordinator.reportAssetPublished(id, 0, AssetKind.VIDEO, "file://late.mp4"))
+        val snap = harness.repo.transact { snapshot(id) }!!
         assertTrue(snap.assets.single().components.first().chunks.isEmpty())
         assertFalse(snap.assets.single().asset.published)
         assertEquals(CompletionKind.NONE, snap.task.completion)
@@ -47,9 +47,9 @@ class DownloadGenerationTest {
 
     @Test
     fun currentGeneration_isApplied() = runTest {
-        val h = DownloadHarness()
-        val id = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
-        assertTrue(h.coordinator.reportExecution(id, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER))
-        assertEquals(DownloadStatus.RUNNING, h.repo.transact { getTask(id) }!!.status)
+        val harness = DownloadHarness()
+        val id = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        assertTrue(harness.coordinator.reportExecution(id, 0, DownloadStatus.RUNNING, DownloadPhase.TRANSFER))
+        assertEquals(DownloadStatus.RUNNING, harness.repo.transact { getTask(id) }!!.status)
     }
 }

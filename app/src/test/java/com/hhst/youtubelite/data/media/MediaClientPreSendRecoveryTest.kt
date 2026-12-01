@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
@@ -86,6 +87,6 @@ class MediaClientPreSendRecoveryTest {
 
     private fun creation() = HttpRequest("POST", "https://www.youtube.com/create", body = "{\"title\":\"one\"}")
 
-    private fun success(request: okhttp3.Request) = Response.Builder().request(request)
+    private fun success(request: Request) = Response.Builder().request(request)
         .protocol(Protocol.HTTP_1_1).code(200).message("OK").body("{}".toResponseBody()).build()
 }

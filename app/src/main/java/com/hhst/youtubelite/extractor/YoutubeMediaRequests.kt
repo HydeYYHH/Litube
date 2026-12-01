@@ -1,12 +1,13 @@
 package com.hhst.youtubelite.extractor
 
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.Executors
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.downloader.net.DownloadRangeParser
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -15,19 +16,26 @@ import okhttp3.ResponseBody
 import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
-import java.io.IOException
 
 class YoutubeMediaRequests(
     private val current: (YoutubeWebSession) -> Boolean,
     private val diagnostics: ExtractionDiagnostics,
     private val invalidationReason: (YoutubeWebSession) -> String? = { "unknown" },
+    private val subscribeInvalidation: ((() -> Unit) -> (() -> Unit))? = null,
 ) {
     // Issued CDN URLs survive page-configuration refreshes; only account or route changes end a read.
-    constructor(sessions: YoutubeSessionProvider, diagnostics: ExtractionDiagnostics) : this(sessions::isMediaCurrent, diagnostics, sessions::mediaInvalidationReason)
+    constructor(sessions: YoutubeSessionProvider, diagnostics: ExtractionDiagnostics) : this(
+        sessions::isMediaCurrent,
+        diagnostics,
+        sessions::mediaInvalidationReason,
+        sessions::subscribeInvalidation,
+    )
     private val plans = LinkedHashMap<String, MediaRequestPlan>(128, .75f, true)
     private val post = LinkedHashSet<String>()
-    private val cancellation = Executors.newSingleThreadScheduledExecutor {
-        Thread(it, "youtube-media-cancellation").apply { isDaemon = true }
+    private val cancellation by lazy {
+        Executors.newSingleThreadScheduledExecutor {
+            Thread(it, "youtube-media-cancellation").apply { isDaemon = true }
+        }
     }
 
     @Synchronized fun register(url: String, plan: MediaRequestPlan) {
@@ -40,18 +48,23 @@ class YoutubeMediaRequests(
     private fun normalized(url: String) = url.toHttpUrl().newBuilder().removeAllQueryParameters("range").removeAllQueryParameters("rn").build().toString()
 
     fun build(url: String, plan: MediaRequestPlan, position: Long = 0, length: Long = -1,
-              extraHeaders: Map<String, String> = emptyMap(), range: MediaRange = plan.range): okhttp3.Request {
+              extraHeaders: Map<String, String> = emptyMap(), range: MediaRange = plan.range,
+              allowGzip: Boolean = false, chunkLimit: Long = plan.chunkLimit): Request {
         if (!current(plan.session)) throw IOException("MEDIA_SESSION_CHANGED")
         if (plan.expiresAtMillis <= System.currentTimeMillis()) throw IOException("MEDIA_URL_EXPIRED")
         if (position < 0 || length == 0L) throw IOException("MEDIA_RANGE_INVALID")
-        var limit = if (length < 0) plan.chunkLimit else minOf(length, plan.chunkLimit)
+        val effectiveLimit = chunkLimit.coerceAtLeast(1L)
+        var limit = if (length < 0) effectiveLimit else minOf(length, effectiveLimit)
         if (plan.resourceLength > 0) limit = minOf(limit, (plan.resourceLength - position).coerceAtLeast(0))
         if (range != MediaRange.NONE && limit <= 0) throw IOException("MEDIA_READ_POSITION_OUT_OF_RANGE")
-        val builder = okhttp3.Request.Builder().url(url).tag(MediaRequestPlan::class.java, plan)
+        val builder = Request.Builder().url(url).tag(MediaRequestPlan::class.java, plan)
         plan.headers.forEach { (name, value) -> builder.header(name, value) }
-        extraHeaders.filterKeys { it.lowercase() !in setOf("authorization", "cookie", "user-agent", "range") }
+        extraHeaders.filterKeys { it.lowercase() !in setOf("authorization", "cookie", "user-agent", "range", "accept-encoding") }
             .forEach { (name, value) -> builder.header(name, value) }
-        builder.header("User-Agent", plan.userAgent).header("Accept-Encoding", "identity")
+        builder.header("User-Agent", plan.userAgent)
+        // Byte-ranged streams need identity encoding; whole-document manifests omit Accept-Encoding so OkHttp negotiates gzip.
+        val requestGzip = allowGzip && range == MediaRange.NONE && plan.range == MediaRange.NONE
+        if (!requestGzip) builder.header("Accept-Encoding", "identity")
         val cookies = plan.cookies(url)
         if (cookies.isNotEmpty()) builder.header("Cookie", cookies)
         if (range != MediaRange.NONE && limit > 0) {
@@ -80,8 +93,7 @@ class YoutubeMediaRequests(
             return IOException("MEDIA_SESSION_CHANGED")
         }
         if (!current(plan.session)) throw sessionChanged()
-        // HLS/DASH children inherit the answer's plan but were never catalog URLs.
-        // Bind the plan actually used, so a later media refusal cannot blame a prefetched client.
+        // HLS/DASH children inherit the answer's plan; bind the plan actually used so a later refusal can't blame a prefetched client.
         register(initial.url.toString(), plan)
         var request = initial.newBuilder().removeHeader("Authorization").removeHeader("Cookie")
             .header("User-Agent", plan.userAgent).apply {
@@ -109,8 +121,7 @@ class YoutubeMediaRequests(
         val started = System.nanoTime()
         var response = exchange(request)
         var compatibilityPost = false
-        // An announced readiness hold is handled by the player on the original URL.
-        // Trying POST before it is ready only produces another predictable refusal.
+        // An announced readiness hold is handled by the player on the original URL; POST before ready only produces another refusal.
         if (response.code == 403 && request.method == "GET" && plan.allowPostFallback &&
             System.nanoTime() >= plan.availableAtNanos && request.url.encodedPath.startsWith("/videoplayback")) {
             response.close()
@@ -131,14 +142,33 @@ class YoutubeMediaRequests(
         val body = response.body ?: return@Interceptor response
         if (compatibilityPost) synchronized(this) { post.add(normalized(initial.url.toString())) }
         val changed = AtomicBoolean()
-        val abort = cancellation.scheduleAtFixedRate({
-            if (!current(plan.session)) { sessionChanged(); changed.set(true); chain.call().cancel() }
-        }, 100, 100, TimeUnit.MILLISECONDS)
+        val cancelCheck: () -> Unit = {
+            if (!current(plan.session)) {
+                sessionChanged()
+                changed.set(true)
+                chain.call().cancel()
+            }
+        }
+        val unregister: () -> Unit = subscribeInvalidation?.invoke(cancelCheck) ?: run {
+            val task = cancellation.scheduleAtFixedRate(cancelCheck, 100, 100, TimeUnit.MILLISECONDS)
+            val cleanup: () -> Unit = { task.cancel(false) }
+            cleanup
+        }
         val guarded = object : ResponseBody() {
             private val input = object : ForwardingSource(body.source()) {
                 private var received = 0L
+                private var lastCheckNanos = System.nanoTime()
                 override fun read(sink: Buffer, byteCount: Long): Long {
                     if (changed.get()) throw sessionChanged()
+                    val now = System.nanoTime()
+                    if (now - lastCheckNanos >= 500_000_000L) {
+                        lastCheckNanos = now
+                        if (!current(plan.session)) {
+                            changed.set(true)
+                            chain.call().cancel()
+                            throw sessionChanged()
+                        }
+                    }
                     val count = try { super.read(sink, byteCount) } catch (failure: IOException) {
                         if (changed.get()) throw sessionChanged().apply { initCause(failure) }
                         throw failure
@@ -152,7 +182,7 @@ class YoutubeMediaRequests(
                     }
                     return count
                 }
-                override fun close() { try { super.close() } finally { abort.cancel(false) } }
+                override fun close() { try { super.close() } finally { unregister() } }
             }.buffer()
             override fun contentType() = body.contentType()
             override fun contentLength() = body.contentLength()
@@ -179,8 +209,7 @@ class YoutubeMediaRequests(
         if (response.code == 206 && cr == null) throw IOException("MEDIA_RANGE_MISSING")
         if (cr != null && !cropped && (cr.start != start || cr.end < cr.start || cr.end > end)) throw IOException("MEDIA_RANGE_MISMATCH")
         val count = cr?.let { it.end - it.start + 1 } ?: length
-        // Range.NONE names the whole object. A player-added Range header is optional, so a 200
-        // without Content-Range is that object and the caller skips to the requested offset.
+        // Range.NONE names the whole object; a 200 without Content-Range is that object and the caller skips to the offset.
         val wholeObject = response.code == 200 && query == null && cr == null && plan.range == MediaRange.NONE
         if (count == 0L || (!wholeObject && (count > wanted || length > wanted))) throw IOException("MEDIA_RANGE_IGNORED")
         if (response.code == 200 && query == null && cr == null && plan.resourceLength > 0 && length != plan.resourceLength) throw IOException("MEDIA_OBJECT_CHANGED")

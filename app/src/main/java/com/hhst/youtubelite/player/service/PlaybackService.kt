@@ -1,10 +1,7 @@
 package com.hhst.youtubelite.player.service
 
-import com.hhst.youtubelite.diagnostics.*
-
 import android.app.Notification
-import java.lang.ref.WeakReference
-import java.util.concurrent.CopyOnWriteArrayList
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,34 +10,38 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.Binder
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.scale
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
-import com.hhst.youtubelite.watch.WatchActivity
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.core.YoutubeThumbnail
+import com.hhst.youtubelite.core.artworkSources
+import com.hhst.youtubelite.diagnostics.*
+import com.hhst.youtubelite.player.MediaKind
+import com.hhst.youtubelite.player.PlayerViewModel
+import com.hhst.youtubelite.shorts.ShortsActivity
+import com.hhst.youtubelite.watch.WatchActivity
+import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import androidx.core.graphics.scale
+import org.koin.java.KoinJavaComponent
+import com.hhst.youtubelite.music.MusicPlayerActivity
 
-/**
- * Forwards transport through [PlaybackCommandRouter] so notification/headset/AVRCP
- * next/previous use the app queue — the wrapped player holds a single MediaItem,
- * where seekToNext/Previous would be no-ops.
- */
+/** Forwards transport through [PlaybackCommandRouter] so notification/headset/AVRCP next/previous use the app queue — the wrapped player holds a single MediaItem where seekToNext/Previous would be no-ops. */
 @UnstableApi
 class PlaybackService : Service() {
 
@@ -76,13 +77,12 @@ class PlaybackService : Service() {
     @Volatile
     private var destroyed = false
 
-    /**
-     * Set between [hide] and the next [show]: stopSelf() reaches onDestroy only after
-     * the main queue drains, so a queued thumbnail post could resurrect the notification.
-     * Cleared by show() (unlike [destroyed]) so a re-bind racing old teardown accepts fresh state.
-     */
+    /** Set between [hide] and the next [show]: stopSelf() reaches onDestroy only after the main queue drains, so a queued thumbnail post could resurrect the notification. Cleared by show() (unlike [destroyed]) so a re-bind racing old teardown accepts fresh state. */
     @Volatile
     private var hidden = false
+
+    @Volatile
+    internal var onHidden: (() -> Unit)? = null
 
     // A bound service can hide and show again with the same wrapper before queued commands run.
     private var commandEpoch = 0L
@@ -97,8 +97,7 @@ class PlaybackService : Service() {
         return binder
     }
 
-    // Android can retain the published Binder in native code after onDestroy;
-    // a nested class avoids an implicit outer reference that would retain the service.
+    // Android can retain the published Binder in native code after onDestroy; a nested class avoids an implicit outer reference that would retain the service.
     class LocalBinder internal constructor(service: PlaybackService) : Binder() {
         private val service = WeakReference(service)
 
@@ -136,30 +135,24 @@ class PlaybackService : Service() {
                 ACTION_PLAY_PAUSE -> dispatchCommand(command = PlaybackCommandRouter::playPause)
                 ACTION_PREVIOUS -> dispatchCommand(command = PlaybackCommandRouter::previous)
                 ACTION_NEXT -> dispatchCommand(command = PlaybackCommandRouter::next)
-                // Delete intent fires only while not ongoing: swiping the paused
-                // notification away is the user's stop signal.
+                // Delete intent fires only while not ongoing: swiping the paused notification away is the user's stop signal.
                 ACTION_CANCELLED -> {
                     PlaybackCommandRouter.pause()
                     hide()
                     return START_NOT_STICKY
                 }
             }
-            // No refresh() here: onIsPlayingChanged → refresh reads the real
-            // post-command state; a refresh here would re-post the old one.
+            // No refresh() here: onIsPlayingChanged → refresh reads the real post-command state; a refresh here would re-post the old one.
         }
         return START_NOT_STICKY
     }
 
-    /** Capture ownership when received; the router checks it again before execution. */
     private fun dispatchCommand(owner: Player? = routingPlayer, command: (() -> Boolean) -> Unit) {
         val epoch = commandEpoch
         command { owner != null && routingPlayer === owner && !hidden && !destroyed && commandEpoch == epoch }
     }
 
-    /**
-     * Session player that routes the app-level transport (queue next/previous,
-     * play/pause/stop while casting) instead of driving the wrapped local player.
-     */
+    /** Session player that routes app-level transport (queue next/previous, play/pause/stop while casting) instead of driving the wrapped local player. */
     private inner class QueueRoutingPlayer(wrapped: Player) : ForwardingPlayer(wrapped) {
         private fun dispatch(command: (() -> Boolean) -> Unit) {
             dispatchCommand(this, command)
@@ -173,8 +166,7 @@ class PlaybackService : Service() {
         override fun seekToPrevious() = dispatch(PlaybackCommandRouter::previous)
         override fun seekToPreviousMediaItem() = dispatch(PlaybackCommandRouter::previous)
 
-        // Headset/system media controls derive their buttons from this set;
-        // single-item ExoPlayer omits next/previous, so the app queue must add them.
+        // Headset/system media controls derive their buttons from this set; single-item ExoPlayer omits next/previous, so the app queue must add them.
         override fun getAvailableCommands(): Player.Commands =
             PlaybackQueueCommands.apply(super.getAvailableCommands(), queueHasNext, queueHasPrevious)
 
@@ -194,24 +186,25 @@ class PlaybackService : Service() {
         }
     }
 
-    /** Idempotent; called from the engine on every playback start before [show]. */
     fun attach(player: Player) {
         if (destroyed) return
-        if (this.player === player && session != null) return
+        // A single engine also plays Songs, Shorts and Watch; refresh the media-card activity even when the wrapped Player has not changed.
+        val sessionActivity = PendingIntent.getActivity(
+            this, 0,
+            resumeIntent(),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val current = session
+        if (this.player === player && current != null) {
+            current.setSessionActivity(sessionActivity)
+            return
+        }
         commandEpoch++
         this.player = player
         session?.release()
         commandListeners.clear()
         routingPlayer = QueueRoutingPlayer(player)
-        // System media card (QS / volume dialog) taps must open the app —
-        // the notification's contentIntent does not cover them.
-        val sessionActivity = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, WatchActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        // System media card (QS / volume dialog) taps must open the app — the notification's contentIntent does not cover them.
         session = MediaSession.Builder(this, routingPlayer!!)
             .setSessionActivity(sessionActivity)
             .build()
@@ -245,8 +238,7 @@ class PlaybackService : Service() {
     }
 
     fun refresh(showAsPlaying: Boolean? = null) {
-        // hidden: a queued notification action can still deliver between hide()
-        // and onDestroy — re-posting here would resurrect the cancelled one.
+        // hidden: a queued notification action can still deliver between hide() and onDestroy — re-posting here would resurrect the cancelled one.
         if (destroyed || hidden) return
         if (session == null) return
         if (showAsPlaying != null) lastShowAsPlaying = showAsPlaying
@@ -260,30 +252,28 @@ class PlaybackService : Service() {
     }
 
     fun hide() {
-        // Reject late thumbnail posts now (see [hidden]); removeCallbacks in
-        // onDestroy may run after a queued post has already fired.
+        // Reject late thumbnail posts now (see [hidden]); removeCallbacks in onDestroy may run after a queued post has already fired.
         hidden = true
         commandEpoch++
         artworkRequests.cancel()
+        onHidden?.invoke()
+        onHidden = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         notificationManager?.cancel(NOTIFICATION_ID)
         recycleArt()
         stopSelf()
     }
 
-    /**
-     * Notification tap returns to the media's own context: Shorts audio reopens
-     * the Shorts feed; a Short must never be restored as regular watch playback.
-     */
+    /** Notification tap returns to the media's own context: Shorts audio reopens the Shorts feed; a Short must never be restored as regular watch playback. */
     private fun resumeIntent(): Intent {
-        val shorts = runCatching {
-            org.koin.java.KoinJavaComponent.getKoin()
-                .get<com.hhst.youtubelite.player.PlayerViewModel>()
-        }.getOrNull()?.takeIf {
-            it.currentMediaKind == com.hhst.youtubelite.player.MediaKind.SHORTS
-        }
-        return if (shorts != null) {
-            com.hhst.youtubelite.shorts.ShortsActivity.intent(this, shorts.uiState.value.videoId)
+        val model = runCatching {
+            KoinJavaComponent.getKoin()
+                .get<PlayerViewModel>()
+        }.getOrNull()
+        return if (model?.currentMediaKind == MediaKind.SHORTS) {
+            ShortsActivity.intent(this, model.uiState.value.videoId)
+        } else if (model?.uiState?.value?.isMusicPlayer == true) {
+            MusicPlayerActivity.intent(this)
         } else {
             Intent(this, WatchActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -307,9 +297,7 @@ class PlaybackService : Service() {
             .setContentIntent(contentIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
-            // Swipe-dismiss while playing would orphan the audio; paused, the
-            // notification is the user's dismissible "I'm done" handle
-            // (official-app behavior) — dismissing stops playback.
+            // Swipe-dismiss while playing would orphan the audio; paused, dismissing is the user's "I'm done" signal (official-app behavior) and stops playback.
             .setOngoing(isPlaying)
             .setDeleteIntent(
                 PendingIntent.getService(
@@ -388,9 +376,7 @@ class PlaybackService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
-            // A failed startForeground leaves a started-but-not-foreground
-            // service that trips ForegroundServiceDidNotStartInTime: exit
-            // now instead of only logging.
+            // A failed startForeground leaves a started-but-not-foreground service that trips ForegroundServiceDidNotStartInTime; exit now instead of only logging.
             AppLog.event(AppLog.Category.APP, "foreground_service_failed", mapOf("service" to "playback"), e)
             stopSelf()
         }
@@ -398,7 +384,9 @@ class PlaybackService : Service() {
 
     private suspend fun fetchThumbnail(url: String?): Bitmap? {
         if (destroyed) return null
-        val original = YoutubeThumbnail.await(url) ?: return null
+        val original = artworkSources(url, NOTIFICATION_ART_PX).firstNotNullOfOrNull { candidate ->
+            if (destroyed) null else YoutubeThumbnail.await(candidate, NOTIFICATION_ART_PX)
+        } ?: return null
         if (destroyed) return null
         val size = minOf(original.width, original.height)
         if (size <= 0) return null
@@ -421,9 +409,7 @@ class PlaybackService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Playing: genuine background play, keep the session across the
-        // recents swipe. Paused/idle: the swipe is a done signal — tear
-        // down (official-app behavior).
+        // Playing: keep the session across the recents swipe. Paused/idle: the swipe is a done signal — tear down (official-app behavior).
         if (session != null) {
             val p = routingPlayer ?: player
             if (p?.isPlaying == true) return
@@ -439,6 +425,7 @@ class PlaybackService : Service() {
         AppLog.event(AppLog.Category.APP, "playback_service_destroyed")
         destroyed = true
         commandEpoch++
+        onHidden = null
         binder.clear()
         mainHandler.removeCallbacksAndMessages(null)
         artworkScope.cancel()
@@ -457,7 +444,6 @@ class PlaybackService : Service() {
     }
 
     companion object {
-        private const val TAG = "PlaybackService"
         private const val CHANNEL_ID = "player_channel"
         private const val NOTIFICATION_ID = 100
         private const val ACTION_PLAY_PAUSE = "com.hhst.youtubelite.action.PLAY_PAUSE"
@@ -467,10 +453,18 @@ class PlaybackService : Service() {
         private const val NOTIFICATION_ART_PX = 256
 
         fun start(context: Context) {
+            startSafely(context)
+        }
+
+        internal fun startSafely(context: Context): Boolean = try {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, PlaybackService::class.java),
             )
+            true
+        } catch (e: Exception) {
+            AppLog.event(AppLog.Category.APP, "foreground_service_start_failed", mapOf("service" to "playback"), e)
+            false
         }
     }
 }

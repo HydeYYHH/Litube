@@ -5,24 +5,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.R as LitubeR
 import com.hhst.youtubelite.channel.data.FixtureChannelRepository
 import com.hhst.youtubelite.channel.presentation.ChannelHeader
 import com.hhst.youtubelite.comments.domain.*
 import com.hhst.youtubelite.comments.presentation.CommentsPanel
+import com.hhst.youtubelite.core.WriteFeedback
 import com.hhst.youtubelite.saves.domain.NewPlaylistDraft
 import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
 import com.hhst.youtubelite.search.domain.SearchChannel
 import com.hhst.youtubelite.search.presentation.ChannelResultsList
+import com.hhst.youtubelite.shorts.data.FixtureShortsRepository
+import com.hhst.youtubelite.shorts.domain.ShortsContent
+import com.hhst.youtubelite.shorts.domain.ShortsPage
+import com.hhst.youtubelite.shorts.domain.ShortsUiState
+import com.hhst.youtubelite.shorts.presentation.ShortsScreen
 import com.hhst.youtubelite.ui.design.AppTheme
 import com.hhst.youtubelite.ui.design.SubscribeButton
+import com.hhst.youtubelite.ui.design.WriteProgressOverlay
 import com.hhst.youtubelite.watch.chat.*
 import com.hhst.youtubelite.watch.data.FixtureWatchRepository
 import com.hhst.youtubelite.watch.domain.*
 import com.hhst.youtubelite.watch.presentation.WatchScreen
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import org.junit.Rule
 import org.junit.Test
 
@@ -50,11 +61,22 @@ class WriteFeedbackAndroidTest {
     @Test fun videoRatingShowsProgressOnTheTappedButton() {
         render {
             WatchScreen(WatchUiState("bunny", content = WatchContent.Ready(FixtureWatchRepository.samplePage("bunny")),
-                actionPending = true, pendingVideoAction = WatchAction.Like), {}, {})
+                pendingRatingAction = WatchAction.Like), {}, {})
         }
         progressInside("watch-action-like").assertIsDisplayed()
         compose.onNodeWithTag("watch-action-like").assertIsNotEnabled()
         compose.onNodeWithTag("watch-action-dislike").assertIsNotEnabled()
+        compose.onNodeWithTag("watch-action-subscribe").assertIsEnabled()
+    }
+
+    @Test fun subscriptionProgressLeavesRatingButtonsAvailable() {
+        render {
+            WatchScreen(WatchUiState("bunny", content = WatchContent.Ready(FixtureWatchRepository.samplePage("bunny")),
+                subscriptionPending = true), {}, {})
+        }
+        progressInside("watch-action-subscribe").assertIsDisplayed()
+        compose.onNodeWithTag("watch-action-like").assertIsEnabled()
+        compose.onNodeWithTag("watch-action-dislike").assertIsEnabled()
     }
 
     @Test fun liveChatKeepsTheDraftAndShowsSendingProgress() {
@@ -93,26 +115,26 @@ class WriteFeedbackAndroidTest {
         progressInside("search-channel-subscribe-c").assertIsDisplayed()
         compose.runOnIdle { subscriptions.value = mapOf("c" to true); pending.value = emptySet() }
         progressInside("search-channel-subscribe-c").assertDoesNotExist()
-        compose.onNodeWithText(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.getString(com.hhst.youtubelite.R.string.subscribed)).assertIsDisplayed()
+        compose.onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(LitubeR.string.subscribed)).assertIsDisplayed()
     }
     @Test fun shortsRatingShowsProgressAndDisablesTheTappedControl() {
-        val item = com.hhst.youtubelite.shorts.data.FixtureShortsRepository.sample().first()
-        render { com.hhst.youtubelite.shorts.presentation.ShortsScreen(
-            com.hhst.youtubelite.shorts.domain.ShortsUiState(
-                content = com.hhst.youtubelite.shorts.domain.ShortsContent.Ready(
-                    com.hhst.youtubelite.shorts.domain.ShortsPage(listOf(item))),
+        val item = FixtureShortsRepository.sample().first()
+        render { ShortsScreen(
+            ShortsUiState(
+                content = ShortsContent.Ready(
+                    ShortsPage(listOf(item))),
                 startItemId = item.id, currentItemId = item.id, ratingsPending = setOf(item.id)), {}) }
         compose.onNodeWithTag("write-progress", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("Like ${item.title}").assertIsNotEnabled()
     }
 
     @Test fun backgroundProgressStaysVisibleUntilTheMenuWriteFinishes() {
-        val feedback = com.hhst.youtubelite.core.WriteFeedback()
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        lateinit var scope: kotlinx.coroutines.CoroutineScope
+        val feedback = WriteFeedback()
+        val gate = CompletableDeferred<Unit>()
+        lateinit var scope: CoroutineScope
         render {
-            scope = androidx.compose.runtime.rememberCoroutineScope()
-            com.hhst.youtubelite.ui.design.WriteProgressOverlay(feedback)
+            scope = rememberCoroutineScope()
+            WriteProgressOverlay(feedback)
         }
         compose.onNodeWithTag("background-write-progress").assertDoesNotExist()
         compose.runOnIdle { feedback.launch(scope) { gate.await() } }

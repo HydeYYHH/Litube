@@ -1,18 +1,12 @@
 package com.hhst.youtubelite.explore.presentation
 
-import com.hhst.youtubelite.ui.design.labelResource
-import com.hhst.youtubelite.ui.design.CollapsingAppBar
-import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-
-import com.hhst.youtubelite.ui.design.RefreshableContent
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+
 import androidx.compose.foundation.lazy.LazyListState
+
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -20,55 +14,73 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hhst.youtubelite.R
+import com.hhst.youtubelite.content.KeywordFilters
+import com.hhst.youtubelite.dearrow.VideoArtwork
+import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
 import com.hhst.youtubelite.explore.domain.ExploreAction
 import com.hhst.youtubelite.explore.domain.ExploreCategory
 import com.hhst.youtubelite.explore.domain.ExploreContent
-import com.hhst.youtubelite.explore.domain.ExploreSection
 import com.hhst.youtubelite.explore.domain.ExploreUiState
 import com.hhst.youtubelite.home.domain.AppendState
 import com.hhst.youtubelite.home.domain.FeedItem
-import com.hhst.youtubelite.watch.domain.toProvisional
 import com.hhst.youtubelite.home.presentation.PillButton
 import com.hhst.youtubelite.library.presentation.LibraryError
-import com.hhst.youtubelite.ui.design.AppIconButton
+import com.hhst.youtubelite.playlist.domain.PlaylistSummary
+import com.hhst.youtubelite.playlist.presentation.PlaylistCover
 import com.hhst.youtubelite.ui.design.AppIcon
+import com.hhst.youtubelite.ui.design.AppIconButton
 import com.hhst.youtubelite.ui.design.AppText
+import com.hhst.youtubelite.ui.design.Artwork
+import com.hhst.youtubelite.ui.design.CollapsingAppBar
+import com.hhst.youtubelite.ui.design.titleLabel
+import com.hhst.youtubelite.ui.design.ownerLabel
 import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.RefreshableContent
+import com.hhst.youtubelite.ui.design.SkeletonBox
+import com.hhst.youtubelite.ui.design.SkeletonCircle
+import com.hhst.youtubelite.ui.design.SkeletonRadius
 import com.hhst.youtubelite.ui.design.VerificationCard
 import com.hhst.youtubelite.ui.design.appDescription
-import androidx.compose.ui.res.stringResource
-import com.hhst.youtubelite.R
-import com.hhst.youtubelite.dearrow.rememberDeArrowTitle
-import com.hhst.youtubelite.dearrow.VideoArtwork
+import com.hhst.youtubelite.ui.design.labelResource
+import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
+import com.hhst.youtubelite.ui.design.rememberShimmerBrush
+import com.hhst.youtubelite.watch.domain.WatchProvisionalStore
+import com.hhst.youtubelite.watch.domain.toProvisional
 
 @Composable
 fun ExploreScreen(state: ExploreUiState, onAction: (ExploreAction) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val appBar = rememberAppBarCollapseState(state.category, enabled = state.content is ExploreContent.Ready)
     BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("explore-screen").nestedScroll(appBar.connection)) {
         val width = maxWidth.value
-        // Scroll positions are retained per category (and per shelf) across tab switches
-        // AND configuration rebuilds (saved via savers, not plain remember).
+        // Scroll positions are retained per category (and per shelf) across tab switches and configuration rebuilds (saved via savers, not plain remember).
         val columnStates = rememberSaveable(saver = columnStatesSaver) { mutableStateMapOf<ExploreCategory, LazyListState>() }
         val gridStates = rememberSaveable(saver = gridStatesSaver) { mutableStateMapOf<ExploreCategory, LazyGridState>() }
         val shelfStates = rememberSaveable(saver = shelfStatesSaver) { mutableStateMapOf<String, LazyListState>() }
@@ -110,53 +122,56 @@ Row(Modifier.fillMaxWidth().heightIn(min = DesignTokens.TopBarHeight).testTag("e
 }
 
 /** Lazy scroll states are not parcelable; their positions are. */
-private val columnStatesSaver: Saver<androidx.compose.runtime.snapshots.SnapshotStateMap<ExploreCategory, LazyListState>, Any> = mapSaver(
+private val columnStatesSaver: Saver<SnapshotStateMap<ExploreCategory, LazyListState>, Any> = mapSaver(
     save = { states -> states.entries.associate { (category, state) ->
         category.name to listOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) } },
     restore = { saved -> mutableStateMapOf<ExploreCategory, LazyListState>().apply {
-        saved.forEach { (name, pos) -> val p = pos as List<Int>
-            put(ExploreCategory.valueOf(name), LazyListState(p[0], p[1])) } } },
+        saved.forEach { (name, pos) -> val p = pos as? List<*> ?: return@forEach
+            put(ExploreCategory.valueOf(name), LazyListState((p.getOrNull(0) as? Int) ?: 0, (p.getOrNull(1) as? Int) ?: 0)) } } },
 )
 
-private val gridStatesSaver: Saver<androidx.compose.runtime.snapshots.SnapshotStateMap<ExploreCategory, LazyGridState>, Any> = mapSaver(
+private val gridStatesSaver: Saver<SnapshotStateMap<ExploreCategory, LazyGridState>, Any> = mapSaver(
     save = { states -> states.entries.associate { (category, state) ->
         category.name to listOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) } },
     restore = { saved -> mutableStateMapOf<ExploreCategory, LazyGridState>().apply {
-        saved.forEach { (name, pos) -> val p = pos as List<Int>
-            put(ExploreCategory.valueOf(name), LazyGridState(p[0], p[1])) } } },
+        saved.forEach { (name, pos) -> val p = pos as? List<*> ?: return@forEach
+            put(ExploreCategory.valueOf(name), LazyGridState((p.getOrNull(0) as? Int) ?: 0, (p.getOrNull(1) as? Int) ?: 0)) } } },
 )
 
-private val shelfStatesSaver: Saver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, LazyListState>, Any> = mapSaver(
+private val shelfStatesSaver: Saver<SnapshotStateMap<String, LazyListState>, Any> = mapSaver(
     save = { states -> states.entries.associate { (key, state) ->
         key to listOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) } },
     restore = { saved -> mutableStateMapOf<String, LazyListState>().apply {
-        saved.forEach { (key, pos) -> val p = pos as List<Int>
-            put(key, LazyListState(p[0], p[1])) } } },
+        saved.forEach { (key, pos) -> val p = pos as? List<*> ?: return@forEach
+            put(key, LazyListState((p.getOrNull(0) as? Int) ?: 0, (p.getOrNull(1) as? Int) ?: 0)) } } },
 )
 
 /**
- * First-load placeholder matching the page geometry: shelved rounded cards on a
- * lazy row (a plain Row squeezes trailing fixed-width cards to zero on narrow
- * screens). No duplicate chip row — the real category chips render above.
+ * First-load placeholder matching the page geometry: shelved rounded cards on a lazy row
+ * (a plain Row squeezes trailing fixed-width cards to zero on narrow screens).
  */
 @Composable
 private fun ExploreSkeleton(width: Float) {
+    val brush = rememberShimmerBrush()
     val cardWidth = (width * 0.8f).coerceAtMost(300f).dp
     Column(Modifier.fillMaxSize().testTag("explore-skeleton").clearAndSetSemantics {}) {
         repeat(2) {
-            Box(Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp).width(160.dp).height(20.dp)
-                .clip(RoundedCornerShape(10.dp)).background(DesignTokens.Ghost))
+            SkeletonBox(
+                Modifier.padding(start = 16.dp, top = 16.dp, bottom = 10.dp).width(160.dp).height(20.dp),
+                SkeletonRadius.TITLE,
+                brush,
+            )
             LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp)) {
                 items(3) {
-                    Column {
-                        Box(Modifier.width(cardWidth).aspectRatio(16f / 9).clip(RoundedCornerShape(12.dp)).background(DesignTokens.Ghost))
-                        Row(Modifier.padding(top = 8.dp)) {
-                            Box(Modifier.size(36.dp).clip(CircleShape).background(DesignTokens.Ghost))
+                    Column(Modifier.width(cardWidth)) {
+                        SkeletonBox(Modifier.fillMaxWidth().aspectRatio(16f / 9), SkeletonRadius.CARD, brush)
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            SkeletonCircle(36.dp, brush)
                             Spacer(Modifier.width(8.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(Modifier.width(180.dp).height(14.dp).clip(RoundedCornerShape(7.dp)).background(DesignTokens.Ghost))
-                                Box(Modifier.width(120.dp).height(12.dp).clip(RoundedCornerShape(6.dp)).background(DesignTokens.Ghost))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SkeletonBox(Modifier.fillMaxWidth(0.88f).height(14.dp), SkeletonRadius.TITLE, brush)
+                                SkeletonBox(Modifier.fillMaxWidth(0.56f).height(12.dp), SkeletonRadius.SUBTITLE, brush)
                             }
                         }
                     }
@@ -313,26 +328,29 @@ private fun CategoryContainer(content: ExploreContent.Ready, width: Float, gridS
 }
 
 @Composable
-private fun ExplorePlaylistCard(playlist: com.hhst.youtubelite.playlist.domain.PlaylistSummary,
+private fun ExplorePlaylistCard(playlist: PlaylistSummary,
     modifier: Modifier, onAction: (ExploreAction) -> Unit) {
     val open = { onAction(ExploreAction.OpenPlaylist(playlist.id)) }
     Column(modifier.testTag("explore-playlist-${playlist.id}")) {
-        com.hhst.youtubelite.playlist.presentation.PlaylistCover(playlist,
+        PlaylistCover(playlist,
             Modifier.fillMaxWidth().aspectRatio(16f / 9f), open)
-        AppText(playlist.title, Modifier.fillMaxWidth().clickable(onClick = open).padding(top = 8.dp),
+        AppText(playlist.titleLabel(), Modifier.fillMaxWidth().clickable(onClick = open).padding(top = 8.dp),
             size = 16, line = 22, weight = FontWeight.Medium, maxLines = 2)
-        if (playlist.owner.isNotBlank()) AppText(playlist.owner, Modifier.padding(top = 2.dp),
+        if (playlist.ownerLabel().isNotBlank()) AppText(playlist.ownerLabel(), Modifier.padding(top = 2.dp),
             size = 12, line = 18, color = DesignTokens.Secondary, maxLines = 1)
     }
 }
 
 @Composable
 private fun ExploreVideoCard(item: FeedItem.Video, compact: Boolean, onAction: (ExploreAction) -> Unit) {
+    val displayTitle = rememberDeArrowTitle(item.id, item.title)
+    val policy by KeywordFilters.state.collectAsState()
+    if (policy.rules.blocks(displayTitle)) return
     val badge = if (item.live) "LIVE" else item.duration
     Column(Modifier.fillMaxWidth().testTag("explore-item-${item.id}")) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(if (compact) 0.dp else 12.dp))
             .clickable(role = Role.Button) {
-                com.hhst.youtubelite.watch.domain.WatchProvisionalStore.put(item.toProvisional())
+                WatchProvisionalStore.put(item.toProvisional())
                 onAction(ExploreAction.OpenVideo(item.id))
             }
             .semantics { contentDescription = listOf(item.title, badge).filter(String::isNotBlank).joinToString(", ") }) {
@@ -347,7 +365,6 @@ private fun ExploreVideoCard(item: FeedItem.Video, compact: Boolean, onAction: (
         }
         Row(Modifier.padding(start = if (compact) 12.dp else 0.dp, top = 8.dp, end = if (compact) 12.dp else 16.dp), verticalAlignment = Alignment.Top) {
             // The author avatar, never the video still; a blank channel id goes nowhere.
-            // A missing avatar shows a stable letter placeholder, not perpetual loading.
             Box(Modifier.size(36.dp).clip(CircleShape)
                 .then(if (item.channelId.isNotBlank()) Modifier.clickable(role = Role.Button) {
                     onAction(ExploreAction.OpenChannel(item.channelId))
@@ -362,16 +379,11 @@ private fun ExploreVideoCard(item: FeedItem.Video, compact: Boolean, onAction: (
             }
             Spacer(Modifier.width(8.dp))
             Column {
-                AppText(rememberDeArrowTitle(item.id, item.title), size = 16, line = 22, weight = FontWeight.Medium, maxLines = 2)
+                AppText(displayTitle, size = 16, line = 22, weight = FontWeight.Medium, maxLines = 2)
                 AppText(listOf(item.author, item.metadata).filter(String::isNotBlank).joinToString(" · "),
                     Modifier.padding(top = 2.dp), size = 12, line = 18,
                     color = DesignTokens.Secondary, maxLines = 1)
             }
         }
     }
-}
-
-@Composable
-private fun Artwork(asset: String, modifier: Modifier) {
-    com.hhst.youtubelite.ui.design.Artwork(asset, modifier)
 }

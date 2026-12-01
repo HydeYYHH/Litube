@@ -2,29 +2,50 @@ package com.hhst.youtubelite.downloader.engine
 
 import com.hhst.youtubelite.downloader.core.*
 import com.hhst.youtubelite.downloader.data.*
+import com.hhst.youtubelite.content.KeywordFilterRules
+import com.hhst.youtubelite.content.KeywordFilters
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.After
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DownloadNotificationWatcherTest {
-    @Test fun manyTasksUseOneViewReadPerBatchWithoutTaskToBatchLookups() = runTest {
-        val h = SchedulerHarness(33)
-        val inputs = (0 until 40).map { request("v$it") }
-        val batch = h.wired.enqueueBatch(BatchSnapshot(BatchSource.PLAYLIST, "Playlist", inputs),
-            BatchSelection(inputs.indices.toSet()), "playlist")
-        val other = h.wired.enqueue(request("other"), "other")
-        var taskLookups = 0
-        var snapshotEmissions = 0
-        val batchReads = mutableListOf<String>()
-        val counted = object : DownloadRepository by h.repo {
-            override fun observeDownloads(filter: DownloadFilter) =
-                h.repo.observeDownloads(filter).onEach { snapshotEmissions++ }
+    @After fun clearKeywordRules() { KeywordFilters.update(KeywordFilterRules()) }
 
-            override suspend fun <T> transact(block: suspend DownloadSession.() -> T): T = h.repo.transact {
+    @Test fun aRuleChangeCancelsAlreadyPostedTitlesAndDisablingItRestoresWithoutTouchingDownloads() = runTest {
+        val harness = SchedulerHarness(33)
+        val result = harness.wired.enqueue(request("hidden", "Muted title"), "existing")
+        val port = RecordingNotificationPort()
+        val watcher = DownloadNotificationWatcher(harness.wired, harness.repo, DownloadNotificationController(port), backgroundScope)
+        watcher.start()
+        runCurrent()
+        assertEquals(1, port.posted.size)
+        KeywordFilters.update(KeywordFilterRules(true, listOf("muted")))
+        runCurrent()
+        assertTrue(port.cancelled.contains(DownloadWorkNames.notificationId(result.batchId)))
+        assertEquals(1, port.posted.size)
+        KeywordFilters.update(KeywordFilterRules())
+        runCurrent()
+        assertEquals(2, port.posted.size)
+        assertEquals(result.batchId, port.posted.last().second.batchId)
+    }
+    @Test fun manyTasksUseOneViewReadPerBatchWithoutTaskToBatchLookups() = runTest {
+        val harness = SchedulerHarness(33)
+        val inputs = (0 until 40).map { request("v$it") }
+        val batch = harness.wired.enqueueBatch(BatchSnapshot(BatchSource.PLAYLIST, "Playlist", inputs),
+            BatchSelection(inputs.indices.toSet()), "playlist")
+        val other = harness.wired.enqueue(request("other"), "other")
+        var taskLookups = 0
+        val snapshots = MutableStateFlow(harness.repo.transact { downloads(DownloadFilter()) })
+        val batchReads = mutableListOf<String>()
+        val counted = object : DownloadRepository by harness.repo {
+            override fun observeDownloads(filter: DownloadFilter) = snapshots
+
+            override suspend fun <T> transact(block: suspend DownloadSession.() -> T): T = harness.repo.transact {
                 val actual = this
                 block(object : DownloadSession by actual {
                     override suspend fun itemsForTask(taskId: String): List<DownloadItem> {
@@ -49,15 +70,17 @@ class DownloadNotificationWatcherTest {
         assertEquals(2, batchReads.size)
         assertEquals(2, port.posted.size)
         batchReads.clear()
-        snapshotEmissions = 0
-        h.wired.pause(DownloadTarget.Batch(batch.batchId))
+        harness.wired.pause(DownloadTarget.Batch(batch.batchId))
+        snapshots.value = harness.repo.transact { downloads(DownloadFilter()) }
         runCurrent()
         assertEquals(0, taskLookups)
-        // Scheduling updates may emit intermediate snapshots; each emission reads each distinct batch exactly once.
-        assertTrue(snapshotEmissions > 0)
-        assertEquals(2 * snapshotEmissions, batchReads.size)
-        assertEquals(snapshotEmissions, batchReads.count { it == batch.batchId })
-        assertEquals(snapshotEmissions, batchReads.count { it == other.batchId })
+        assertEquals(2, batchReads.size)
+        assertEquals(1, batchReads.count { it == batch.batchId })
+        assertEquals(1, batchReads.count { it == other.batchId })
         assertTrue(port.posted.last { it.second.batchId == batch.batchId }.second.showResume)
+        batchReads.clear()
+        snapshots.value = harness.repo.transact { downloads(DownloadFilter()) }
+        runCurrent()
+        assertTrue(batchReads.isEmpty())
     }
 }

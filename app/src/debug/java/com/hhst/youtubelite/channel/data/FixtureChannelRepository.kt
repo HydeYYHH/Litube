@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.channel.data
 
 import com.hhst.youtubelite.channel.domain.ChannelContent
+import com.hhst.youtubelite.channel.domain.ChannelHomeShelf
 import com.hhst.youtubelite.channel.domain.ChannelLivePage
 import com.hhst.youtubelite.channel.domain.ChannelLiveVideo
 import com.hhst.youtubelite.channel.domain.ChannelPage
@@ -9,52 +10,54 @@ import com.hhst.youtubelite.channel.domain.ChannelRepository
 import com.hhst.youtubelite.channel.domain.ChannelShort
 import com.hhst.youtubelite.channel.domain.ChannelShortsPage
 import com.hhst.youtubelite.channel.domain.ChannelVideo
+import com.hhst.youtubelite.library.domain.PlaylistCollectionPage
+import com.hhst.youtubelite.playlist.data.FixturePlaylistRepository
 import com.hhst.youtubelite.post.data.FixturePostRepository
 import com.hhst.youtubelite.post.domain.ChannelPostsPage
-import com.hhst.youtubelite.post.domain.PostSummary
+import java.io.IOException
 import kotlinx.coroutines.delay
 
 class FixtureChannelRepository(private val scenario: ChannelScenario = ChannelScenario.Content) : ChannelRepository {
     override suspend fun channel(channelId: String): ChannelPage {
         delay(160)
-        if (scenario == ChannelScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ChannelScenario.Error) throw IOException("Local error scenario")
         if (scenario == ChannelScenario.Empty) return ChannelPage(profile(channelId).copy(videoCount = "0 videos"), emptyList())
         return samplePage(channelId)
     }
 
     override suspend fun shorts(channelId: String): ChannelShortsPage {
         delay(160)
-        if (scenario == ChannelScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ChannelScenario.Error) throw IOException("Local error scenario")
         if (scenario == ChannelScenario.Empty) return ChannelShortsPage(emptyList())
         return ChannelShortsPage(sampleShorts())
     }
 
     override suspend fun live(channelId: String): ChannelLivePage {
         delay(160)
-        if (scenario == ChannelScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ChannelScenario.Error) throw IOException("Local error scenario")
         if (scenario == ChannelScenario.Empty) return ChannelLivePage()
         return sampleLive()
     }
 
     override suspend fun posts(channelId: String): ChannelPostsPage {
         delay(160)
-        if (scenario == ChannelScenario.Error) throw java.io.IOException("Local error scenario")
+        if (scenario == ChannelScenario.Error) throw IOException("Local error scenario")
         if (scenario == ChannelScenario.Empty) return ChannelPostsPage(emptyList())
         return ChannelPostsPage(FixturePostRepository.samplePosts(channelId))
     }
 
-    override suspend fun playlists(channelId: String): com.hhst.youtubelite.library.domain.PlaylistCollectionPage {
+    override suspend fun playlists(channelId: String): PlaylistCollectionPage {
         delay(160)
-        if (scenario == ChannelScenario.Error) throw java.io.IOException("Local error scenario")
-        if (scenario == ChannelScenario.Empty) return com.hhst.youtubelite.library.domain.PlaylistCollectionPage(emptyList())
-        return com.hhst.youtubelite.library.domain.PlaylistCollectionPage(
-            com.hhst.youtubelite.playlist.data.FixturePlaylistRepository.summaries())
+        if (scenario == ChannelScenario.Error) throw IOException("Local error scenario")
+        if (scenario == ChannelScenario.Empty) return PlaylistCollectionPage(emptyList())
+        return PlaylistCollectionPage(
+            FixturePlaylistRepository.summaries())
     }
 
     companion object {
         fun samplePage(channelId: String = "blender") = ChannelPage(
-            profile(channelId), sampleVideos(), com.hhst.youtubelite.playlist.data.FixturePlaylistRepository.summaries(),
-            listOf(com.hhst.youtubelite.channel.domain.ChannelHomeShelf("Open movies", "The Blender Foundation's open movie projects", sampleVideos().filter { it.homeShelf })),
+            profile(channelId), sampleVideos(), FixturePlaylistRepository.summaries(),
+            listOf(ChannelHomeShelf("Open movies", "The Blender Foundation's open movie projects", sampleVideos().filter { it.homeShelf })),
         )
 
         /** Fixed English sample; metadata is synthetic and every asset is bundled locally. */

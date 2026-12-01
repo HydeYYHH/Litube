@@ -122,7 +122,7 @@ private fun <T> OptionDropdown(
                 Text(
                     text = row.label,
                     modifier = Modifier.fillMaxWidth(),
-                    fontSize = SettingsTokens.BodySize.sp,
+                    fontSize = SettingsTokens.BODY_SIZE.sp,
                     fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -146,7 +146,7 @@ private fun <T> OptionDropdown(
                 Text(
                     text = extra.label,
                     modifier = Modifier.fillMaxWidth(),
-                    fontSize = SettingsTokens.BodySize.sp,
+                    fontSize = SettingsTokens.BODY_SIZE.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -182,7 +182,7 @@ internal fun SegmentPreviewDialog(
                         text = title,
                         modifier = Modifier.padding(top = 12.dp),
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = SettingsTokens.TitleSize.sp,
+                        fontSize = SettingsTokens.TITLE_SIZE.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
@@ -190,7 +190,7 @@ internal fun SegmentPreviewDialog(
                     text = timeLabel,
                     modifier = Modifier.padding(top = 4.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = SettingsTokens.BodySize.sp,
+                    fontSize = SettingsTokens.BODY_SIZE.sp,
                 )
             }
         },
@@ -224,11 +224,9 @@ private fun popupMenuWidth(labels: List<String>): Dp {
     // 16 dp horizontal padding × 2, plus slack so measurement cannot undershoot.
     val padPx = with(density) { 40.dp.toPx() }
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontSize = SettingsTokens.BodySize.sp, fontWeight = FontWeight.Normal)
+    val style = TextStyle(fontSize = SettingsTokens.BODY_SIZE.sp, fontWeight = FontWeight.Normal)
     val contentPx = remember(labels) {
-        // Measuring every label janks first paint on videos with 100+ chapters; within
-        // one text style, character count is a safe proxy for width, so sampling the
-        // longest few bounds the menu width with the same practical result.
+        // Measuring every label janks first paint on 100+ chapter lists; character count is a safe width proxy within one style, so sampling the longest few bounds the menu.
         val candidates = if (labels.size <= MEASURE_SAMPLE_CAP) {
             labels
         } else {

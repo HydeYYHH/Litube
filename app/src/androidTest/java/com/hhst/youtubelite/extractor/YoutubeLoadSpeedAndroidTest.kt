@@ -1,5 +1,7 @@
 package com.hhst.youtubelite.extractor
 
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.media3.common.PlaybackException
@@ -11,14 +13,20 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hhst.youtubelite.core.TestJson
 import com.hhst.youtubelite.player.datasource.MediaSourceResolver
+import com.hhst.youtubelite.player.datasource.PlaybackClaim
 import com.hhst.youtubelite.player.datasource.PlaybackStartup
 import com.hhst.youtubelite.player.datasource.PlayerDataSource
 import com.hhst.youtubelite.player.datasource.StreamSelection
 import com.hhst.youtubelite.player.engine.defaultLoadControl
+import com.hhst.youtubelite.shorts.data.ShortsMediaPreloader
 import java.io.File
+import java.io.IOException
+import java.net.URI
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -42,7 +50,7 @@ class YoutubeLoadSpeedAndroidTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         activity.scenario.onActivity { host ->
-            if (android.os.Build.VERSION.SDK_INT >= 27) {
+            if (Build.VERSION.SDK_INT >= 27) {
                 host.setShowWhenLocked(true)
                 host.setTurnScreenOn(true)
             }
@@ -54,7 +62,7 @@ class YoutubeLoadSpeedAndroidTest {
         // startup=off is the A/B control: manifest variant order and the uncapped selector.
         val startup = args.getString("startup", "on") != "off"
         val manualQuality = args.getString("quality")
-        val meter = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(instrumentation.targetContext)
+        val meter = DefaultBandwidthMeter.getSingletonInstance(instrumentation.targetContext)
         lateinit var selection: DefaultTrackSelector
         val resolver = if (startup) MediaSourceResolver(GlobalContext.get().get<PlayerDataSource>(), { meter.bitrateEstimate },
             PlaybackStartup.videoSupport(instrumentation.targetContext)).also {
@@ -64,10 +72,9 @@ class YoutubeLoadSpeedAndroidTest {
         val records = mutableListOf<Map<String, Any>>()
         val demand = PlaybackDemand(720, null, false, setOf("avc", "vp9", "vp09", "hvc", "hev", "av01"))
         val leadMs = args.getString("prepareLeadMs", "0").toLong()
-        // Stands in for the browser document: "session" configures only, "full" also
-        // initializes, "media" additionally warms rendition heads in the playback cache.
+        // Stands in for the browser document: "session" configures only, "full" also initializes, "media" additionally warms rendition heads in the playback cache.
         val preload = args.getString("preload", "none")
-        val preloader = com.hhst.youtubelite.shorts.data.ShortsMediaPreloader(
+        val preloader = ShortsMediaPreloader(
             instrumentation.targetContext, extractor, GlobalContext.get().get<PlayerDataSource>(),
             demandFor = { demand })
         var preloadMs = 0L
@@ -76,7 +83,7 @@ class YoutubeLoadSpeedAndroidTest {
             val reopenGapMs = args.getString("reopenGapMs", "0").toLong()
             for (id in ids) {
                 preloader.cancel()
-                com.hhst.youtubelite.player.datasource.PlaybackClaim.videoId = null
+                PlaybackClaim.videoId = null
                 // Clear BEFORE warming; clearing after invalidates the extraction under test.
                 extractor.invalidateStream(id)
                 preloadMs = 0L
@@ -99,8 +106,7 @@ class YoutubeLoadSpeedAndroidTest {
                 }
                 val preloadEvents = diagnostics.since(preloadMark).map(::eventFields)
                 for (replay in 0..if (args.getString("replay", "on") == "off") 0 else 1) {
-                    // Stands in for "watch something else, then come back": a gap longer than
-                    // the stream TTL must re-resolve, so reopen cost is what the user pays.
+                    // Stands in for "watch something else, then come back": a gap longer than the stream TTL must re-resolve, so reopen cost is what the user pays.
                     if (replay == 1 && reopenGapMs > 0) Thread.sleep(reopenGapMs)
                     val mark = diagnostics.mark()
                     val started = SystemClock.elapsedRealtime()
@@ -111,7 +117,7 @@ class YoutubeLoadSpeedAndroidTest {
                     val requestAt = SystemClock.elapsedRealtime()
                     // Foreground ownership starts at the tap, after the dwell window.
                     if (args.getString("claim", "off") != "off") {
-                        com.hhst.youtubelite.player.datasource.PlaybackClaim.videoId = id
+                        PlaybackClaim.videoId = id
                     }
                     val extraction = extractor.extract(id, demand = demand)
                     val stream = try {
@@ -121,7 +127,7 @@ class YoutubeLoadSpeedAndroidTest {
                             "failure" to failure.javaClass.simpleName, "events" to diagnostics.since(mark).map(::eventFields))
                         records += record
                         instrumentation.sendStatus(2, Bundle().apply {
-                            putString("youtubeLoadFailure", com.hhst.youtubelite.core.TestJson.any(record))
+                            putString("youtubeLoadFailure", TestJson.any(record))
                         })
                         throw failure
                     }
@@ -185,7 +191,7 @@ class YoutubeLoadSpeedAndroidTest {
                             "preloadEvents" to preloadEvents,
                             "waterfall" to synchronized(waterfall) { waterfall.toList() })
                         records += record
-                        instrumentation.sendStatus(2, Bundle().apply { putString("youtubeLoadSpeed", com.hhst.youtubelite.core.TestJson.any(record.filterKeys { it != "events" && it != "waterfall" })) })
+                        instrumentation.sendStatus(2, Bundle().apply { putString("youtubeLoadSpeed", TestJson.any(record.filterKeys { it != "events" && it != "waterfall" })) })
                         assertTrue("First frame timed out", completed)
                         assertTrue("Media3 failed: ${failure.get()}", failure.get() == null && frameAt != null)
                     } finally { instrumentation.runOnMainSync { player.release() } }
@@ -194,13 +200,13 @@ class YoutubeLoadSpeedAndroidTest {
             }
         } finally {
             preloader.cancel()
-            com.hhst.youtubelite.player.datasource.PlaybackClaim.videoId = null
-            File(instrumentation.targetContext.filesDir, "youtube-load-speed.json").writeText(com.hhst.youtubelite.core.TestJson.any(records))
+            PlaybackClaim.videoId = null
+            File(instrumentation.targetContext.filesDir, "youtube-load-speed.json").writeText(TestJson.any(records))
         }
     }
 
     private fun trackingOrigin(url: String?): String = runCatching {
-        val uri = java.net.URI(url.orEmpty())
+        val uri = URI(url.orEmpty())
         "${uri.scheme}://${uri.host}${uri.path}"
     }.getOrDefault("invalid")
 
@@ -213,7 +219,7 @@ class YoutubeLoadSpeedAndroidTest {
 /** Media3 load timeline relative to source creation; URLs reduce to kind, itag and segment index. */
 @UnstableApi
 private class LoadWaterfall(private val origin: Long, private val out: MutableList<Map<String, Any>>) : AnalyticsListener {
-    private fun label(uri: android.net.Uri): String {
+    private fun label(uri: Uri): String {
         if (!uri.isHierarchical) return uri.scheme.orEmpty()
         val path = uri.path.orEmpty()
         val kind = when {
@@ -237,7 +243,7 @@ private class LoadWaterfall(private val origin: Long, private val out: MutableLi
         add("start", info, data, mapOf("retry" to retryCount))
     override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime, info: LoadEventInfo, data: MediaLoadData) =
         add("done", info, data, mapOf("durationMs" to info.loadDurationMs, "bytes" to info.bytesLoaded))
-    override fun onLoadError(eventTime: AnalyticsListener.EventTime, info: LoadEventInfo, data: MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) =
+    override fun onLoadError(eventTime: AnalyticsListener.EventTime, info: LoadEventInfo, data: MediaLoadData, error: IOException, wasCanceled: Boolean) =
         add("error", info, data, mapOf("error" to (error.message ?: error.javaClass.simpleName)))
     override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
         out += linkedMapOf("event" to "tracks", "atMs" to SystemClock.elapsedRealtime() - origin)

@@ -1,18 +1,19 @@
 package com.hhst.youtubelite.downloader.resolve
 
-import com.hhst.youtubelite.downloader.core.DownloadConfig
 import com.hhst.youtubelite.downloader.core.AssetKind
+import com.hhst.youtubelite.downloader.core.DownloadConfig
 import com.hhst.youtubelite.downloader.core.DownloadHarness
-import com.hhst.youtubelite.downloader.core.InputComponentKind
 import com.hhst.youtubelite.downloader.core.DownloadPhase
 import com.hhst.youtubelite.downloader.core.DownloadResolveOutcome
 import com.hhst.youtubelite.downloader.core.DownloadStatus
+import com.hhst.youtubelite.downloader.core.InputComponentKind
 import com.hhst.youtubelite.downloader.core.ResolvedComponentUpdate
 import com.hhst.youtubelite.downloader.core.request
-import com.hhst.youtubelite.downloader.core.vid
+import com.hhst.youtubelite.downloader.core.fixtureVideoId
 import com.hhst.youtubelite.downloader.net.DownloadResourceIdentity
 import com.hhst.youtubelite.downloader.ui.DownloadPresentation
 import com.hhst.youtubelite.downloader.ui.DownloadUiMapper
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,21 +39,21 @@ class DownloadResolverImplTest {
 
     @Test
     fun resolve_writesMimeAndExpectedBytes() = runTest {
-        val h = DownloadHarness()
-        val taskId = h.coordinator.enqueue(
+        val harness = DownloadHarness()
+        val taskId = harness.coordinator.enqueue(
             request("a", config = DownloadConfig(includeSubtitle = true, subtitleLanguage = "en", includeCover = true)),
             "s1",
         ).created.single().taskId
         val resolver = DownloadResolverImpl(
-            coordinator = h.coordinator,
-            repository = h.repo,
+            coordinator = harness.coordinator,
+            repository = harness.repo,
             catalogs = ImmediateCatalog(
                 catalog(baseFormats, subtitles = listOf(subtitle("en", mime = "text/vtt"))),
             ),
         )
-        val outcome = resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration)
+        val outcome = resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration)
         assertTrue(outcome is DownloadResolveOutcome.Ready)
-        val snap = h.repo.transact { snapshot(taskId) }!!
+        val snap = harness.repo.transact { snapshot(taskId) }!!
         assertEquals(DownloadPhase.TRANSFER, snap.task.phase)
         assertEquals(DownloadStatus.QUEUED, snap.task.status)
         val video = snap.assets.first { it.asset.kind == AssetKind.VIDEO }
@@ -73,14 +74,14 @@ class DownloadResolverImplTest {
 
     @Test
     fun resolve_retryKeepsExplicitQuality() = runTest {
-        val h = DownloadHarness()
+        val harness = DownloadHarness()
         val config = DownloadConfig(videoQuality = "1440p", audioTrack = "id:en")
-        val taskId = h.coordinator.enqueue(request("a", config = config), "s1").created.single().taskId
+        val taskId = harness.coordinator.enqueue(request("a", config = config), "s1").created.single().taskId
         val catalogs = ImmediateCatalog(catalog(baseFormats))
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, catalogs)
-        resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration)
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, catalogs)
+        resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration)
         val firstItag = resolver.lastPlan!!.video!!.format.itag
-        resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration)
+        resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration)
         assertEquals(1440, resolver.lastPlan!!.video!!.format.height)
         assertEquals(firstItag, resolver.lastPlan!!.video!!.format.itag)
         assertEquals("id:en", resolver.lastPlan!!.audio!!.audioTrackKey)
@@ -104,13 +105,13 @@ class DownloadResolverImplTest {
 
     @Test
     fun resolveCancel_doesNotCancelSharedParse() = runTest {
-        val h = DownloadHarness()
-        val taskId = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        val harness = DownloadHarness()
+        val taskId = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
         val spy = SharedParseSpy(this, catalog(baseFormats))
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, spy)
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, spy)
         val playback = async { spy.catalog(TEST_VIDEO_ID) }
         spy.parseStarted.await()
-        val job = launch { resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration) }
+        val job = launch { resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration) }
         yield()
         job.cancelAndJoin()
         assertTrue(spy.waitCancelled >= 1)
@@ -121,8 +122,8 @@ class DownloadResolverImplTest {
 
     @Test
     fun identityMismatch_afterUrlRefresh_marksRedownload() = runTest {
-        val h = DownloadHarness()
-        val taskId = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        val harness = DownloadHarness()
+        val taskId = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
         val original = catalog(baseFormats)
         val mismatched = catalog(
             listOf(
@@ -133,18 +134,18 @@ class DownloadResolverImplTest {
         val catalogs = SwitchingCatalog(original, mismatched)
         val evictions = mutableListOf<String>()
         val resolver = DownloadResolverImpl(
-            coordinator = h.coordinator,
-            repository = h.repo,
+            coordinator = harness.coordinator,
+            repository = harness.repo,
             catalogs = catalogs,
             poTokens = DownloadPoTokenLifecycle(catalogs, PoTokenEvictor { evictions += it }),
         )
-        resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration)
-        val result = resolver.refreshAfter403(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration)!!
+        resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration)
+        val result = resolver.refreshAfter403(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration)!!
         assertEquals(1, result.round)
         assertTrue(result.evictedPoToken)
-        assertEquals(listOf(vid("a")), evictions)
+        assertEquals(listOf(fixtureVideoId("a")), evictions)
         assertTrue(result.decisions.any { it.needsRedownload })
-        val snap = h.repo.transact { snapshot(taskId) }!!
+        val snap = harness.repo.transact { snapshot(taskId) }!!
         assertTrue(snap.assets.flatMap { it.components }.any { it.component.needsRedownload })
     }
 
@@ -165,47 +166,47 @@ class DownloadResolverImplTest {
 
     @Test
     fun liveResolve_failsWithDistinctReason() = runTest {
-        val h = DownloadHarness()
-        val taskId = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        val harness = DownloadHarness()
+        val taskId = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
         val resolver = DownloadResolverImpl(
-            h.coordinator,
-            h.repo,
+            harness.coordinator,
+            harness.repo,
             ImmediateCatalog(catalog(baseFormats, isLive = true, durationSec = 0L)),
         )
-        val outcome = resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration) as DownloadResolveOutcome.Failed
+        val outcome = resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration) as DownloadResolveOutcome.Failed
         assertEquals(DownloadUnavailableReason.LIVE.name, outcome.reason)
-        val snap = h.repo.transact { snapshot(taskId) }!!
+        val snap = harness.repo.transact { snapshot(taskId) }!!
         assertEquals(DownloadStatus.FAILED, snap.task.status)
         assertEquals(DownloadUnavailableReason.LIVE.name, snap.task.errorMessage)
     }
 
     @Test
     fun extractionFailure_exposesActualCauseInDownloadRow() = runTest {
-        val h = DownloadHarness()
-        val taskId = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        val harness = DownloadHarness()
+        val taskId = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
         val catalogs = object : DownloadCatalogSource {
             override suspend fun catalog(videoId: String): DownloadCatalog =
-                throw java.io.IOException("Connection timed out\n  at extractor")
+                throw IOException("Connection timed out\n  at extractor")
             override suspend fun refresh(videoId: String) = catalog(videoId)
         }
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, catalogs)
-        val outcome = resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration) as DownloadResolveOutcome.Failed
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, catalogs)
+        val outcome = resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration) as DownloadResolveOutcome.Failed
         assertEquals(DownloadUnavailableReason.EXTRACTION_FAILED.name, outcome.reason)
-        val snapshot = h.repo.transact { snapshot(taskId) }!!
+        val snapshot = harness.repo.transact { snapshot(taskId) }!!
         val row = DownloadUiMapper.item(snapshot)
         assertEquals("Connection timed out", DownloadPresentation.failureReason(row))
     }
 
     @Test
     fun unknownMediaLength_doesNotUseBitrateEstimateOrPreviousLength() = runTest {
-        val h = DownloadHarness()
-        val taskId = h.coordinator.enqueue(request("a"), "s1").created.single().taskId
-        h.coordinator.reportResolved(taskId, 0, listOf(ResolvedComponentUpdate(
+        val harness = DownloadHarness()
+        val taskId = harness.coordinator.enqueue(request("a"), "s1").created.single().taskId
+        harness.coordinator.reportResolved(taskId, 0, listOf(ResolvedComponentUpdate(
             AssetKind.VIDEO, InputComponentKind.VIDEO, expectedBytes = 999)))
         val unknown = videoFormat(1080, clen = 0).copy(bitrate = 4_000_000, approxDurationMs = 60_000)
-        val resolver = DownloadResolverImpl(h.coordinator, h.repo, ImmediateCatalog(catalog(listOf(unknown, audioFormat()))))
-        assertTrue(resolver.resolve(taskId, h.repo.transact { getTask(taskId) }!!.executionGeneration) is DownloadResolveOutcome.Ready)
-        val snapshot = h.repo.transact { snapshot(taskId) }!!
+        val resolver = DownloadResolverImpl(harness.coordinator, harness.repo, ImmediateCatalog(catalog(listOf(unknown, audioFormat()))))
+        assertTrue(resolver.resolve(taskId, harness.repo.transact { getTask(taskId) }!!.executionGeneration) is DownloadResolveOutcome.Ready)
+        val snapshot = harness.repo.transact { snapshot(taskId) }!!
         val video = snapshot.assets.first { it.asset.kind == AssetKind.VIDEO }
             .components.first { it.component.kind == InputComponentKind.VIDEO }
         assertEquals(null, video.component.expectedBytes)

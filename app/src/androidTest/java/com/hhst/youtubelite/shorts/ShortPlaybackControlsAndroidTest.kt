@@ -1,14 +1,15 @@
 package com.hhst.youtubelite.shorts
 
-import androidx.activity.ComponentActivity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.hhst.youtubelite.R as LitubeR
 import com.hhst.youtubelite.shorts.presentation.ShortPlaybackControls
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -105,7 +106,7 @@ class ShortPlaybackControlsAndroidTest {
                 ready = false, notice = notice.value) {}
         }
         compose.onNodeWithTag("short-buffering").assertIsDisplayed()
-        compose.runOnIdle { notice.value = compose.activity.getString(com.hhst.youtubelite.R.string.player_payment_required) }
+        compose.runOnIdle { notice.value = compose.activity.getString(LitubeR.string.player_payment_required) }
         compose.onNodeWithTag("short-buffering").assertDoesNotExist()
         compose.onNodeWithTag("short-access-notice").assertIsDisplayed()
         compose.onNodeWithTag("short-paused").assertDoesNotExist()
