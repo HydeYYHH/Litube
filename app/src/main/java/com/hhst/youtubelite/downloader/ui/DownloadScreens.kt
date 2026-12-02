@@ -1,4 +1,6 @@
 package com.hhst.youtubelite.downloader.ui
+import com.hhst.youtubelite.ui.components.SwipeTabs
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,9 +13,6 @@ import com.hhst.youtubelite.ui.design.LocalMotionScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -40,11 +38,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,7 +72,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.content.KeywordFilters
@@ -85,7 +80,6 @@ import com.hhst.youtubelite.downloader.core.DownloadSettings
 import com.hhst.youtubelite.downloader.core.DownloadStatus
 import com.hhst.youtubelite.downloader.core.DownloadTarget
 import com.hhst.youtubelite.downloader.core.RemoveMode
-import com.hhst.youtubelite.home.presentation.LoadingSpinner
 import com.hhst.youtubelite.ui.components.AppAlertDialog as AlertDialog
 import com.hhst.youtubelite.ui.components.AppCheckbox as Checkbox
 import com.hhst.youtubelite.ui.components.AppLinearProgressIndicator as LinearProgressIndicator
@@ -100,7 +94,6 @@ import com.hhst.youtubelite.ui.design.AppText
 import com.hhst.youtubelite.ui.design.CollapsingAppBar
 import com.hhst.youtubelite.ui.design.DesignTokens
 import com.hhst.youtubelite.ui.design.SkeletonBox
-import com.hhst.youtubelite.ui.design.SkeletonCircle
 import com.hhst.youtubelite.ui.design.SkeletonRadius
 import com.hhst.youtubelite.ui.design.SkeletonTextLine
 import com.hhst.youtubelite.ui.design.appStateLayer
@@ -108,12 +101,8 @@ import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
 import com.hhst.youtubelite.ui.design.rememberAppInteractions
 import com.hhst.youtubelite.ui.design.rememberHapticAction
 import com.hhst.youtubelite.ui.design.rememberShimmerBrush
-import com.hhst.youtubelite.ui.theme.AppAppearance
 import com.hhst.youtubelite.ui.theme.AppStyle
-import com.hhst.youtubelite.ui.theme.SettingsTokens
-import com.hhst.youtubelite.ui.theme.ThemeMode
 import com.hhst.youtubelite.ui.theme.settingsAppBarHeight
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
@@ -166,8 +155,7 @@ fun DownloadManagerScreen(
     LaunchedEffect(keywordPolicy.revision, pendingDelete?.taskId) {
         pendingDelete?.let { if (KeywordFilters.blocks(it.title, it.author)) pendingDelete = null }
     }
-    // Hoisted so returning from a batch detail restores the list scroll position.
-    val listState = rememberLazyListState()
+    val listStates = ManagerFilter.entries.associateWith { rememberLazyListState() }
     // Keep one live snapshot while opening details/settings: a new cold Room subscription in each pane briefly replaced existing downloads with an empty state.
     val downloads = remember(viewModel) { viewModel.observeDownloads() }
     val downloadItems = downloads.collectAsStateWithLifecycle<List<DownloadItemUiState>?>(null)
@@ -293,7 +281,7 @@ fun DownloadManagerScreen(
             ) { current ->
                 when (current) {
                     DownloadDest.List -> DownloadListPane(
-                        listState = listState,
+                        listStates = listStates,
                         downloadItems = downloadItems,
                         filter = filter,
                         onFilter = { filter = it },
@@ -348,7 +336,7 @@ fun DownloadManagerScreen(
 
 @Composable
 private fun DownloadListPane(
-    listState: LazyListState,
+    listStates: Map<ManagerFilter, LazyListState>,
     downloadItems: State<List<DownloadItemUiState>?>,
     filter: ManagerFilter,
     onFilter: (ManagerFilter) -> Unit,
@@ -358,10 +346,7 @@ private fun DownloadListPane(
     onAction: (DownloadItemUiState, DownloadRowAction) -> Unit,
 ) {
     val loaded = downloadItems.value
-    val items = remember(loaded, filter) {
-        val phases = DownloadPresentation.managerFilter(filter).phases
-        loaded.orEmpty().filter { phases == null || it.phase in phases }
-    }
+    val swipeTabs = rememberSwipeTabsState(ManagerFilter.entries, filter)
     Column(
         Modifier
             .fillMaxSize()
@@ -377,24 +362,35 @@ private fun DownloadListPane(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DownloadFilterChip(filter == ManagerFilter.ALL, stringResource(R.string.download_filter_all), compact = true) {
+                DownloadFilterChip(filter == ManagerFilter.ALL, stringResource(R.string.download_filter_all), compact = true,
+                    selectionFraction = { swipeTabs.fraction(ManagerFilter.ALL) }) {
                     onFilter(ManagerFilter.ALL)
                 }
-                DownloadFilterChip(filter == ManagerFilter.IN_PROGRESS, stringResource(R.string.download_filter_in_progress), compact = true) {
+                DownloadFilterChip(filter == ManagerFilter.IN_PROGRESS, stringResource(R.string.download_filter_in_progress), compact = true,
+                    selectionFraction = { swipeTabs.fraction(ManagerFilter.IN_PROGRESS) }) {
                     onFilter(ManagerFilter.IN_PROGRESS)
                 }
-                DownloadFilterChip(filter == ManagerFilter.COMPLETED, stringResource(R.string.download_filter_completed), compact = true) {
+                DownloadFilterChip(filter == ManagerFilter.COMPLETED, stringResource(R.string.download_filter_completed), compact = true,
+                    selectionFraction = { swipeTabs.fraction(ManagerFilter.COMPLETED) }) {
                     onFilter(ManagerFilter.COMPLETED)
                 }
             }
         }
-        if (loaded == null) {
-            DownloadsLoading()
-        } else if (items.isEmpty()) {
-            EmptyDownloads(filteredEmpty = loaded.isNotEmpty())
-        } else {
-            SelectableDownloads(items, listState = listState,
-                onOpen = { it.batchId?.let(onOpenBatch) }, onAction = onAction, onRemove = onRemove)
+        SwipeTabs(ManagerFilter.entries, filter, onFilter, Modifier.weight(1f).fillMaxWidth(),
+            enabled = loaded == null || loaded.isNotEmpty(), swipeState = swipeTabs) { tab, _ ->
+            val items = remember(loaded, tab) {
+                val phases = DownloadPresentation.managerFilter(tab).phases
+                loaded.orEmpty().filter { phases == null || it.phase in phases }
+            }
+            val tabListState = listStates.getValue(tab)
+            if (loaded == null) {
+                DownloadsLoading()
+            } else if (items.isEmpty()) {
+                EmptyDownloads(filteredEmpty = loaded.isNotEmpty())
+            } else {
+                SelectableDownloads(items, listState = tabListState,
+                    onOpen = { it.batchId?.let(onOpenBatch) }, onAction = onAction, onRemove = onRemove)
+            }
         }
     }
 }

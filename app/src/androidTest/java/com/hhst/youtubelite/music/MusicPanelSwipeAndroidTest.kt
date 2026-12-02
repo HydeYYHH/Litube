@@ -2,9 +2,11 @@
 package com.hhst.youtubelite.music
 
 import androidx.compose.ui.geometry.Offset
+import android.view.View
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
+import com.hhst.youtubelite.R
 import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.music.domain.*
 import com.hhst.youtubelite.player.QueueRepository
@@ -24,10 +26,15 @@ class MusicPanelSwipeAndroidTest {
                 MusicEntry(MusicKind.SONG, "Panel song $i", if (i == 0) fixture.id else "musicTest02").queueItem(entry)!!
             }
             ActivityScenario.launch<MusicPlayerActivity>(MusicPlayerActivity.intent(fixture.app)
-                .putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true)).use {
+                .putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true)).use { scenario ->
+                var rtl = false
+                scenario.onActivity { rtl = it.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL }
+                val direction = if (rtl) 1f else -1f
                 fixture.instrumentation.runOnMainSync { fixture.model.startPlaylist(items) }
                 compose.waitForIdle()
                 fixture.await { fixture.engine.snapshot.value.isPlaying }
+                compose.onNodeWithTag("music-open-lyrics").assertDoesNotExist()
+                compose.onAllNodesWithText(fixture.app.getString(R.string.music_lyrics)).assertCountEquals(1)
                 compose.onNodeWithTag("music-open-queue").performClick()
                 compose.waitForIdle()
                 compose.onNodeWithTag("music-panel-tab-0").assertIsSelected()
@@ -36,18 +43,18 @@ class MusicPanelSwipeAndroidTest {
                 val original = list.fetchSemanticsNode().positionInRoot.x
                 var held = false
                 try {
-                    pager.performTouchInput { down(Offset(width*.85f, height*.55f)); moveBy(Offset(-width*.25f,0f),120) }
+                    pager.performTouchInput { down(Offset(width*(if (rtl) .15f else .85f), height*.55f)); moveBy(Offset(width*.25f*direction,0f),120) }
                     held = true
                     compose.waitForIdle()
                     val moved = list.fetchSemanticsNode().positionInRoot.x
-                    assertTrue("The queue body must move before release", moved < original - 40f)
+                    assertTrue("The queue body must move before release", (moved - original) * direction > 40f)
                     compose.onNodeWithTag("music-panel-tab-0").assertIsSelected()
-                    pager.performTouchInput { moveBy(Offset(-width*.4f,0f),120); up() }
+                    pager.performTouchInput { moveBy(Offset(width*.4f*direction,0f),120); up() }
                     held = false
                     compose.waitForIdle()
                     compose.onNodeWithTag("music-panel-tab-2").assertIsSelected()
                 } finally { if (held) pager.performTouchInput { cancel() } }
-                pager.performTouchInput { swipeRight() }
+                pager.performTouchInput { if (rtl) swipeLeft() else swipeRight() }
                 compose.waitForIdle()
                 compose.onNodeWithTag("music-panel-tab-0").assertIsSelected()
                 val row = compose.onNodeWithTag("queue-row-second")

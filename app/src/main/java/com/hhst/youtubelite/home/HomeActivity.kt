@@ -3,13 +3,9 @@ package com.hhst.youtubelite.home
 import android.annotation.SuppressLint
 
 import android.content.Intent
-import android.graphics.Color
 import android.net.ConnectivityManager
-import android.os.Build
 import android.os.Bundle
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -126,7 +122,6 @@ class HomeActivity : ContentActivity() {
                     else MediaSession.optimisticSignedIn()
                 MainTabs.intent(this, screen, signedIn)?.let { destination ->
                     destination.removeExtra(NativeActivity.EXTRA_TAB_NAVIGATION)
-                    destination.removeExtra(NativeActivity.EXTRA_TAB_BACKWARD)
                     destination.putExtra(WatchTransition.INSTANT, true)
                     if (fixtures) destination.putExtra(ContentRepositories.EXTRA_FIXTURE_SCENE, true)
                     launchNavigation(destination)

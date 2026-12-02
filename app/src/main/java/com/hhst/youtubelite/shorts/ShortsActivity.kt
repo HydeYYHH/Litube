@@ -1,10 +1,8 @@
 package com.hhst.youtubelite.shorts
 
-import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -60,11 +58,9 @@ import com.hhst.youtubelite.data.media.PlaybackSample
 import com.hhst.youtubelite.data.media.PlaybackWatchReporting
 import com.hhst.youtubelite.data.media.toReportingVideo
 import com.hhst.youtubelite.diagnostics.AppLog
-import com.hhst.youtubelite.downloader.ui.DownloadSheetActivity
 import com.hhst.youtubelite.extractor.VideoId
 import com.hhst.youtubelite.home.domain.FeedMenuAction
 import com.hhst.youtubelite.home.domain.FeedMenuKind
-import com.hhst.youtubelite.music.MusicPlayerActivity
 import com.hhst.youtubelite.navigation.WatchTransition
 import com.hhst.youtubelite.player.PlaybackSession
 import com.hhst.youtubelite.player.PlayerUiState
@@ -100,17 +96,14 @@ import com.hhst.youtubelite.ui.MediaActionItem
 import com.hhst.youtubelite.ui.MediaActionKind
 import com.hhst.youtubelite.ui.NativeActivity
 import com.hhst.youtubelite.ui.RootExitBackHandler
-import com.hhst.youtubelite.ui.components.MainTab
 import com.hhst.youtubelite.ui.NavigationTransitions
 import com.hhst.youtubelite.ui.components.MainTabs
-import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.components.audioTrackLabel
 import com.hhst.youtubelite.ui.design.AppIcon
 import com.hhst.youtubelite.ui.design.MenuBottomSheet
 import com.hhst.youtubelite.ui.design.MenuSheetItem
 import com.hhst.youtubelite.ui.design.WriteProgressOverlay
 import com.hhst.youtubelite.ui.design.labelResource
-import com.hhst.youtubelite.ui.design.readMotionScale
 import com.hhst.youtubelite.ui.design.setAppContent
 import com.hhst.youtubelite.ui.renderNotice
 import com.hhst.youtubelite.watch.WatchActivity
@@ -126,7 +119,6 @@ import org.koin.java.KoinJavaComponent
 class ShortsActivity : ComponentActivity() {
     private var tabNavigation by mutableStateOf(false)
     private var tabSignedIn by mutableStateOf(false)
-    private var tabBackwards = false
     private var instantNavigation = false
     private var navigationPip: PipAutoEnter.Handle? = null
 
@@ -158,7 +150,7 @@ class ShortsActivity : ComponentActivity() {
         NavigationTransitions.applyPageOpenOverride(this, intent)
         NavigationTransitions.applyPageCloseOverride(
             this,
-            instant = instantNavigation,
+            instant = instantNavigation || tabNavigation,
         )
     }
 
@@ -167,7 +159,6 @@ class ShortsActivity : ComponentActivity() {
         setIntent(intent)
         tabNavigation = intent.getBooleanExtra(NativeActivity.EXTRA_TAB_NAVIGATION, false)
         tabSignedIn = intent.getBooleanExtra(MainTabs.EXTRA_TAB_SIGNED_IN, false)
-        tabBackwards = intent.getBooleanExtra(NativeActivity.EXTRA_TAB_BACKWARD, false)
         instantNavigation = intent.getBooleanExtra(WatchTransition.INSTANT, false)
         applyTabCloseTransition()
     }
@@ -175,7 +166,6 @@ class ShortsActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("navigation_tab_entry", tabNavigation)
         outState.putBoolean("navigation_tab_signed_in", tabSignedIn)
-        outState.putBoolean("navigation_tab_backward", tabBackwards)
         outState.putBoolean("navigation_instant_entry", instantNavigation)
         super.onSaveInstanceState(outState)
     }
@@ -184,8 +174,7 @@ class ShortsActivity : ComponentActivity() {
         NavigationTransitions.finishPage(
             this,
             isTab = tabNavigation,
-            tabBackwards = tabBackwards,
-            instant = instantNavigation,
+            instant = instantNavigation || tabNavigation,
         ) {
             super.finish()
         }
@@ -240,8 +229,6 @@ class ShortsActivity : ComponentActivity() {
             ?: intent.getBooleanExtra(NativeActivity.EXTRA_TAB_NAVIGATION, false)
         tabSignedIn = savedInstanceState?.getBoolean("navigation_tab_signed_in")
             ?: intent.getBooleanExtra(MainTabs.EXTRA_TAB_SIGNED_IN, false)
-        tabBackwards = savedInstanceState?.getBoolean("navigation_tab_backward")
-            ?: intent.getBooleanExtra(NativeActivity.EXTRA_TAB_BACKWARD, false)
         instantNavigation = savedInstanceState?.getBoolean("navigation_instant_entry")
             ?: intent.getBooleanExtra(WatchTransition.INSTANT, false)
         applyTabCloseTransition()
@@ -495,12 +482,7 @@ class ShortsActivity : ComponentActivity() {
                     playerState.videoId?.let(shortsViewModel::onPlaybackEnded)
                 }
             }
-            ShortsScreen(state, shortsViewModel::onAction, Modifier.fillMaxSize()
-                .mainTabSwipe(MainTab.Shorts, tabSignedIn, enabled = tabNavigation &&
-                    state.overlay == ShortsOverlay.None && !saveSheetOpen &&
-                    shortsPlayerDialog == null && descriptionItem == null && !playbackOrderOpen) {
-                    MainTabs.intent(this, it, tabSignedIn)?.let(::launchNavigation)
-                },
+            ShortsScreen(state, shortsViewModel::onAction, Modifier.fillMaxSize(),
                 videoContent = if (fixtures) null else { itemId ->
                     // Only the engine-loaded short may render; others keep their cover so a stale frame can't leak.
                     if (playerState.videoId == itemId) {

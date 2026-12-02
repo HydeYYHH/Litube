@@ -1,4 +1,8 @@
 package com.hhst.youtubelite.search.presentation
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.ui.components.SwipeTabContent
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
@@ -7,7 +11,6 @@ import androidx.compose.animation.core.tween
 
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,10 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -134,27 +135,42 @@ private fun SearchResultsContent(
     searchRows: SearchRows?,
     onFiltered: (String) -> Unit,
 ) {
-    val appBar = rememberAppBarCollapseState(state.query, enabled = !state.searchOpen && state.overlay == SearchOverlay.None && state.content is SearchContent.Results)
+    val appBar = rememberAppBarCollapseState(state.query, enabled = !state.searchOpen && state.overlay == SearchOverlay.None)
     AppTheme {
+        val mediaSession by MediaSession.changes.collectAsState()
         val hideShorts = LocalHideShorts.current
+        val typeTabs = SearchResultType.entries.filterNot { hideShorts && it == SearchResultType.Shorts }
+        val swipeTabs = rememberSwipeTabsState(typeTabs, state.filters.type)
         LaunchedEffect(hideShorts, state.filters.type) {
             if (hideShorts && state.filters.type == SearchResultType.Shorts) onAction(SearchAction.SelectResultType(SearchResultType.All))
         }
         BoxWithConstraints(modifier.fillMaxSize().nestedScroll(appBar.connection).background(DesignTokens.Background).testTag("search-results")) {
             val width = maxWidth.value
             val height = maxHeight.value
-            val listState = rememberLazyListState()
-            val shortsState = rememberLazyGridState()
-            val shortsShelfState = rememberLazyListState()
+            val contentFilters = state.filters.copy(type = SearchResultType.All,
+                selection = state.filters.selection?.copy(type = SearchItemKind.ALL))
+            val scrollKey = Triple(state.query, contentFilters, mediaSession.generation)
+            val lists = SearchResultType.entries.associateWith { type ->
+                key(scrollKey, type) { rememberLazyListState() }
+            }
+            val shortGrids = SearchResultType.entries.associateWith { type ->
+                key(scrollKey, type) { rememberLazyGridState() }
+            }
+            val shortShelves = SearchResultType.entries.associateWith { type ->
+                key(scrollKey, type) { rememberLazyListState() }
+            }
+            val listState = lists.getValue(state.filters.type)
+            val shortsState = shortGrids.getValue(state.filters.type)
+            val shortsShelfState = shortShelves.getValue(state.filters.type)
             // A new query or filter starts a new list; restoring the page keeps its scroll.
             var appliedQuery by remember { mutableStateOf(state.query) }
-            var appliedFilters by remember { mutableStateOf(state.filters) }
-            LaunchedEffect(state.query, state.filters) {
-                if (state.query != appliedQuery || state.filters != appliedFilters) {
+            var appliedFilters by remember { mutableStateOf(contentFilters) }
+            LaunchedEffect(state.query, contentFilters) {
+                if (state.query != appliedQuery || contentFilters != appliedFilters) {
                     shortsState.scrollToItem(0)
                     shortsShelfState.scrollToItem(0)
                     appliedQuery = state.query
-                    appliedFilters = state.filters
+                    appliedFilters = contentFilters
                     if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
                         listState.scrollToItem(0)
                     }
@@ -231,19 +247,12 @@ private fun SearchResultsContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(SearchResultType.entries.filterNot { hideShorts && it == SearchResultType.Shorts }) { type ->
+                        items(typeTabs) { type ->
                             val selected = state.filters.type == type
                             val interactions = rememberAppInteractions()
-                            val chipBg by animateColorAsState(
-                                targetValue = if (selected) DesignTokens.Ink else DesignTokens.Surface,
-                                animationSpec = tween(motionDuration(140, motionScale)),
-                                label = "search-type-bg",
-                            )
-                            val chipInk by animateColorAsState(
-                                targetValue = if (selected) DesignTokens.Background else DesignTokens.Ink,
-                                animationSpec = tween(motionDuration(140, motionScale)),
-                                label = "search-type-ink",
-                            )
+                            val fraction = swipeTabs.fraction(type)
+                            val chipBg = lerpColor(DesignTokens.Surface, DesignTokens.Ink, fraction)
+                            val chipInk = lerpColor(DesignTokens.Ink, DesignTokens.Background, fraction)
                             Box(
                                 Modifier
                                     .height(32.dp + extraHeight)
@@ -281,49 +290,69 @@ private fun SearchResultsContent(
                     SearchFilterBar(state.filters, barFilterGroups, state.live,
                         state.content !is SearchContent.Loading, state.refreshing, hasActiveFilters, onAction)
                 }
-                RefreshableContent(value = state, refreshing = state.refreshing || state.content == SearchContent.Loading,
-                    onRefresh = { onAction(SearchAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    enabled = !backgroundHidden && state.overlay == SearchOverlay.None, contentKey = Triple(state.query, state.filters, state.signedInPreview), tag = "search-refresh",
-                    retainContentInState = true,
-                    canPull = { if (state.filters.type == SearchResultType.Shorts) !shortsState.canScrollBackward else !listState.canScrollBackward }) { state ->
-                    when (val content = state.content) {
-                        SearchContent.Loading -> SearchSkeleton(width, height, state.filters.type)
-                        SearchContent.Failed -> if (state.verification != null) VerificationCard(
-                            state.verification,
-                            onVerify = { onAction(SearchAction.OpenVerification(state.verification!!.challengeUrl)) },
-                            onDismiss = { onAction(SearchAction.DismissVerification) },
-                            modifier = Modifier.testTag("search-verification"),
-                        ) else SearchFailed(onAction)
-                        is SearchContent.Empty -> SearchNoResults(content.query, state.filters.type)
-                        is SearchContent.Results -> {
-                            val page = content.page
-                            val specialized = state.filters.type == SearchResultType.Channels ||
-                                state.filters.type == SearchResultType.Shorts ||
-                                state.filters.type == SearchResultType.Playlists && page.music.isEmpty()
-                            if (specialized) Column(Modifier.fillMaxSize()) {
-                                page.sources.filter { it.failed || it.loading }.forEach { SearchSourceStatus(it, onAction) }
-                                when (state.filters.type) {
-                                    SearchResultType.Playlists -> PlaylistSearchList(page.playlists, width, height, listState,
-                                        { onAction(SearchAction.OpenPlaylist(it)) }, { onAction(SearchAction.OpenChannel(it)) },
-                                        { onAction(SearchAction.OpenPlaylistMenu(it)) }, footer)
-                                    SearchResultType.Channels -> ChannelResultsList(page.channels, listState, onAction, footer,
-                                        state.subscriptions, state.subscriptionsPending)
-                                    else -> ShortsResultsList(page.shorts, shortsState, onAction, footer, onFiltered)
-                                }
-                            } else if (page.results.isEmpty() && page.channels.isEmpty() &&
-                                page.playlists.isEmpty() && (hideShorts || page.shorts.isEmpty()) &&
-                                page.music.isEmpty() && page.sources.none { it.failed || it.loading } && page.nextCursor == null) {
-                                SearchNoResults(state.query, state.filters.type)
-                            } else SearchList(page, width, height, listState, shortsShelfState, onAction, footer,
-                                state.subscriptions, state.subscriptionsPending, onFiltered)
+                SwipeTabContent(
+                    tabs = typeTabs,
+                    selected = state.filters.type,
+                    state = state,
+                    onSelect = { onAction(SearchAction.SelectResultType(it)) },
+                    emptyState = { state.copy(filters = state.filters.copy(type = it), content = SearchContent.Loading) },
+                    retainContent = { current, previous ->
+                        if (current.content == SearchContent.Loading && previous.content is SearchContent.Results)
+                            current.copy(content = previous.content) else current
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    enabled = !backgroundHidden && state.overlay == SearchOverlay.None,
+                    resetKey = scrollKey,
+                    swipeState = swipeTabs,
+                ) { state, active ->
+                    val pageAction: (SearchAction) -> Unit = { if (active) onAction(it) }
+                    val listState = lists.getValue(state.filters.type)
+                    val shortsState = shortGrids.getValue(state.filters.type)
+                    val shortsShelfState = shortShelves.getValue(state.filters.type)
+                    RefreshableContent(value = state, refreshing = state.refreshing || state.content == SearchContent.Loading,
+                        onRefresh = { pageAction(SearchAction.Retry) }, modifier = Modifier.fillMaxSize(),
+                        enabled = !backgroundHidden && state.overlay == SearchOverlay.None, contentKey = Triple(state.query, state.filters, state.signedInPreview), tag = "search-refresh",
+                        retainContentInState = true,
+                        canPull = { if (state.filters.type == SearchResultType.Shorts) !shortsState.canScrollBackward else !listState.canScrollBackward }) { state ->
+                        when (val content = state.content) {
+                            SearchContent.Loading -> SearchSkeleton(width, height, state.filters.type)
+                            SearchContent.Failed -> if (state.verification != null) VerificationCard(
+                                state.verification,
+                                onVerify = { pageAction(SearchAction.OpenVerification(state.verification!!.challengeUrl)) },
+                                onDismiss = { pageAction(SearchAction.DismissVerification) },
+                                modifier = Modifier.testTag("search-verification"),
+                            ) else SearchFailed(pageAction)
+                            is SearchContent.Empty -> SearchNoResults(content.query, state.filters.type)
+                            is SearchContent.Results -> {
+                                val page = content.page
+                                val specialized = state.filters.type == SearchResultType.Channels ||
+                                    state.filters.type == SearchResultType.Shorts ||
+                                    state.filters.type == SearchResultType.Playlists && page.music.isEmpty()
+                                if (specialized) Column(Modifier.fillMaxSize()) {
+                                    page.sources.filter { it.failed || it.loading }.forEach { SearchSourceStatus(it, pageAction) }
+                                    when (state.filters.type) {
+                                        SearchResultType.Playlists -> PlaylistSearchList(page.playlists, width, height, listState,
+                                            { pageAction(SearchAction.OpenPlaylist(it)) }, { pageAction(SearchAction.OpenChannel(it)) },
+                                            { pageAction(SearchAction.OpenPlaylistMenu(it)) }, footer)
+                                        SearchResultType.Channels -> ChannelResultsList(page.channels, listState, pageAction, footer,
+                                            state.subscriptions, state.subscriptionsPending)
+                                        else -> ShortsResultsList(page.shorts, shortsState, pageAction, footer, onFiltered)
+                                    }
+                                } else if (page.results.isEmpty() && page.channels.isEmpty() &&
+                                    page.playlists.isEmpty() && (hideShorts || page.shorts.isEmpty()) &&
+                                    page.music.isEmpty() && page.sources.none { it.failed || it.loading } && page.nextCursor == null) {
+                                    SearchNoResults(state.query, state.filters.type)
+                                } else SearchList(page, width, height, listState, shortsShelfState, pageAction, footer,
+                                    state.subscriptions, state.subscriptionsPending, onFiltered)
+                            }
                         }
-                    }
-                    state.verification?.let { challenge ->
-                        VerificationBanner(challenge,
-                            onVerify = { onAction(SearchAction.OpenVerification(challenge.challengeUrl)) },
-                            onDismiss = { onAction(SearchAction.DismissVerification) },
-                            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp)
-                                .testTag("search-verification-banner"))
+                        state.verification?.let { challenge ->
+                            VerificationBanner(challenge,
+                                onVerify = { pageAction(SearchAction.OpenVerification(challenge.challengeUrl)) },
+                                onDismiss = { pageAction(SearchAction.DismissVerification) },
+                                modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("search-verification-banner"))
+                        }
                     }
                 }
                 MainNavigationBar("search", state.signedInPreview, null, selected = null) {

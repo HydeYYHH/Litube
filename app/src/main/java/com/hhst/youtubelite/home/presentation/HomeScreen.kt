@@ -1,5 +1,9 @@
 package com.hhst.youtubelite.home.presentation
 
+import com.hhst.youtubelite.ui.components.SwipeTabContent
+import com.hhst.youtubelite.ui.components.SwipeTabsState
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 import android.annotation.SuppressLint
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -25,7 +29,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -41,7 +44,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.content.KeywordContent
 import com.hhst.youtubelite.content.KeywordFilters
-import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.feedback.presentation.FeedbackReason
 import com.hhst.youtubelite.feedback.presentation.FeedbackSheet
 import com.hhst.youtubelite.home.domain.*
@@ -53,11 +55,9 @@ import com.hhst.youtubelite.saves.presentation.NewPlaylistSheet
 import com.hhst.youtubelite.saves.presentation.SaveSheetLive
 import com.hhst.youtubelite.saves.presentation.SaveToPlaylistSheet
 import com.hhst.youtubelite.ui.components.MainNavigationBar
-import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.components.MainTab
 import com.hhst.youtubelite.ui.components.SearchRows
 import com.hhst.youtubelite.ui.design.*
-import com.hhst.youtubelite.ui.design.Artwork as DesignArtwork
 import com.hhst.youtubelite.ui.design.appDescription
 import com.hhst.youtubelite.ui.design.labelResource
 import com.hhst.youtubelite.ui.design.reasonResources
@@ -111,25 +111,24 @@ private fun HomeScreenContent(state: HomeUiState, onAction: (HomeAction) -> Unit
     onFiltered: (String) -> Unit) {
     AppTheme {
         val hideShorts = state.hideShorts || LocalHideShorts.current
-        BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("home-screen")
-            .mainTabSwipe(MainTab.Home, state.signedInPreview, state.overlay == HomeOverlay.None, hideShorts) {
-                onAction(HomeAction.Navigate(HomeNavigationRequest.Destination(HomeDestination.valueOf(it.name))))
-            }) {
+        val swipeTabs = rememberSwipeTabsState(state.chips, state.selectedChip)
+        BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("home-screen")) {
             val width = maxWidth.value
             val currentWidth by rememberUpdatedState(width)
             val chipExtraHeight = with(LocalDensity.current) { (20.sp.toDp() - 20.dp).coerceAtLeast(0.dp) }
             val feedTopInset = (if (width < 528f) 98.dp else 110.dp) + chipExtraHeight
             val chromeTravel = 108f + chipExtraHeight.value
-            val grid = rememberLazyGridState()
+            val grids = (state.chips + state.selectedChip).distinct().associateWith { chip ->
+                key(state.sessionGeneration, chip) { rememberLazyGridState() }
+            }
+            val grid = grids.getValue(state.selectedChip)
             var chromeHidden by rememberSaveable { mutableStateOf(false) }
-            var displayedFilter by rememberSaveable { mutableStateOf(state.selectedChip) }
             var displayedSession by rememberSaveable { mutableStateOf(state.sessionGeneration) }
-            LaunchedEffect(state.selectedChip, state.sessionGeneration) {
-                if (displayedFilter != state.selectedChip || displayedSession != null && displayedSession != state.sessionGeneration) {
+            LaunchedEffect(state.sessionGeneration) {
+                if (displayedSession != null && displayedSession != state.sessionGeneration) {
                     grid.scrollToItem(0)
                     chromeHidden = false
                 }
-                displayedFilter = state.selectedChip
                 displayedSession = state.sessionGeneration
             }
             val chromeOffsetState = animateFloatAsState(if (chromeHidden) 1f else 0f,
@@ -201,60 +200,78 @@ private fun HomeScreenContent(state: HomeUiState, onAction: (HomeAction) -> Unit
             Column(Modifier.fillMaxSize().then(if (state.overlay != HomeOverlay.None) Modifier.clearAndSetSemantics {} else Modifier)) {
                 if (feed == null && state.content != HomeContent.Loading) {
                     HomeTopBar(onAction)
-                    if (catalogMode) ChipStrip(state.selectedChip, state.chips, true, onAction)
+                    if (catalogMode) ChipStrip(state.selectedChip, state.chips, true, onAction, swipeTabs)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().nestedScroll(chromeConnection)
                     .pullRefreshGesture(pullMotion)) {
-                    when (val content = state.content) {
-                        is HomeContent.Empty -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
-                            EmptyHome(content, showTools = !searchOpen && !catalogMode, wide = width >= 528,
-                                onAction = onAction, showMessage = !catalogMode)
-                        }
-                        HomeContent.Failed -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
-                            if (state.verification != null) VerificationCard(
-                                state.verification,
-                                onVerify = { onAction(HomeAction.Navigate(HomeNavigationRequest.OpenVerification(state.verification!!.challengeUrl))) },
-                                onDismiss = { onAction(HomeAction.DismissVerification) },
-                                modifier = Modifier.testTag("home-verification"),
-                            ) else ErrorHome(onAction)
-                        }
-                        HomeContent.Loading -> Box(Modifier.fillMaxSize()) {
-                            HomeSkeleton(width, feedTopInset)
-                            // Keep navigation and card anchors in place while the first page loads.
-                            Box(Modifier.offset(y = DesignTokens.TopBarHeight).background(DesignTokens.Background)) {
-                                ChipStrip(state.selectedChip, state.chips, catalogMode, onAction)
+                    SwipeTabContent(
+                        tabs = state.chips,
+                        selected = state.selectedChip,
+                        state = state,
+                        onSelect = { onAction(HomeAction.SelectChip(it)) },
+                        emptyState = { state.copy(selectedChip = it, content = HomeContent.Loading) },
+                        retainContent = { current, previous ->
+                            if (current.content == HomeContent.Loading && previous.content is HomeContent.Feed)
+                                current.copy(content = previous.content) else current
+                        },
+                        enabled = state.overlay == HomeOverlay.None && (feed != null || state.content == HomeContent.Loading || catalogMode),
+                        resetKey = state.sessionGeneration,
+                        swipeState = swipeTabs,
+                    ) { state, active ->
+                        val pageAction: (HomeAction) -> Unit = { if (active) onAction(it) }
+                        val grid = grids.getValue(state.selectedChip)
+                        val visibleItems = (state.content as? HomeContent.Feed)?.page?.items.orEmpty()
+                            .filterNot { hideShorts && (it is FeedItem.Shorts || it is FeedItem.Video && it.short) }
+                        when (val content = state.content) {
+                            is HomeContent.Empty -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
+                                EmptyHome(content, showTools = !searchOpen && !catalogMode, wide = width >= 528,
+                                    onAction = pageAction, showMessage = !catalogMode)
                             }
-                            Box(Modifier.background(DesignTokens.Background)) { HomeTopBar(onAction) }
-                        }
-                        is HomeContent.Feed -> Box(Modifier.fillMaxSize()) {
-                            // Pull moves the feed rows only; the chrome stack keeps its place.
-                            Column(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
-                                if (content.refreshFailed) Box(Modifier.graphicsLayer { translationY = (96f + chipExtraHeight.value - chromeTravel * chromeOffsetState.value) * density }) {
-                                RetryRow(stringResource(R.string.ui_couldn_t_refresh_try_again)) { onAction(HomeAction.Refresh) }
+                            HomeContent.Failed -> Box(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
+                                if (state.verification != null) VerificationCard(
+                                    state.verification,
+                                    onVerify = { pageAction(HomeAction.Navigate(HomeNavigationRequest.OpenVerification(state.verification!!.challengeUrl))) },
+                                    onDismiss = { pageAction(HomeAction.DismissVerification) },
+                                    modifier = Modifier.testTag("home-verification"),
+                                ) else ErrorHome(pageAction)
                             }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(HomeLayout.columns(width)), state = grid,
-                                modifier = Modifier.fillMaxSize().testTag("home-feed"),
-                                contentPadding = PaddingValues(start = HomeLayout.outerPadding(width).dp, end = HomeLayout.outerPadding(width).dp, top = feedTopInset, bottom = 24.dp),
-                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.GridGap),
-                            ) {
-                                homeCards(visibleItems, currentWidth, state.live, onAction, postInteractions, onFiltered)
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    when (content.append) {
-                                        AppendState.Loading -> Box(Modifier.fillMaxWidth().padding(top = 80.dp, bottom = 12.dp), contentAlignment = Alignment.Center) { LoadingSpinner() }
-                                        AppendState.Failed -> RetryRow(stringResource(R.string.ui_something_went_wrong_tap_to_retry)) { onAction(HomeAction.LoadNext) }
-                                        AppendState.Idle -> if (content.page.nextKey != null && content.automaticPagingPaused) {
-                                            Box(Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("home-load-more"), contentAlignment = Alignment.Center) {
-                                                PillButton(stringResource(R.string.load_more)) { onAction(HomeAction.LoadNext) }
-                                            }
-                                        } else Spacer(Modifier.height(1.dp))
+                            HomeContent.Loading -> Box(Modifier.fillMaxSize()) {
+                                HomeSkeleton(width, feedTopInset)
+                            }
+                            is HomeContent.Feed -> Box(Modifier.fillMaxSize()) {
+                                // Pull moves the feed rows only; the chrome stack keeps its place.
+                                Column(Modifier.fillMaxSize().graphicsLayer { translationY = pullMotion.offset }) {
+                                    if (content.refreshFailed) Box(Modifier.graphicsLayer { translationY = (96f + chipExtraHeight.value - chromeTravel * chromeOffsetState.value) * density }) {
+                                    RetryRow(stringResource(R.string.ui_couldn_t_refresh_try_again)) { pageAction(HomeAction.Refresh) }
+                                }
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(HomeLayout.columns(width)), state = grid,
+                                    modifier = Modifier.fillMaxSize().testTag("home-feed"),
+                                    contentPadding = PaddingValues(start = HomeLayout.outerPadding(width).dp, end = HomeLayout.outerPadding(width).dp, top = feedTopInset, bottom = 24.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.GridGap),
+                                ) {
+                                    homeCards(visibleItems, currentWidth, state.live, pageAction, postInteractions, onFiltered)
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        when (content.append) {
+                                            AppendState.Loading -> Box(Modifier.fillMaxWidth().padding(top = 80.dp, bottom = 12.dp), contentAlignment = Alignment.Center) { LoadingSpinner() }
+                                            AppendState.Failed -> RetryRow(stringResource(R.string.ui_something_went_wrong_tap_to_retry)) { pageAction(HomeAction.LoadNext) }
+                                            AppendState.Idle -> if (content.page.nextKey != null && content.automaticPagingPaused) {
+                                                Box(Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("home-load-more"), contentAlignment = Alignment.Center) {
+                                                    PillButton(stringResource(R.string.load_more)) { pageAction(HomeAction.LoadNext) }
+                                                }
+                                            } else Spacer(Modifier.height(1.dp))
+                                        }
                                     }
                                 }
+                                }
                             }
-                            }
-                            Box(Modifier.graphicsLayer { translationY = (48f - chromeTravel * chromeOffsetState.value) * density }.background(DesignTokens.Background)) { ChipStrip(state.selectedChip, state.chips, content.page.catalog != null, onAction) }
-                            Box(Modifier.graphicsLayer { translationY = -48f * chromeOffsetState.value * density }.background(DesignTokens.Background)) { HomeTopBar(onAction) }
                         }
+                    }
+                    if (feed != null || state.content == HomeContent.Loading) {
+                        Box(Modifier.graphicsLayer { translationY = (48f - chromeTravel * chromeOffsetState.value) * density }.background(DesignTokens.Background)) {
+                            ChipStrip(state.selectedChip, state.chips, catalogMode || feed?.page?.catalog != null, onAction, swipeTabs)
+                        }
+                        Box(Modifier.graphicsLayer { translationY = -48f * chromeOffsetState.value * density }.background(DesignTokens.Background)) { HomeTopBar(onAction) }
                     }
                     val isFeed = state.content is HomeContent.Feed
                     PullRefreshIndicator(pullMotion, "home-refresh-indicator", anchorDpProvider = {
@@ -355,7 +372,7 @@ private fun HomeTopBar(onAction: (HomeAction) -> Unit) {
 }
 
 @Composable
-private fun ChipStrip(selected: String, chips: List<String>, catalog: Boolean, onAction: (HomeAction) -> Unit) {
+private fun ChipStrip(selected: String, chips: List<String>, catalog: Boolean, onAction: (HomeAction) -> Unit, swipeTabs: SwipeTabsState<String>) {
     val extraHeight = with(LocalDensity.current) { (20.sp.toDp() - 20.dp).coerceAtLeast(0.dp) }
     LazyRow(Modifier.fillMaxWidth().height(48.dp + extraHeight).testTag("home-chips"), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
@@ -368,7 +385,8 @@ private fun ChipStrip(selected: String, chips: List<String>, catalog: Boolean, o
             }
         }
         items(chips) { chip ->
-            Box(Modifier.widthIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(if (chip == selected) DesignTokens.Ink else DesignTokens.Surface)
+            val fraction = swipeTabs.fraction(chip)
+            Box(Modifier.widthIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(lerpColor(DesignTokens.Surface, DesignTokens.Ink, fraction))
                 .selectable(chip == selected, role = Role.Tab) { onAction(HomeAction.SelectChip(chip)) }.padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center) {
                 val labelResource = if (catalog) when (HomeCatalog.forFilter(chip)) {
@@ -388,7 +406,7 @@ private fun ChipStrip(selected: String, chips: List<String>, catalog: Boolean, o
                     else -> null
                 }
                 val label = labelResource?.let { stringResource(it) } ?: chip
-                AppText(label, size = 14, line = 20, weight = FontWeight.Medium, color = if (chip == selected) DesignTokens.Background else DesignTokens.Ink)
+                AppText(label, size = 14, line = 20, weight = FontWeight.Medium, color = lerpColor(DesignTokens.Ink, DesignTokens.Background, fraction))
             }
         }
     }

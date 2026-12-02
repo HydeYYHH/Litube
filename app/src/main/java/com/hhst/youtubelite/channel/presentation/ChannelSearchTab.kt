@@ -20,8 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -52,9 +55,10 @@ internal fun ChannelSearchTab(page: ChannelPage, width: Float, height: Float, li
     canPage: Boolean = false,
     append: AppendState = AppendState.Idle,
     subscribePending: Boolean = false,
+    active: Boolean = true,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
-    val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val policy by KeywordFilters.state.collectAsState()
     val submit = { keyboard?.hide(); onAction(ChannelAction.SubmitSearch) }
     val videos = remember(page.videos, submitted, results) {
@@ -91,22 +95,29 @@ internal fun ChannelSearchTab(page: ChannelPage, width: Float, height: Float, li
         }
     }
     ObserveChannelPagination(listState, canPage, append) { onAction(ChannelAction.LoadSearchNext) }
-    LaunchedEffect(Unit) {
-        if (submitted.isBlank()) focus.requestFocus()
-    }
     var appliedQuery by remember { mutableStateOf(submitted) }
     LaunchedEffect(submitted) {
         if (submitted != appliedQuery) { appliedQuery = submitted; listState.scrollToItem(1) }
     }
     LazyColumn(Modifier.fillMaxSize().testTag("channel-search-list"), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { ChannelHeader(page, width, onAction, subscribePending) }
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Search, onAction) }
         item {
+            val focus = remember { FocusRequester() }
+            var positioned by remember { mutableStateOf(false) }
+            var focused by remember { mutableStateOf(false) }
+            LaunchedEffect(active, positioned, submitted.isBlank()) {
+                if (active && positioned && submitted.isBlank()) focus.requestFocus()
+                else if (!active && focused) {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                }
+            }
             Column(Modifier.fillMaxWidth().testTag("channel-search-form")) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = if (width < 300) 8.dp else 12.dp, vertical = 12.dp)
                     .heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(query, { onAction(ChannelAction.QueryChanged(it)) },
-                        Modifier.weight(1f).focusRequester(focus).testTag("channel-search-input"),
+                        Modifier.weight(1f).focusRequester(focus)
+                            .onGloballyPositioned { positioned = true }
+                            .onFocusChanged { focused = it.isFocused }.testTag("channel-search-input"),
                         textStyle = DesignTokens.text(15, 20), singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { submit() }),

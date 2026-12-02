@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,8 +35,6 @@ import com.hhst.youtubelite.home.presentation.LoadingSpinner
 import com.hhst.youtubelite.home.presentation.PillButton
 import com.hhst.youtubelite.library.domain.*
 import com.hhst.youtubelite.ui.components.MainNavigationBar
-import com.hhst.youtubelite.ui.components.MainTab
-import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.design.*
 import com.hhst.youtubelite.ui.design.CollapsingAppBar
 import com.hhst.youtubelite.ui.design.LitubeBrand
@@ -47,10 +44,7 @@ import com.hhst.youtubelite.ui.design.rememberAppBarCollapseState
 fun YouScreen(state: LibraryUiState, onAction: (LibraryAction) -> Unit, modifier: Modifier = Modifier,
     notificationCount: Long? = null, onNotifications: (() -> Unit)? = null) {
     val appBar = rememberAppBarCollapseState(enabled = state.overlay == LibraryOverlay.None && state.content is LibraryContent.Ready)
-    BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("you-screen")
-        .mainTabSwipe(MainTab.You, state.signedIn, enabled = state.overlay == LibraryOverlay.None) {
-            onAction(LibraryAction.Destination(it))
-        }.nestedScroll(appBar.connection)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("you-screen").nestedScroll(appBar.connection)) {
         val width = maxWidth.value
         val listState = rememberLibraryListState()
         Column(Modifier.fillMaxSize().then(if (state.overlay != LibraryOverlay.None) Modifier.clearAndSetSemantics {} else Modifier)) {

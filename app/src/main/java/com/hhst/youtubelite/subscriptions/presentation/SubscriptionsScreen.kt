@@ -1,5 +1,10 @@
 package com.hhst.youtubelite.subscriptions.presentation
 
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.ui.components.SwipeTabContent
+import com.hhst.youtubelite.ui.components.SwipeTabsState
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +30,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -65,7 +71,6 @@ import com.hhst.youtubelite.library.presentation.LibraryMessageCard
 import com.hhst.youtubelite.library.presentation.SubscriptionsSkeleton
 import com.hhst.youtubelite.subscriptions.domain.*
 import com.hhst.youtubelite.ui.components.MainNavigationBar
-import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.components.MainTab
 import com.hhst.youtubelite.ui.design.*
 import com.hhst.youtubelite.ui.design.AppMotion
@@ -95,22 +100,23 @@ fun SubscriptionsScreen(state: SubscriptionsUiState, onAction: (SubscriptionsAct
             overlay = (state.overlay as? SubscriptionsOverlay.Menu)?.takeUnless { menu -> items.orEmpty().none { it.id == menu.videoId } }
                 ?: state.overlay.takeUnless { it is SubscriptionsOverlay.Menu } ?: SubscriptionsOverlay.None)
     }
-    SubscriptionsPageContent(visible, onAction, modifier)
+    key(filters.revision) { SubscriptionsPageContent(visible, onAction, modifier) }
 }
 
 @Composable
 private fun SubscriptionsPageContent(state: SubscriptionsUiState, onAction: (SubscriptionsAction) -> Unit, modifier: Modifier) {
-    BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("subscriptions-screen")
-        .mainTabSwipe(MainTab.Subscriptions, state.signedIn, enabled = state.overlay == SubscriptionsOverlay.None) {
-            onAction(SubscriptionsAction.Destination(it))
-        }) {
+    val mediaSession by MediaSession.changes.collectAsState()
+    val swipeTabs = rememberSwipeTabsState(state.chips, state.selectedChip)
+    BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("subscriptions-screen")) {
         val width = maxWidth.value
-        val gridState = rememberLazyGridState()
+        val grids = (state.chips + state.selectedChip).distinct().associateWith { chip ->
+            key(mediaSession.generation, state.selectedChannel?.channelId, chip) { rememberLazyGridState() }
+        }
+        val gridState = grids.getValue(state.selectedChip)
         val channelListState = rememberLazyListState()
         val channelStripState = rememberLazyListState()
         var headerHidden by rememberSaveable { mutableStateOf(false) }
         var displayedChannel by rememberSaveable { mutableStateOf(state.selectedChannel?.channelId) }
-        var displayedChip by rememberSaveable { mutableStateOf(state.selectedChip) }
         val headerFraction by animateFloatAsState(if (headerHidden) 0f else 1f,
             AppMotion.scrollResponse(LocalMotionScale.current), label = "subscriptions-header")
         val headerScroll = remember(gridState) { object : NestedScrollConnection {
@@ -146,13 +152,12 @@ private fun SubscriptionsPageContent(state: SubscriptionsUiState, onAction: (Sub
             val index = (state.channels as? SubscriptionsChannels.Ready)?.channels?.indexOfFirst { it.channelId == id } ?: -1
             if (index >= 0) channelStripState.animateScrollToItem((index - 1).coerceAtLeast(0))
         }
-        LaunchedEffect(state.selectedChannel?.channelId, state.selectedChip) {
-            if (displayedChannel != state.selectedChannel?.channelId || displayedChip != state.selectedChip) {
+        LaunchedEffect(state.selectedChannel?.channelId) {
+            if (displayedChannel != state.selectedChannel?.channelId) {
                 gridState.scrollToItem(0)
                 headerHidden = false
             }
             displayedChannel = state.selectedChannel?.channelId
-            displayedChip = state.selectedChip
         }
         val showingChannels = state.overlay == SubscriptionsOverlay.Channels
         Column(Modifier.fillMaxSize().then(if (state.overlay != SubscriptionsOverlay.None && !showingChannels) Modifier.clearAndSetSemantics {} else Modifier)) {
@@ -184,7 +189,7 @@ private fun SubscriptionsPageContent(state: SubscriptionsUiState, onAction: (Sub
                             if (state.signedIn) {
                                 ChannelAvatarStrip(state.channels, state.selectedChannel?.channelId, channelStripState, onAction)
                                 val selectedChannel = state.selectedChannel
-                                if (selectedChannel == null) SubscriptionsChipStrip(state.selectedChip, state.chips, onAction)
+                                if (selectedChannel == null) SubscriptionsChipStrip(state.selectedChip, state.chips, onAction, swipeTabs)
                                 else Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                                     horizontalArrangement = Arrangement.End) {
                                     Row(Modifier.clip(RoundedCornerShape(24.dp)).background(DesignTokens.Surface)
@@ -197,24 +202,42 @@ private fun SubscriptionsPageContent(state: SubscriptionsUiState, onAction: (Sub
                                 }
                             }
                         }
-                        RefreshableContent(value = state, refreshing = state.refreshing,
-                            onRefresh = { onAction(SubscriptionsAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(headerScroll),
-                            enabled = state.signedIn && state.overlay == SubscriptionsOverlay.None && state.content != SubscriptionsContent.Loading,
-                            contentKey = Triple(state.signedIn, state.selectedChannel?.channelId, state.selectedChip), tag = "subscriptions-refresh", retainContentInState = true,
-                            canPull = { !gridState.canScrollBackward }) { state ->
-                            val verification = state.verification
-                            when (val content = state.content) {
-                            SubscriptionsContent.Loading -> SubscriptionsSkeleton("subscriptions-skeleton", width)
-                            SubscriptionsContent.Failed -> if (verification != null) VerificationCard(
-                                verification,
-                                onVerify = { onAction(SubscriptionsAction.OpenVerification(verification.challengeUrl)) },
-                                onDismiss = { onAction(SubscriptionsAction.DismissVerification) },
-                                modifier = Modifier.testTag("subscriptions-verification"),
-                            ) else SubscriptionsError { onAction(SubscriptionsAction.Retry) }
-                            is SubscriptionsContent.SignedOut -> LibraryMessageCard(
-                                content.prompt.title, content.prompt.message, "subscriptions-signed-out",
-                            ) { PillButton(content.prompt.action) { onAction(SubscriptionsAction.SignIn) } }
-                            is SubscriptionsContent.Feed -> SubscriptionsFeed(content, width, gridState, state.verification, state.refreshing, onAction)
+                        SwipeTabContent(
+                            tabs = state.chips,
+                            selected = state.selectedChip,
+                            state = state,
+                            onSelect = { onAction(SubscriptionsAction.SelectChip(it)) },
+                            emptyState = { state.copy(selectedChip = it, content = SubscriptionsContent.Loading) },
+                            retainContent = { current, previous ->
+                                if (current.content == SubscriptionsContent.Loading && previous.content is SubscriptionsContent.Feed)
+                                    current.copy(content = previous.content) else current
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            enabled = state.signedIn && state.selectedChannel == null && state.overlay == SubscriptionsOverlay.None,
+                            resetKey = state.selectedChannel?.channelId to mediaSession.generation,
+                            swipeState = swipeTabs,
+                        ) { state, active ->
+                            val pageAction: (SubscriptionsAction) -> Unit = { if (active) onAction(it) }
+                            val gridState = grids.getValue(state.selectedChip)
+                            RefreshableContent(value = state, refreshing = state.refreshing,
+                                onRefresh = { pageAction(SubscriptionsAction.Retry) }, modifier = Modifier.fillMaxSize().nestedScroll(headerScroll),
+                                enabled = state.signedIn && state.overlay == SubscriptionsOverlay.None && state.content != SubscriptionsContent.Loading,
+                                contentKey = Triple(state.signedIn, state.selectedChannel?.channelId, state.selectedChip), tag = "subscriptions-refresh", retainContentInState = true,
+                                canPull = { !gridState.canScrollBackward }) { state ->
+                                val verification = state.verification
+                                when (val content = state.content) {
+                                SubscriptionsContent.Loading -> SubscriptionsSkeleton("subscriptions-skeleton", width)
+                                SubscriptionsContent.Failed -> if (verification != null) VerificationCard(
+                                    verification,
+                                    onVerify = { pageAction(SubscriptionsAction.OpenVerification(verification.challengeUrl)) },
+                                    onDismiss = { pageAction(SubscriptionsAction.DismissVerification) },
+                                    modifier = Modifier.testTag("subscriptions-verification"),
+                                ) else SubscriptionsError { pageAction(SubscriptionsAction.Retry) }
+                                is SubscriptionsContent.SignedOut -> LibraryMessageCard(
+                                    content.prompt.title, content.prompt.message, "subscriptions-signed-out",
+                                ) { PillButton(content.prompt.action) { pageAction(SubscriptionsAction.SignIn) } }
+                                is SubscriptionsContent.Feed -> SubscriptionsFeed(content, width, gridState, state.verification, state.refreshing, pageAction)
+                                }
                             }
                         }
                     }
@@ -241,16 +264,17 @@ private fun SubscriptionsTopBar(width: Float, selectedChannel: Boolean, onAction
 }
 
 @Composable
-private fun SubscriptionsChipStrip(selected: SubscriptionsChip, chips: List<SubscriptionsChip>, onAction: (SubscriptionsAction) -> Unit) {
+private fun SubscriptionsChipStrip(selected: SubscriptionsChip, chips: List<SubscriptionsChip>, onAction: (SubscriptionsAction) -> Unit, swipeTabs: SwipeTabsState<SubscriptionsChip>) {
     LazyRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("subscriptions-chips"), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
         listItems(chips) { chip ->
+            val fraction = swipeTabs.fraction(chip)
             Box(Modifier.widthIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                .background(if (chip == selected) DesignTokens.Ink else DesignTokens.Surface)
+                .background(lerpColor(DesignTokens.Surface, DesignTokens.Ink, fraction))
                 .clickable(role = Role.Tab) { onAction(SubscriptionsAction.SelectChip(chip)) }
                 .padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                 AppText(stringResource(chip.labelResource), size = 14, line = 20, weight = FontWeight.Medium,
-                    color = if (chip == selected) DesignTokens.Background else DesignTokens.Ink)
+                    color = lerpColor(DesignTokens.Ink, DesignTokens.Background, fraction))
             }
         }
     }

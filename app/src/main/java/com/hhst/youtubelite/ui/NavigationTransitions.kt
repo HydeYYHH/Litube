@@ -19,7 +19,6 @@ import com.hhst.youtubelite.downloader.ui.DownloadSheetActivity
 import com.hhst.youtubelite.music.MusicPlayerActivity
 import com.hhst.youtubelite.navigation.WatchTransition
 import com.hhst.youtubelite.ui.design.AppMotion
-import com.hhst.youtubelite.ui.components.MainTabs
 import com.hhst.youtubelite.ui.design.motionDuration
 import com.hhst.youtubelite.ui.design.readMotionScale
 import com.hhst.youtubelite.watch.WatchActivity
@@ -40,13 +39,12 @@ internal object NavigationTransitions {
         val instant = intent.getBooleanExtra(WatchTransition.INSTANT, false)
         val tab = intent.getBooleanExtra(NativeActivity.EXTRA_TAB_NAVIGATION, false)
         return when {
-            sheet || instant || intent.getBooleanExtra(MainTabs.EXTRA_INTERACTIVE_TAB, false) || !motionEnabled(activity) -> 0 to 0
+            sheet || instant || tab || !motionEnabled(activity) -> 0 to 0
             watch || musicPlayer -> if (intent.hasExtra(WatchTransition.ORIGIN)) {
                 0 to 0
             } else {
                 R.anim.navigation_player_enter to R.anim.navigation_player_hold
             }
-            tab -> NativeActivity.tabAnimations(intent.getBooleanExtra(NativeActivity.EXTRA_TAB_BACKWARD, false), rtl(activity))
             rtl(activity) -> R.anim.navigation_detail_enter_rtl to R.anim.navigation_detail_exit_rtl
             else -> R.anim.navigation_detail_enter to R.anim.navigation_detail_exit
         }
@@ -67,15 +65,12 @@ internal object NavigationTransitions {
     fun pageCloseAnimation(
         activity: Activity,
         isTab: Boolean,
-        tabBackwards: Boolean,
         instant: Boolean,
         suppressed: Boolean = false,
     ): Pair<Int, Int>? {
         if (suppressed || activity.isTaskRoot) return null
-        if (!motionEnabled(activity) || instant) return 0 to 0
-        return if (isTab) {
-            NativeActivity.tabAnimations(!tabBackwards, rtl(activity))
-        } else if (rtl(activity)) {
+        if (!motionEnabled(activity) || instant || isTab) return 0 to 0
+        return if (rtl(activity)) {
             R.anim.navigation_detail_return_rtl to R.anim.navigation_detail_close_rtl
         } else {
             R.anim.navigation_detail_return to R.anim.navigation_detail_close
@@ -103,15 +98,14 @@ internal object NavigationTransitions {
     fun finishPage(
         activity: Activity,
         isTab: Boolean,
-        tabBackwards: Boolean,
         instant: Boolean,
         suppressed: Boolean = false,
         superFinish: () -> Unit,
     ) {
         val legacyAnimation = if (Build.VERSION.SDK_INT < 34) {
-            pageCloseAnimation(activity, isTab, tabBackwards, instant, suppressed)
+            pageCloseAnimation(activity, isTab, instant, suppressed)
         } else null
-        applyPageCloseOverride(activity, instant, suppressed)
+        applyPageCloseOverride(activity, instant || isTab, suppressed)
         superFinish()
         if (legacyAnimation != null) {
             activity.overridePendingTransition(legacyAnimation.first, legacyAnimation.second)

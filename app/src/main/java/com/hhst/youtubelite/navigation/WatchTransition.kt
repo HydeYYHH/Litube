@@ -21,6 +21,7 @@ import com.hhst.youtubelite.watch.WatchActivity
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,6 +68,27 @@ internal object WatchTransition {
         miniBounds = bounds
     }
     private var browseActivity = WeakReference<Activity>(null)
+    private var miniDisplay: CompletableDeferred<Unit>? = null
+
+    fun prepareMiniDisplay(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also {
+        miniDisplay?.cancel()
+        miniDisplay = it
+    }
+
+    fun onMiniReady(activity: Activity) {
+        if (browseActivity.get() === activity) miniDisplay?.complete(Unit)
+    }
+
+    suspend fun awaitMiniDisplay(ready: CompletableDeferred<Unit>) {
+        try {
+            ready.await()
+            browseActivity.get()?.let { awaitWindowFrame(it.window.decorView) }
+        } finally {
+            if (miniDisplay === ready) miniDisplay = null
+            ready.cancel()
+        }
+    }
+
     var capturingBackdrop = false
         private set
 
@@ -106,6 +128,10 @@ internal object WatchTransition {
         if (restoringMini?.source?.get() !== activity) return
         restoringMini = null
         activity.window.decorView.invalidate()
+    }
+
+    fun completeMiniRestore(intent: Intent) {
+        miniRestoreFrame(intent)?.source?.get()?.let(::clearMiniRestore)
     }
 
     fun browseResumed(activity: Activity) {

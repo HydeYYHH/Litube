@@ -28,7 +28,8 @@ data class MusicState(val tab: MusicTab = MusicTab.Home, val request: MusicReque
     val appending: Boolean = false, val appendFailed: Boolean = false, val commandPending: Boolean = false,
     val depth: Int = 0, val appendingPage: Boolean = false, val pageAppendFailed: Boolean = false,
     val appendingSections: Set<Int> = emptySet(), val failedSections: Set<Int> = emptySet(),
-    val filterId: String? = null, val pendingCommandKey: String? = null, val playbackPending: Boolean = false) {
+    val filterId: String? = null, val pendingCommandKey: String? = null, val playbackPending: Boolean = false,
+    val navigationFilters: List<MusicCommand> = emptyList()) {
     val isRootTab: Boolean
         get() = depth == 0 && request.params == null && MusicTab.entries.any { it.browseId == request.browseId }
 }
@@ -67,6 +68,7 @@ class MusicViewModel(
     private val tabs = mutableMapOf<MusicTab, MusicState>()
     private val tabLoadedAtMs = mutableMapOf<MusicTab, Long>()
     private var cachedFilters: List<MusicCommand> = emptyList()
+    private var navigationFilters: List<MusicCommand> = emptyList()
     private var lastLoadedAtMs = 0L
     private var read: Job? = null
     private var snapshotJob: Job? = null
@@ -96,7 +98,8 @@ class MusicViewModel(
             tabs.remove(tab)
             tabLoadedAtMs.remove(tab)
         }
-        _state.value = cached?.copy(depth = 0) ?: MusicState(tab, MusicRequest(tab.browseId))
+        _state.value = (cached?.copy(depth = 0) ?: MusicState(tab, MusicRequest(tab.browseId)))
+            .copy(navigationFilters = navigationFilters)
         cachedFilters = cached?.page?.filters.orEmpty()
         persist()
         if (state.value.page == null) refresh()
@@ -107,7 +110,7 @@ class MusicViewModel(
         stack.addLast(state.value.resting())
         cancelReads()
         cachedFilters = emptyList()
-        _state.value = MusicState(state.value.tab, request, depth = stack.size)
+        _state.value = MusicState(state.value.tab, request, depth = stack.size, navigationFilters = navigationFilters)
         persist()
         refresh()
     }
@@ -116,7 +119,7 @@ class MusicViewModel(
         val previous = stack.removeLastOrNull() ?: return false
         cancelReads()
         cachedFilters = previous.page?.filters.orEmpty()
-        _state.value = previous.resting()
+        _state.value = previous.resting().copy(navigationFilters = navigationFilters)
         persist()
         if (previous.page == null) refresh()
         return true
@@ -149,15 +152,27 @@ class MusicViewModel(
     }
 
     fun filter(key: String) {
+        val current = state.value
+        val switchHome = current.isRootTab && current.tab != MusicTab.Home &&
+            navigationFilters.any { it.key == key || it.selectionId == key }
+        val source = if (switchHome) tabs[MusicTab.Home] ?: MusicState(MusicTab.Home, MusicRequest(MusicTab.Home.browseId)) else current
+        val filters = if (source.isRootTab && source.tab == MusicTab.Home) {
+            navigationFilters.ifEmpty { source.page?.filters.orEmpty().ifEmpty { cachedFilters } }
+        } else source.page?.filters.orEmpty().ifEmpty { cachedFilters }
+        val option = filters.firstOrNull { it.key == key || it.selectionId == key } ?: MusicCommand("", key)
         cancelReads()
-        val filters = state.value.page?.filters.orEmpty().ifEmpty { cachedFilters }
-        val option = filters.firstOrNull { it.key == key } ?: MusicCommand("", key)
-        _state.update { it.copy(filterId = option.selectionId, page = null) }
+        if (switchHome) {
+            tabs[current.tab] = current.resting()
+            stack.clear()
+            _state.value = source.resting().copy(filterId = option.selectionId, page = null, depth = 0, navigationFilters = navigationFilters)
+        } else _state.update { it.copy(filterId = option.selectionId, page = null) }
+        cachedFilters = filters
         persist()
         load { selectedPage(option, filters) }
     }
 
     fun clearFilter() {
+        if (state.value.isRootTab && state.value.tab != MusicTab.Home) tab(MusicTab.Home)
         cancelReads()
         _state.update { it.copy(filterId = null, page = null) }
         persist()
@@ -219,7 +234,13 @@ class MusicViewModel(
                     if (page.filters.isNotEmpty()) cachedFilters = page.filters
                     _state.update { current ->
                         if (current.isRootTab) tabLoadedAtMs[current.tab] = loadedAt
-                        current.copy(page = page, loading = false, failed = false,
+                        if (current.isRootTab && current.tab == MusicTab.Home) {
+                            navigationFilters = if (navigationFilters.isEmpty()) page.filters
+                            else navigationFilters.map { original ->
+                                page.filters.firstOrNull { it.selectionId == original.selectionId }?.copy(title = original.title) ?: original
+                            }
+                        }
+                        current.copy(page = page, loading = false, failed = false, navigationFilters = navigationFilters,
                             filterId = current.filterId?.takeIf { filter -> page.filters.any { it.selectionId == filter && it.selected } })
                     }
                     persist()
@@ -423,6 +444,7 @@ class MusicViewModel(
         tabs.clear()
         tabLoadedAtMs.clear()
         cachedFilters = emptyList()
+        navigationFilters = emptyList()
         lastLoadedAtMs = 0L
         stack.clear()
         _state.value = MusicState(state.value.tab, MusicRequest(state.value.tab.browseId))

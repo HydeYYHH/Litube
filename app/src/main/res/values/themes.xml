@@ -55,6 +55,9 @@
 
     <!-- windowDisablePreview: a theme-only preview would insert a white frame before our first draw. -->
     <style name="Theme.App.Watch" parent="Theme.App.Home">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowDisablePreview">true</item>
     </style>
 </resources>

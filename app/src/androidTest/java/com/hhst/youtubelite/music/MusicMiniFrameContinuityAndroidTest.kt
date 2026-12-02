@@ -99,7 +99,7 @@ class MusicMiniFrameContinuityAndroidTest {
         checkArtwork(paused = true, action = CollapseAction.Back, wideBitmap = true)
     @Test fun videoThenSongDoesNotLeaveTheCoverInTheVideoDockShape() =
         checkArtwork(paused = false, action = CollapseAction.HeldDrag, wideBitmap = true, videoBeforeSong = true)
-    @Test fun heldCoverProgressivelyRevealsTheActualBrowsePageBeforeRelease() =
+    @Test fun heldCoverShowsTheActualBrowsePageWithoutAPlayerPageGhost() =
         checkArtwork(paused = false, action = CollapseAction.HeldDrag, checkBackdrop = true)
 
     private fun awaitPresentedVideo(fixture: OfflineWatchFixture, activity: MusicPlayerActivity, label: String) {
@@ -397,7 +397,7 @@ class MusicMiniFrameContinuityAndroidTest {
         }
         send(MotionEvent.ACTION_DOWN, center.x, center.y)
         SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 150L)
-        val travel = if (checkBackdrop) 600f else 250f
+        val travel = (if (checkBackdrop) 200f else 100f) * activity.resources.displayMetrics.density
         val reveal = mutableListOf<Double>()
         try {
             repeat(15) { step ->
@@ -425,8 +425,8 @@ class MusicMiniFrameContinuityAndroidTest {
                 .put("magentaMarkerContrast", JSONArray(reveal)).put("fingerStillDownDuringScreenshots", true)
                 .put("source", "PageMotionAnchor on actual Home window").toString())
             assertEquals(2, reveal.size)
-            assertTrue("Actual browse marker must become visible before releasing", reveal.last() >= 50)
-            assertTrue("The actual browse page must progressively reveal as cover moves", reveal.last() - reveal.first() >= 20)
+            assertTrue("The actual browse page must be fully visible throughout the drag", reveal.all { it >= 180 })
+            assertTrue("The old player page must not fade over the browse page", kotlin.math.abs(reveal.last() - reveal.first()) <= 15)
         }
     }
 

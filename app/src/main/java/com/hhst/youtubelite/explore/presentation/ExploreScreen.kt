@@ -1,5 +1,10 @@
 package com.hhst.youtubelite.explore.presentation
 
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.ui.components.SwipeTabContent
+import com.hhst.youtubelite.ui.components.SwipeTabsState
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -77,7 +82,10 @@ import com.hhst.youtubelite.watch.domain.toProvisional
 
 @Composable
 fun ExploreScreen(state: ExploreUiState, onAction: (ExploreAction) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val appBar = rememberAppBarCollapseState(state.category, enabled = state.content is ExploreContent.Ready)
+    val mediaSession by MediaSession.changes.collectAsState()
+    val policy by KeywordFilters.state.collectAsState()
+    val swipeTabs = rememberSwipeTabsState(ExploreCategory.entries, state.category)
+    val appBar = rememberAppBarCollapseState()
     BoxWithConstraints(modifier.fillMaxSize().background(DesignTokens.Background).testTag("explore-screen").nestedScroll(appBar.connection)) {
         val width = maxWidth.value
         // Scroll positions are retained per category (and per shelf) across tab switches and configuration rebuilds (saved via savers, not plain remember).
@@ -93,28 +101,44 @@ Row(Modifier.fillMaxWidth().heightIn(min = DesignTokens.TopBarHeight).testTag("e
             }
 
             }
-            CategoryChips(state.category, onAction)
-            RefreshableContent(value = state, refreshing = state.content == ExploreContent.Loading,
-                    onRefresh = { onAction(ExploreAction.Retry) }, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    enabled = true, contentKey = state.category, tag = "explore-refresh",
-                    canPull = { if ((state.content as? ExploreContent.Ready)?.page?.sections?.isNotEmpty() == true)
-                        columnStates[state.category]?.canScrollBackward != true
-                        else gridStates[state.category]?.canScrollBackward != true }) { state ->
-                when (val content = state.content) {
-                    ExploreContent.Loading -> ExploreSkeleton(width)
-                    ExploreContent.Failed -> if (state.verification != null) VerificationCard(
-                        state.verification,
-                        onVerify = { onAction(ExploreAction.OpenVerification(state.verification!!.challengeUrl)) },
-                        onDismiss = { onAction(ExploreAction.DismissVerification) },
-                        modifier = Modifier.testTag("explore-verification"),
-                    ) else LibraryError("explore-error") { onAction(ExploreAction.Retry) }
-                    is ExploreContent.Ready -> if (content.page.sections.isNotEmpty())
-                        SectionedContainer(state.category, content, width,
-                            columnStates.getOrPut(state.category) { LazyListState() },
-                            { index -> shelfStates.getOrPut("${state.category.name}:$index") { LazyListState() } },
-                            onAction)
-                    else CategoryContainer(content, width,
-                        gridStates.getOrPut(state.category) { LazyGridState() }, onAction)
+            CategoryChips(state.category, onAction, swipeTabs)
+            SwipeTabContent(
+                tabs = ExploreCategory.entries,
+                selected = state.category,
+                state = state,
+                onSelect = { onAction(ExploreAction.SelectCategory(it)) },
+                emptyState = { state.copy(category = it, content = ExploreContent.Loading) },
+                retainContent = { current, previous ->
+                    if (current.content == ExploreContent.Loading && previous.content is ExploreContent.Ready)
+                        current.copy(content = previous.content) else current
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                resetKey = mediaSession.generation to policy.revision,
+                swipeState = swipeTabs,
+            ) { state, active ->
+                val pageAction: (ExploreAction) -> Unit = { if (active) onAction(it) }
+                RefreshableContent(value = state, refreshing = state.content == ExploreContent.Loading,
+                        onRefresh = { pageAction(ExploreAction.Retry) }, modifier = Modifier.fillMaxSize(),
+                        enabled = true, contentKey = state.category, tag = "explore-refresh",
+                        canPull = { if ((state.content as? ExploreContent.Ready)?.page?.sections?.isNotEmpty() == true)
+                            columnStates[state.category]?.canScrollBackward != true
+                            else gridStates[state.category]?.canScrollBackward != true }) { state ->
+                    when (val content = state.content) {
+                        ExploreContent.Loading -> ExploreSkeleton(width)
+                        ExploreContent.Failed -> if (state.verification != null) VerificationCard(
+                            state.verification,
+                            onVerify = { pageAction(ExploreAction.OpenVerification(state.verification!!.challengeUrl)) },
+                            onDismiss = { pageAction(ExploreAction.DismissVerification) },
+                            modifier = Modifier.testTag("explore-verification"),
+                        ) else LibraryError("explore-error") { pageAction(ExploreAction.Retry) }
+                        is ExploreContent.Ready -> if (content.page.sections.isNotEmpty())
+                            SectionedContainer(state.category, content, width,
+                                columnStates.getOrPut(state.category) { LazyListState() },
+                                { index -> shelfStates.getOrPut("${state.category.name}:$index") { LazyListState() } },
+                                pageAction)
+                        else CategoryContainer(content, width,
+                            gridStates.getOrPut(state.category) { LazyGridState() }, pageAction)
+                    }
                 }
             }
         }
@@ -182,17 +206,18 @@ private fun ExploreSkeleton(width: Float) {
 }
 
 @Composable
-private fun CategoryChips(selected: ExploreCategory, onAction: (ExploreAction) -> Unit) {
+private fun CategoryChips(selected: ExploreCategory, onAction: (ExploreAction) -> Unit, swipeTabs: SwipeTabsState<ExploreCategory>) {
     LazyRow(Modifier.fillMaxWidth().height(48.dp).testTag("explore-chips"), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
         listItems(ExploreCategory.entries) { category ->
+            val fraction = swipeTabs.fraction(category)
             Box(Modifier.clip(RoundedCornerShape(8.dp))
-                .background(if (category == selected) DesignTokens.Ink else DesignTokens.Surface)
+                .background(lerpColor(DesignTokens.Surface, DesignTokens.Ink, fraction))
                 .selectable(category == selected, role = Role.Tab) { onAction(ExploreAction.SelectCategory(category)) }
                 .testTag("explore-chip-${category.name}")
                 .padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                 AppText(stringResource(category.labelResource), size = 14, line = 20, weight = FontWeight.Medium,
-                    color = if (category == selected) DesignTokens.Background else DesignTokens.Ink)
+                    color = lerpColor(DesignTokens.Ink, DesignTokens.Background, fraction))
             }
         }
     }

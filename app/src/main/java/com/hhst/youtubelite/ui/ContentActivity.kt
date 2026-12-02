@@ -282,6 +282,7 @@ abstract class ContentActivity : NativeActivity(), FloatingWindowInsetsHost {
                                          },
                                         onReadyForDisplay = {
                                             miniWindowReady = true
+                                            WatchTransition.onMiniReady(this@ContentActivity)
                                             if (resumedDuringMiniRestore) {
                                                 WatchTransition.clearMiniRestore(this@ContentActivity)
                                                 resumedDuringMiniRestore = false

@@ -73,7 +73,7 @@ import com.hhst.youtubelite.player.PlayerUiState
 import com.hhst.youtubelite.ui.design.AppMotion
 import com.hhst.youtubelite.player.engine.PlaybackDiagnostics
 import com.hhst.youtubelite.ui.design.LocalMotionScale
-import com.hhst.youtubelite.ui.design.spatialReveal
+import com.hhst.youtubelite.ui.design.fadeContent
 import com.hhst.youtubelite.ui.design.motionDuration
 import com.hhst.youtubelite.ui.design.rememberHapticAction
 import com.hhst.youtubelite.ui.theme.ThemeMode
@@ -361,13 +361,13 @@ fun PlayerSurface(
                 onClose = { miniHandle?.dismiss?.invoke() ?: callbacks.onMiniClose() },
                 onRestore = callbacks::onMiniRestore,
                 onQueue = { sheet = PlayerSheet.Queue },
-                modifier = Modifier.spatialReveal { miniChromeReveal() },
+                modifier = Modifier.fadeContent { miniChromeReveal() },
             )
         } else {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .spatialReveal { if (miniTransition) 0f else chromeReveal() }
+                    .fadeContent { if (miniTransition) 0f else chromeReveal() }
                     .then(if (miniTransition) Modifier.clearAndSetSemantics {} else Modifier)
                     .playerGestures(
                         callbacks = rememberGestureCallbacks(
@@ -610,7 +610,7 @@ fun PlayerSurface(
             SubtitleCuesLayer(subtitleCuesState, showChrome = false,
                 style = state.subtitleStyle.copy(textScale = state.subtitleStyle.textScale * subtitleScale), bottomClearDp = 4f)
             MiniPlayerChrome(state = state.copy(mini = true, controlsVisible = true), onPlayPause = {}, onPrevious = {}, onNext = {},
-                onClose = {}, onRestore = {}, onQueue = {}, modifier = Modifier.spatialReveal { miniChromeReveal() })
+                onClose = {}, onRestore = {}, onQueue = {}, modifier = Modifier.fadeContent { miniChromeReveal() })
         }
 
         PlayerSheetHost(

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.SurfaceView
@@ -94,7 +93,6 @@ class MusicPlayerActivity : PlaybackActivity() {
     private var videoSurface: SurfaceView? = null
     private var restoreOrigin by mutableStateOf<Rect?>(null)
     private var restoreArtwork by mutableStateOf<Bitmap?>(null)
-    private var restoreBackdrop by mutableStateOf<Bitmap?>(null)
     private var restoreVersion by mutableIntStateOf(0)
     private var restorePictureReady = true
     private var restorePreDraw: ViewTreeObserver.OnPreDrawListener? = null
@@ -176,7 +174,7 @@ class MusicPlayerActivity : PlaybackActivity() {
             accountGeneration++
         }
 
-        setAppContent {
+        setAppContent(drawBackground = false) {
             val state by playerViewModel.uiState.collectAsStateWithLifecycle()
             val pip by inPip.collectAsStateWithLifecycle()
             val music = playerViewModel.musicPlayback?.state?.collectAsStateWithLifecycle()?.value
@@ -555,14 +553,16 @@ class MusicPlayerActivity : PlaybackActivity() {
                     onTranslateLyrics = onTranslateLyrics,
                     onMediaBoundsChanged = { mediaBounds = it },
                     onRestoreFramePositioned = { version ->
-                        if (version == restoreVersion) {
+                        if (version == restoreVersion && !restorePictureReady) {
                             restorePictureReady = true
                             window.decorView.invalidate()
+                            lifecycleScope.launch {
+                                if (awaitWindowFrame(window.decorView)) WatchTransition.completeMiniRestore(intent)
+                            }
                         }
                     },
                     initialMediaBounds = restoreOrigin,
                     initialMediaFrame = restoreArtwork,
-                    backdrop = restoreBackdrop,
                     predictiveProgress = predictiveProgress,
                     relatedEntryMenu = entryMenu,
                     onMinimizeComplete = { close(it) },
@@ -651,9 +651,13 @@ class MusicPlayerActivity : PlaybackActivity() {
                     if (bounds != null) WatchTransition.settleMiniAt(bounds)
                     else if (readMotionScale(contentResolver) > 0f) mediaBounds?.let(WatchTransition::beginMiniEntry)
                     instantFinish = true
+                    val miniDisplay = WatchTransition.prepareMiniDisplay()
                     playerViewModel.enterMiniPlayer()
-                    navigate?.invoke()
-                    finish()
+                    withTimeoutOrNull(1_500L) { WatchTransition.awaitMiniDisplay(miniDisplay) }
+                    if (!isFinishing && playerViewModel.uiState.value.let { it.videoId == id && it.mini }) {
+                        navigate?.invoke()
+                        finish()
+                    }
                 } else {
                     publishingMini = false
                     cancelCollapseCapture()
@@ -726,7 +730,6 @@ class MusicPlayerActivity : PlaybackActivity() {
         restoreArtwork = if (state.isMusicPlayer && !state.musicVideoView) {
             WatchTransition.musicCover(state.videoId, item?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: state.artwork.orEmpty())
         } else WatchTransition.miniRestoreFrame(intent)?.frame?.image
-        restoreBackdrop = WatchTransition.backdrop(intent)
         restoreVersion++
         awaitRestorePicture()
     }

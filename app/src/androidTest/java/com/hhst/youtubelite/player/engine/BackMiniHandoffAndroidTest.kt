@@ -298,7 +298,7 @@ class BackMiniHandoffAndroidTest {
                                 "surfaceSwitches" to fixture.engine.surfaceSwitchCount,
                             ))
                             target != null && !fixture.model.uiState.value.mini &&
-                                !oldSurface.isAttachedToWindow && coveredSourceDraws > 0
+                                coveredSourceDraws > 0
                         }
                     } catch (failure: AssertionError) {
                         throw AssertionError("The blocked-target source-cover transfer failed: $restoreEvidence", failure)
@@ -312,9 +312,8 @@ class BackMiniHandoffAndroidTest {
                         cover = requireNotNull(WatchTransition.miniRestoreFrame(home))
                         assertTrue("The source must remain started until the blocked target draws",
                             home.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-                        assertNull("The source must release its live SurfaceView", findSurface(home.window.decorView))
                     }
-                    // Read the source window buffer after its live surface is gone; a state-only assertion would miss the empty frame.
+                    // Read the source window buffer while the target is blocked; a state-only assertion would miss an empty frame.
                     val image = Bitmap.createBitmap(home.window.decorView.width, home.window.decorView.height, Bitmap.Config.ARGB_8888)
                     try {
                         val copied = CountDownLatch(1)
@@ -326,14 +325,14 @@ class BackMiniHandoffAndroidTest {
                         assertEquals(PixelCopy.SUCCESS, result)
                         val center = cover.bounds.center
                         val color = image.getPixel(center.x.toInt(), center.y.toInt())
-                        assertTrue("The detached source must still show its decoded blue picture: ${Integer.toHexString(color)}",
+                        assertTrue("The source must still show its decoded blue picture: ${Integer.toHexString(color)}",
                             Color.blue(color) > Color.red(color) + 80 && Color.blue(color) > Color.green(color) + 80)
                     } finally { image.recycle() }
                     fixture.instrumentation.runOnMainSync {
                         allowTargetDraw = true
                         target!!.window.decorView.postInvalidateOnAnimation()
                     }
-                    fixture.await { home.lifecycle.currentState == Lifecycle.State.CREATED &&
+                    fixture.await { !oldSurface.isAttachedToWindow &&
                         WatchTransition.miniRestoreFrame(home) == null &&
                         target?.let { findSurface(it.window.decorView) }?.let(fixture.model::hasRenderedFrame) == true }
                 } finally {

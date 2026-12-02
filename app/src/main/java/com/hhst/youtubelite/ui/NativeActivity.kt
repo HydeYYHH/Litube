@@ -47,16 +47,10 @@ import org.koin.core.context.GlobalContext
 abstract class NativeActivity : ComponentActivity() {
     companion object {
         internal const val EXTRA_TAB_NAVIGATION = "navigation_tab"
-        internal const val EXTRA_TAB_BACKWARD = "navigation_tab_backward"
-
-        internal fun tabAnimations(backwards: Boolean, rtl: Boolean): Pair<Int, Int> = if (backwards != rtl)
-            R.anim.navigation_tab_backward_enter to R.anim.navigation_tab_backward_exit
-        else R.anim.navigation_tab_forward_enter to R.anim.navigation_tab_forward_exit
     }
 
     private enum class NavigationAnimation { Detail, Tab, Instant }
     private var navigationAnimation = NavigationAnimation.Detail
-    private var navigationBackwards = false
     private var suppressCloseTransition = false
     private var navigationPip: PipAutoEnter.Handle? = null
     private var appearanceListener: (() -> Unit)? = null
@@ -95,14 +89,12 @@ abstract class NativeActivity : ComponentActivity() {
         navigationAnimation = NavigationAnimation.entries.firstOrNull {
             it.name == savedInstanceState?.getString("navigation_animation")
         } ?: animationFor(intent)
-        navigationBackwards = savedInstanceState?.getBoolean(EXTRA_TAB_BACKWARD) ?: intent.getBooleanExtra(EXTRA_TAB_BACKWARD, false)
         applyCloseTransition()
         NavigationTransitions.applyPageOpenOverride(this, intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("navigation_animation", navigationAnimation.name)
-        outState.putBoolean(EXTRA_TAB_BACKWARD, navigationBackwards)
         super.onSaveInstanceState(outState)
     }
 
@@ -110,7 +102,6 @@ abstract class NativeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         navigationAnimation = animationFor(intent)
-        navigationBackwards = intent.getBooleanExtra(EXTRA_TAB_BACKWARD, false)
         applyCloseTransition()
         NavigationTransitions.applyPageOpenOverride(this, intent)
     }
@@ -125,7 +116,7 @@ abstract class NativeActivity : ComponentActivity() {
         if (this is PlaybackActivity) return
         NavigationTransitions.applyPageCloseOverride(
             this,
-            instant = navigationAnimation == NavigationAnimation.Instant,
+            instant = navigationAnimation != NavigationAnimation.Detail,
             suppressed = suppressCloseTransition,
         )
     }
@@ -139,8 +130,7 @@ abstract class NativeActivity : ComponentActivity() {
         NavigationTransitions.finishPage(
             this,
             isTab = navigationAnimation == NavigationAnimation.Tab,
-            tabBackwards = navigationBackwards,
-            instant = navigationAnimation == NavigationAnimation.Instant,
+            instant = navigationAnimation != NavigationAnimation.Detail,
             suppressed = suppressCloseTransition,
         ) {
             super.finish()

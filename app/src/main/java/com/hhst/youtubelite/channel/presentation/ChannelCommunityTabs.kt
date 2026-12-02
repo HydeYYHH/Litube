@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -83,8 +82,6 @@ fun ChannelShortsTab(
         modifier = Modifier.fillMaxSize().testTag("channel-shorts-list"),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Shorts, onAction) }
         item {
             ChannelSortChips(ChannelTab.Shorts, sort) { onAction(ChannelAction.SortShorts(it)) }
         }
@@ -193,8 +190,6 @@ fun ChannelLiveTab(
         modifier = Modifier.fillMaxSize().testTag("channel-live-list"),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Live, onAction) }
         item { ChannelSortChips(ChannelTab.Live, sort) { onAction(ChannelAction.SortLive(it)) } }
         when (section) {
             ChannelSection.Loading -> item { SectionStatus(ChannelTab.Live, section, onAction) }
@@ -320,8 +315,6 @@ fun ChannelPostsTab(
         modifier = Modifier.fillMaxSize().testTag("channel-posts-list"),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Posts, onAction) }
         when (section) {
             ChannelSection.Loading -> item { SectionStatus(ChannelTab.Posts, section, onAction) }
             ChannelSection.Empty -> item { SectionStatus(ChannelTab.Posts, section, onAction) }

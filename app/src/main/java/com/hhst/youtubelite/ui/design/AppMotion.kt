@@ -1,10 +1,8 @@
 package com.hhst.youtubelite.ui.design
 
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.CubicBezierEasing
@@ -15,13 +13,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,28 +33,15 @@ object AppMotion {
     const val CHROME_IN_MS = 100
     const val CHROME_OUT_MS = 80
     val Spatial: Easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
-    fun chromeEnter(scale: Float) = slideInVertically(
-        tween(motionDuration(CHROME_IN_MS, scale), easing = Spatial)) { it / 16 } +
-        scaleIn(tween(motionDuration(CHROME_IN_MS, scale), easing = Spatial), initialScale = .98f)
-
-    fun chromeExit(scale: Float) = slideOutVertically(
-        tween(motionDuration(CHROME_OUT_MS, scale), easing = FastOutLinearInEasing)) { it / 16 } +
-        scaleOut(tween(motionDuration(CHROME_OUT_MS, scale), easing = FastOutLinearInEasing), targetScale = .98f)
+    fun chromeEnter(scale: Float) = fadeIn(tween(motionDuration(CHROME_IN_MS, scale)))
+    fun chromeExit(scale: Float) = fadeOut(tween(motionDuration(CHROME_OUT_MS, scale)))
     // Retain velocity when scroll direction changes, with no spring overshoot.
     fun scrollResponse(scale: Float): FiniteAnimationSpec<Float> = if (scale <= 0f) tween(0)
         else spring(dampingRatio = 1f, stiffness = 700f, visibilityThreshold = 0.01f)
 }
 
-/** Reveals opaque content without changing its layout or delaying surface handoff. */
-internal fun Modifier.spatialReveal(progress: () -> Float): Modifier = drawWithContent {
-    val reveal = progress().coerceIn(0f, 1f)
-    if (reveal >= 0.999f) {
-        drawContent()
-        return@drawWithContent
-    }
-    clipRect(bottom = size.height * reveal) {
-        translate(top = 12.dp.toPx() * (1f - reveal)) { this@drawWithContent.drawContent() }
-    }
+internal fun Modifier.fadeContent(progress: () -> Float): Modifier = graphicsLayer {
+    alpha = progress().coerceIn(0f, 1f)
 }
 
 /** Entry, gesture and settling share one animation owner. */

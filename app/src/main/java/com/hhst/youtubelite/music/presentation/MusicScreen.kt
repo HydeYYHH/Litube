@@ -1,14 +1,11 @@
 package com.hhst.youtubelite.music.presentation
 
+import com.hhst.youtubelite.data.media.MediaSession
+import com.hhst.youtubelite.ui.components.SwipeTabContent
+import com.hhst.youtubelite.ui.components.SwipeTabsState
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -56,7 +53,6 @@ import com.hhst.youtubelite.home.presentation.LoadingSpinner
 import com.hhst.youtubelite.home.presentation.PillButton
 import com.hhst.youtubelite.music.domain.*
 import com.hhst.youtubelite.ui.components.MainNavigationBar
-import com.hhst.youtubelite.ui.components.mainTabSwipe
 import com.hhst.youtubelite.ui.components.MainTab
 import com.hhst.youtubelite.ui.design.*
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -86,12 +82,12 @@ fun MusicScreen(
     avatarAsset: String? = null,
 ) {
     AppTheme {
+        val mediaSession by MediaSession.changes.collectAsState()
         val policy by KeywordFilters.state.collectAsState()
         val motionScale = LocalMotionScale.current
         val savedLists = rememberSaveableStateHolder()
         var consumedScrollSignal by remember { mutableIntStateOf(0) }
-        val filter = state.page?.filters?.firstOrNull { it.selected }?.selectionId
-        val routeKey = "${state.tab}:${state.request.browseId}:${state.request.params}:${state.depth}:$filter"
+        val routeKey = state.routeKey
         val visiblePage = remember(state.page, policy) {
             val page = state.page ?: return@remember null
             if (!policy.rules.active) page
@@ -101,25 +97,27 @@ fun MusicScreen(
                 },
             )
         }
+        val navigationFilters = state.navigationFilters.ifEmpty {
+            if (state.tab == MusicTab.Home && state.isRootTab) state.page?.filters.orEmpty() else emptyList()
+        }
+        val navigationTabs = listOf(MusicTab.Explore, MusicTab.Home, MusicTab.Library).map { "tab:${it.name}" } +
+            navigationFilters.map { "filter:${it.selectionId}" }
+        val navigationSelected = state.filterId?.takeIf { state.tab == MusicTab.Home }?.let { "filter:$it" }
+            ?: "tab:${state.tab.name}"
+        val tabs = (navigationTabs + navigationSelected).distinct()
+        val swipeTabs = rememberSwipeTabsState(tabs, navigationSelected)
         var activeListState by remember { mutableStateOf<LazyListState?>(null) }
-        val appBar = rememberAppBarCollapseState(key = routeKey, enabled = visiblePage != null)
+        val appBar = rememberAppBarCollapseState(key = if (state.isRootTab) "music-root" else state.request)
         val pullState = rememberPullRefreshState(
             refreshing = state.loading && visiblePage != null,
             enabled = true,
             canPull = { visiblePage == null || activeListState?.canScrollBackward != true },
             onRefresh = onRefresh,
         )
-        val stageKey = when {
-            visiblePage == null && state.loading -> MusicStage.Loading(state.depth, routeKey)
-            visiblePage == null && state.failed -> MusicStage.Error(state.depth, routeKey)
-            visiblePage == null -> MusicStage.Loading(state.depth, routeKey)
-            else -> MusicStage.Ready(routeKey, state.depth)
-        }
 
         BoxWithConstraints(
             modifier
                 .fillMaxSize()
-                .mainTabSwipe(MainTab.Music, signedIn, enabled = state.isRootTab, onSelect = onNavigate)
                 .background(DesignTokens.Background)
                 .testTag("music-screen")
                 .nestedScroll(appBar.connection),
@@ -134,7 +132,6 @@ fun MusicScreen(
                             pageTitle = visiblePage?.title.orEmpty(),
                             onHomeReset = {
                                 if (state.depth > 0) onBack()
-                                else if (state.tab != MusicTab.Home) onTab(MusicTab.Home)
                                 else onClearFilter()
                             },
                             onBack = onBack,
@@ -143,7 +140,8 @@ fun MusicScreen(
                         if (state.isRootTab) {
                             MusicChipStrip(
                                 state = state,
-                                filters = visiblePage?.filters.orEmpty(),
+                                filters = navigationFilters,
+                                swipeTabs = swipeTabs,
                                 onTab = onTab,
                                 onFilter = onFilter,
                                 onClearFilter = onClearFilter,
@@ -158,36 +156,20 @@ fun MusicScreen(
                         .clipToBounds()
                         .pullRefreshGesture(pullState),
                 ) {
-                    val layoutDirection = LocalLayoutDirection.current
-                    AnimatedContent(
-                        targetState = stageKey,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { translationY = pullState.offset },
-                        transitionSpec = {
-                            if (targetState.depth != initialState.depth) {
-                                appPageTransition(
-                                    forward = targetState.depth > initialState.depth,
-                                    motionScale = motionScale,
-                                    layoutDirection = layoutDirection,
-                                )
-                            } else if (motionScale <= 0f) {
-                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                            } else {
-                                val duration = motionDuration(AppMotion.WINDOW_MS, motionScale)
-                                fadeIn(tween(duration, easing = AppMotion.Spatial))
-                                    .togetherWith(fadeOut(tween(duration, easing = AppMotion.Spatial)))
-                            }
-                        },
-                        label = "music-stage",
-                    ) { stage ->
+                    val renderPage: @Composable (MusicState, Boolean) -> Unit = { state, active ->
+                        val visiblePage = state.page?.let { page ->
+                            if (!policy.rules.active) page else page.copy(sections = page.sections.map { section ->
+                                section.copy(entries = section.entries.filterNot { it.isBlocked(policy.rules) })
+                            })
+                        }
+                        val stage = state.stage
                         when (stage) {
                             is MusicStage.Loading -> MusicSkeleton(wide, state.tab, state.request, state.isRootTab)
                             is MusicStage.Error -> MusicRetry(onRefresh)
                             is MusicStage.Ready -> visiblePage?.let { page ->
                                 savedLists.SaveableStateProvider(stage.routeKey) {
                                     val listState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-                                    if (stage.routeKey == routeKey) {
+                                    if (active && stage.routeKey == routeKey) {
                                         SideEffect { activeListState = listState }
                                         LaunchedEffect(scrollToTopSignal) {
                                             if (scrollToTopSignal > consumedScrollSignal) {
@@ -205,7 +187,7 @@ fun MusicScreen(
                                         wide = wide,
                                         motionScale = motionScale,
                                         onRefresh = onRefresh,
-                                        onMore = onMore,
+                                        onMore = { if (active && stage.routeKey == routeKey) onMore(it) },
                                         onOpen = onOpen,
                                         onBrowse = onBrowse,
                                         onMenu = onMenu,
@@ -216,6 +198,36 @@ fun MusicScreen(
                             }
                         }
                     }
+                    if (state.isRootTab) {
+                        SwipeTabContent(
+                            tabs = tabs, selected = navigationSelected, state = state, swipeState = swipeTabs,
+                            onSelect = { target ->
+                                if (target.startsWith("tab:")) {
+                                    val tab = MusicTab.valueOf(target.removePrefix("tab:"))
+                                    if (tab == MusicTab.Home) onClearFilter() else onTab(tab)
+                                } else navigationFilters.firstOrNull { "filter:${it.selectionId}" == target }?.let { onFilter(it.selectionId) }
+                            },
+                            emptyState = { target ->
+                                val tab = if (target.startsWith("tab:")) MusicTab.valueOf(target.removePrefix("tab:")) else MusicTab.Home
+                                MusicState(tab = tab, request = MusicRequest(tab.browseId), loading = true)
+                            },
+                            retainContent = { current, previous ->
+                                if (current.loading && current.page == null) current.copy(page = previous.page) else current
+                            },
+                            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = pullState.offset },
+                            resetKey = Triple(signedIn, policy.revision, mediaSession.generation),
+                        ) { page, active -> renderPage(page, active) }
+                    } else {
+                        val layoutDirection = LocalLayoutDirection.current
+                        AnimatedContent(
+                            targetState = state,
+                            contentKey = { it.stage },
+                            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = pullState.offset },
+                            transitionSpec = {
+                                appPageTransition(targetState.depth > initialState.depth, motionScale, layoutDirection)
+                            }, label = "music-stage",
+                        ) { page -> renderPage(page, page.stage == state.stage) }
+                    }
                     PullRefreshIndicator(pullState, "music-refresh-indicator")
                 }
                 MainNavigationBar("music", signedIn, avatarAsset, MainTab.Music, onSelect = onNavigate)
@@ -223,6 +235,16 @@ fun MusicScreen(
         }
     }
 }
+
+private val MusicState.routeKey: String
+    get() = "$tab:${request.browseId}:${request.params}:$depth:$filterId"
+
+private val MusicState.stage: MusicStage
+    get() = when {
+        page != null -> MusicStage.Ready(routeKey, depth)
+        failed -> MusicStage.Error(depth, routeKey)
+        else -> MusicStage.Loading(depth, routeKey)
+    }
 
 private sealed interface MusicStage {
     val depth: Int
@@ -244,7 +266,7 @@ private fun MusicTopBar(
         Modifier.fillMaxWidth().height(DesignTokens.TopBarHeight).testTag("music-topbar"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (state.isRootTab && state.tab == MusicTab.Home) {
+        if (state.isRootTab) {
             Box(
                 Modifier
                     .widthIn(min = 117.dp)
@@ -283,27 +305,16 @@ private fun MusicTopBar(
 private fun MusicChipStrip(
     state: MusicState,
     filters: List<MusicCommand>,
+    swipeTabs: SwipeTabsState<String>,
     onTab: (MusicTab) -> Unit,
     onFilter: (String) -> Unit,
     onClearFilter: () -> Unit,
 ) {
     val extraHeight = with(LocalDensity.current) { (20.sp.toDp() - 20.dp).coerceAtLeast(0.dp) }
-    val motionScale = LocalMotionScale.current
     val haptic = rememberHapticAction(HapticsController.Event.SELECTION)
-    val exploreSelected = state.tab == MusicTab.Explore
-    val allSelected = state.tab == MusicTab.Home && filters.none { it.selected }
-    val librarySelected = state.tab == MusicTab.Library
+    val allSelected = state.tab == MusicTab.Home && state.filterId == null
+    val librarySelected = state.tab == MusicTab.Library && state.filterId == null
     val exploreInteractions = rememberAppInteractions()
-    val exploreBg by animateColorAsState(
-        targetValue = if (exploreSelected) DesignTokens.Ink else DesignTokens.Surface,
-        animationSpec = tween(motionDuration(140, motionScale)),
-        label = "music-explore-bg",
-    )
-    val exploreInk by animateColorAsState(
-        targetValue = if (exploreSelected) DesignTokens.Background else DesignTokens.Ink,
-        animationSpec = tween(motionDuration(140, motionScale)),
-        label = "music-explore-ink",
-    )
 
     LazyRow(
         Modifier.fillMaxWidth().height(48.dp + extraHeight).testTag("music-chips"),
@@ -312,6 +323,9 @@ private fun MusicChipStrip(
         contentPadding = PaddingValues(horizontal = 16.dp),
     ) {
         item(key = "explore", contentType = "explore") {
+            val fraction = swipeTabs.fraction("tab:${MusicTab.Explore.name}")
+            val exploreBg = lerpColor(DesignTokens.Surface, DesignTokens.Ink, fraction)
+            val exploreInk = lerpColor(DesignTokens.Ink, DesignTokens.Background, fraction)
             Box(
                 Modifier
                     .padding(end = 8.dp)
@@ -339,12 +353,12 @@ private fun MusicChipStrip(
             MusicFilterChip(
                 label = stringResource(R.string.download_filter_all),
                 selected = allSelected,
-                enabled = !state.loading,
+                enabled = true,
+                selectionFraction = { swipeTabs.fraction("tab:${MusicTab.Home.name}") },
                 extraHeight = extraHeight,
                 onClick = {
                     haptic()
-                    if (state.tab != MusicTab.Home) onTab(MusicTab.Home)
-                    else onClearFilter()
+                    onClearFilter()
                 },
             )
         }
@@ -352,7 +366,8 @@ private fun MusicChipStrip(
             MusicFilterChip(
                 label = stringResource(R.string.music_library),
                 selected = librarySelected,
-                enabled = !state.loading,
+                enabled = true,
+                selectionFraction = { swipeTabs.fraction("tab:${MusicTab.Library.name}") },
                 extraHeight = extraHeight,
                 onClick = {
                     haptic()
@@ -360,15 +375,16 @@ private fun MusicChipStrip(
                 },
             )
         }
-        itemsIndexed(filters, key = { _, filter -> filter.key }, contentType = { _, _ -> "chip" }) { _, filter ->
+        itemsIndexed(filters, key = { _, filter -> filter.selectionId }, contentType = { _, _ -> "chip" }) { _, filter ->
             MusicFilterChip(
                 label = filter.title,
-                selected = filter.selected,
-                enabled = !state.loading,
+                selected = state.tab == MusicTab.Home && state.filterId == filter.selectionId,
+                enabled = true,
+                selectionFraction = { swipeTabs.fraction("filter:${filter.selectionId}") },
                 extraHeight = extraHeight,
                 onClick = {
                     haptic()
-                    if (filter.selected) onClearFilter() else onFilter(filter.key)
+                    if (state.tab == MusicTab.Home && state.filterId == filter.selectionId) onClearFilter() else onFilter(filter.selectionId)
                 },
             )
         }
@@ -381,20 +397,13 @@ private fun MusicFilterChip(
     selected: Boolean,
     enabled: Boolean,
     extraHeight: Dp,
+    selectionFraction: () -> Float,
     onClick: () -> Unit,
 ) {
-    val motionScale = LocalMotionScale.current
     val interactions = rememberAppInteractions()
-    val container by animateColorAsState(
-        targetValue = if (selected) DesignTokens.Ink else DesignTokens.Surface,
-        animationSpec = tween(motionDuration(140, motionScale)),
-        label = "chip-bg",
-    )
-    val content by animateColorAsState(
-        targetValue = if (selected) DesignTokens.Background else DesignTokens.Ink,
-        animationSpec = tween(motionDuration(140, motionScale)),
-        label = "chip-ink",
-    )
+    val fraction = selectionFraction()
+    val container = lerpColor(DesignTokens.Surface, DesignTokens.Ink, fraction)
+    val content = lerpColor(DesignTokens.Ink, DesignTokens.Background, fraction)
     Box(
         Modifier
             .widthIn(min = 48.dp)

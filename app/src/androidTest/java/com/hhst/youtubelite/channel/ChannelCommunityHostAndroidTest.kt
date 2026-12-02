@@ -144,7 +144,7 @@ class ChannelCommunityHostAndroidTest {
         awaitNode("channel-home-list")
         clickTab(ChannelTab.Posts)
         awaitNode("channel-post-community-1")
-        compose.onNodeWithTag("channel-posts-list").performScrollToIndex(2)
+        compose.onNodeWithTag("channel-posts-list").performScrollToNode(hasTestTag("channel-post-images-community-1"))
         compose.onNodeWithText("1/3").assertIsDisplayed()
         compose.onNodeWithTag("channel-post-images-community-1").performTouchInput { swipeLeft(durationMillis = 600) }
         compose.waitForIdle()
@@ -155,12 +155,12 @@ class ChannelCommunityHostAndroidTest {
         compose.onNodeWithText(selected).assertIsDisplayed()
         clickTab(ChannelTab.Shorts)
         clickTab(ChannelTab.Posts)
-        compose.onNodeWithTag("channel-posts-list").performScrollToIndex(2)
+        compose.onNodeWithTag("channel-posts-list").performScrollToNode(hasTestTag("channel-post-images-community-1"))
         compose.onNodeWithText(selected).assertIsDisplayed()
         host.recreate()
         awaitNode("channel-posts-list")
         awaitNode("channel-post-images-community-1")
-        compose.onNodeWithTag("channel-posts-list").performScrollToIndex(2)
+        compose.onNodeWithTag("channel-posts-list").performScrollToNode(hasTestTag("channel-post-images-community-1"))
         compose.onNodeWithText(selected).assertIsDisplayed()
     }
 

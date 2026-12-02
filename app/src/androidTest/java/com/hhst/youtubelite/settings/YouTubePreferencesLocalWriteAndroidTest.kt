@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.settings
 
 import androidx.activity.ComponentActivity
+import android.view.View
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.geometry.Offset
@@ -89,24 +90,26 @@ class YouTubePreferencesLocalWriteAndroidTest {
 
     @Test fun contentAreaTabsFollowTheHeldFingerAndReturningDoesNotReloadTheSection() {
         val repository=Repository(page());render(repository)
+        val rtl = compose.activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val direction = if (rtl) 1f else -1f
         assertEquals(listOf(YouTubePreferencesSection.Privacy),repository.loads)
         val pager=compose.onNodeWithTag("youtube-preferences-pages")
         val page=compose.onNodeWithTag("youtube-preferences-content-Privacy")
         val before=page.fetchSemanticsNode().positionInRoot.x
         var held=false
         try {
-            pager.performTouchInput { down(Offset(width*.85f,height*.55f));moveBy(Offset(-width*.25f,0f),120) }
+            pager.performTouchInput { down(Offset(width*(if (rtl) .15f else .85f),height*.55f));moveBy(Offset(width*.25f*direction,0f),120) }
             held=true
             compose.waitForIdle()
-            assertTrue(page.fetchSemanticsNode().positionInRoot.x < before-40f)
+            assertTrue((page.fetchSemanticsNode().positionInRoot.x - before) * direction > 40f)
             compose.onNodeWithTag("youtube-preferences-tab-Privacy").assertIsSelected()
-            pager.performTouchInput { moveBy(Offset(-width*.4f,0f),120);up() }
+            pager.performTouchInput { moveBy(Offset(width*.4f*direction,0f),120);up() }
             held=false
             compose.waitForIdle()
             compose.onNodeWithTag("youtube-preferences-tab-Notifications").assertIsSelected()
             assertEquals(listOf(YouTubePreferencesSection.Privacy,YouTubePreferencesSection.Notifications),repository.loads)
         } finally { if(held) pager.performTouchInput { cancel() } }
-        pager.performTouchInput { swipeRight() }
+        pager.performTouchInput { if (rtl) swipeLeft() else swipeRight() }
         compose.waitForIdle()
         compose.onNodeWithTag("youtube-preferences-tab-Privacy").assertIsSelected()
         assertEquals("Returning to an already loaded section keeps its content",2,repository.loads.size)

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -24,7 +25,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
-import org.junit.Assert
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
@@ -33,41 +33,25 @@ import org.junit.Test
 class WatchPageMotionAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun labelsWaitForThePictureAndNeverClipIntoAnExpandingPage() {
-        var progress by mutableFloatStateOf(0f)
+    @Test fun pageSwitchesDirectlyWhileThePictureStaysOpaque() {
+        var visible by mutableStateOf(true)
         var density = 1f
         compose.setContent {
             density = LocalDensity.current.density
             Box(Modifier.size(200.dp, 300.dp).background(Color.Green).testTag("browse-backdrop")) {
-                Box(Modifier.fillMaxSize().watchPageContent { progress }.background(Color.Blue))
-                // The picture is independently composited and stays opaque.
+                Box(Modifier.fillMaxSize().watchPageContent { visible }.background(Color.Blue))
                 Box(Modifier.offset(60.dp, 100.dp).size(80.dp, 60.dp).background(Color.Red))
             }
         }
-
-        fun assertPixel(xDp: Int, yDp: Int, color: Color) {
-            // Capture the parent: capturing the clipped page alone loses the backdrop.
+        for (showPage in listOf(true, false, true, false)) {
+            compose.runOnIdle { visible = showPage }
             val pixels = compose.onNodeWithTag("browse-backdrop").captureToImage().toPixelMap()
-            assertEquals("($xDp, $yDp) at progress $progress", color,
-                pixels[(xDp * density).roundToInt(), (yDp * density).roundToInt()])
+            assertEquals(Color.Red, pixels[(100 * density).roundToInt(), (140 * density).roundToInt()])
+            for (y in listOf(10, 150, 280)) {
+                assertEquals(if (showPage) Color.Blue else Color.Green,
+                    pixels[(10 * density).roundToInt(), (y * density).roundToInt()])
+            }
         }
-
-        assertPixel(100, 140, Color.Red)
-        assertPixel(10, 10, Color.Green)
-        compose.runOnIdle { progress = 0.5f }
-        assertPixel(100, 140, Color.Red)
-        assertPixel(40, 140, Color.Green)
-        assertPixel(30, 50, Color.Green)
-        assertPixel(10, 150, Color.Green)
-        assertPixel(100, 30, Color.Green)
-        assertPixel(190, 150, Color.Green)
-        assertPixel(100, 280, Color.Green)
-        compose.runOnIdle { progress = 0.9f }
-        assertPixel(10, 10, Color.Blue)
-        assertPixel(10, 250, Color.Green)
-        compose.runOnIdle { progress = 1f }
-        assertPixel(1, 1, Color.Blue)
-        assertPixel(199, 299, Color.Blue)
     }
 
     @Test fun fullscreenExpansionReversalAndCancellationKeepTheUncoveredPageIntact() {
@@ -77,7 +61,7 @@ class WatchPageMotionAndroidTest {
             density = LocalDensity.current.density
             Box(Modifier.size(200.dp, 300.dp).background(Color.Black).testTag("fullscreen-backdrop")) {
                 Box(Modifier.fillMaxSize()
-                    .watchPageContent(fullscreenProgress = { fullscreen }) { 1f }
+                    .watchPageContent(fullscreenProgress = { fullscreen }) { true }
                     .background(Color.Blue))
                 Box(Modifier.fillMaxWidth().height((60f + 240f * fullscreen).dp).background(Color.Red))
             }
@@ -111,7 +95,7 @@ class WatchPageMotionAndroidTest {
             val density = LocalDensity.current.density
             Box(Modifier.size(200.dp, 300.dp).testTag("geometry-probe")) {
                 Box(Modifier.fillMaxSize()
-                    .watchPageContent { progress }
+                    .watchPageContent { progress < 1f }
                     .onGloballyPositioned { page = it.boundsInRoot() }) {
                     Box(Modifier.offset(12.dp, 24.dp).size(176.dp, 99.dp)
                         .onGloballyPositioned { slot = it.boundsInRoot() })
@@ -133,19 +117,17 @@ class WatchPageMotionAndroidTest {
         }
     }
 
-    @Test fun reversingBeforeLandingNeverFlashesLabelsOrBrightensTheBackdrop() {
+    @Test fun entryAndCanceledCollapseKeepTheTargetPageFullyOpaque() {
+        var collapsing by mutableStateOf(false)
         compose.setContent {
             Box(Modifier.size(100.dp).background(Color.Green).testTag("source-free-entry")) {
-                Box(Modifier.fillMaxSize().watchPageContent { watchPageProgress(0.65f, 0.2f) }.background(Color.Blue))
+                Box(Modifier.fillMaxSize().watchPageContent { !collapsing }.background(Color.Blue))
             }
         }
-        val pixels = compose.onNodeWithTag("source-free-entry").captureToImage().toPixelMap()
-        assertEquals(Color.Green, pixels[pixels.width / 2, pixels.height / 2])
-        var previous = 0.95f
-        for (collapse in listOf(0f, 0.1f, 0.25f, 0.5f, 1f)) {
-            val progress = watchPageProgress(0.95f, collapse)
-            Assert.assertTrue(progress <= previous)
-            previous = progress
+        for (collapse in listOf(false, true, false)) {
+            compose.runOnIdle { collapsing = collapse }
+            val pixels = compose.onNodeWithTag("source-free-entry").captureToImage().toPixelMap()
+            assertEquals(if (collapse) Color.Green else Color.Blue, pixels[pixels.width / 2, pixels.height / 2])
         }
     }
 }

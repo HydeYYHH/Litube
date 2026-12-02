@@ -1,4 +1,11 @@
 package com.hhst.youtubelite.settings.presentation
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.abs
 
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,7 +14,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.key
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -92,9 +98,13 @@ fun YouTubePreferencesScreen(repository: YouTubePreferencesRepository, onSignIn:
             val pager = rememberPagerState { tabs.size }
             val scope = rememberCoroutineScope()
             val motion = LocalMotionScale.current
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val indicatorColor = AppStyle.Action
+            Box(Modifier.fillMaxWidth().height(48.dp)) {
             Row(Modifier.fillMaxWidth().height(48.dp)) {
                 tabs.forEachIndexed { index, item ->
                     val selected = pager.currentPage == index
+                    val fraction = (1f - abs(pager.currentPage + pager.currentPageOffsetFraction - index)).coerceIn(0f, 1f)
                     val interactions = rememberAppInteractions()
                     Column(Modifier.weight(1f).height(48.dp).testTag("youtube-preferences-tab-${item.name}")
                         .semantics { this.selected = selected }
@@ -108,12 +118,19 @@ fun YouTubePreferencesScreen(repository: YouTubePreferencesRepository, onSignIn:
                         Box(Modifier.weight(1f).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                             AppText(stringResource(if (item == YouTubePreferencesSection.Privacy) R.string.settings_group_privacy else R.string.settings_notifications),
                                 size = 14, line = 20, weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) DesignTokens.Ink else DesignTokens.Secondary)
+                                color = lerpColor(DesignTokens.Secondary, DesignTokens.Ink, fraction))
                         }
-                        Box(Modifier.fillMaxWidth().height(2.dp)
-                            .background(if (selected) AppStyle.Action else Color.Transparent))
+                        Box(Modifier.fillMaxWidth().height(2.dp))
                     }
                 }
+            }
+            Canvas(Modifier.matchParentSize()) {
+                val position = pager.currentPage + pager.currentPageOffsetFraction
+                val width = size.width / tabs.size
+                val height = 2.dp.toPx()
+                drawRect(indicatorColor, Offset(width * if (rtl) tabs.lastIndex - position else position, size.height - height),
+                    Size(width, height))
+            }
             }
             Box(Modifier.fillMaxWidth().height(.5.dp).background(DesignTokens.Border.copy(alpha = .35f)))
             HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f).testTag("youtube-preferences-pages"), beyondViewportPageCount = 1) { index ->

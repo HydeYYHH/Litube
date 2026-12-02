@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.hhst.youtubelite.channel.data.FixtureChannelRepository
@@ -24,6 +25,24 @@ import org.junit.Test
 
 class ChannelTabContinuityAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun prefetchedSearchWaitsForItsInputAndOnlyFocusesWhenSelected() {
+        var state by mutableStateOf(ChannelUiState(selectedTab = ChannelTab.Posts,
+            content = ChannelContent.Ready(FixtureChannelRepository.samplePage())))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                Box(Modifier.requiredSize(390.dp, 844.dp)) { ChannelScreen(state, {}, {}) }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("channel-search-input").assertDoesNotExist()
+        repeat(3) {
+            compose.runOnIdle { state = state.copy(selectedTab = ChannelTab.Search) }
+            compose.onNodeWithTag("channel-search-input").assertIsFocused()
+            compose.runOnIdle { state = state.copy(selectedTab = ChannelTab.Posts) }
+            compose.onNodeWithTag("channel-search-input").assertDoesNotExist()
+        }
+    }
 
     @Test fun rapidTabChangesKeepTheSharedHeaderInPlaceOnEveryFrame() {
         var state by mutableStateOf(ChannelUiState(content = ChannelContent.Ready(FixtureChannelRepository.samplePage())))

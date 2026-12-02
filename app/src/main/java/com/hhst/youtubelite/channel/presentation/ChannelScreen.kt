@@ -17,19 +17,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -99,6 +95,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import com.hhst.youtubelite.ui.components.MainNavigationBar
 import com.hhst.youtubelite.ui.components.SwipeTabs
+import com.hhst.youtubelite.ui.components.SwipeTabsState
+import com.hhst.youtubelite.ui.components.rememberSwipeTabsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 
 private val SubscribeForeground = Color(0xFFF1F1F1)
 
@@ -131,6 +130,8 @@ fun ChannelScreen(
             val postsState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
             val postState = rememberSaveableStateHolder()
             val tabBarState = rememberChannelTabBarState()
+            val tabs = ChannelTab.entries.filterNot { hideShorts && it == ChannelTab.Shorts }
+            val swipeTabs = rememberSwipeTabsState(tabs, state.selectedTab)
             fun listFor(tab: ChannelTab) = when (tab) {
                 ChannelTab.Search -> searchState
                 ChannelTab.Home -> homeState
@@ -140,39 +141,24 @@ fun ChannelScreen(
                 ChannelTab.Posts -> postsState
                 else -> videosState
             }
-            var previousTab by rememberSaveable { mutableStateOf(state.selectedTab) }
-            // A tab keeps its index/offset once visited; only a first visit inherits the outgoing tab's header collapse. Channel is fixed per activity, so these sets never leak.
-            val visitedTabs = rememberSaveable(
-                saver = listSaver<MutableList<ChannelTab>, ChannelTab>(
-                    save = { it.toList() }, restore = { it.toMutableList() }),
-            ) { mutableStateListOf<ChannelTab>() }
-            LaunchedEffect(state.selectedTab, state.content is ChannelContent.Ready) {
-                if (state.content !is ChannelContent.Ready || state.selectedTab == previousTab) return@LaunchedEffect
-                val source = listFor(previousTab)
-                val target = listFor(state.selectedTab)
-                val firstVisit = state.selectedTab !in visitedTabs
-                visitedTabs.add(previousTab)
-                visitedTabs.add(state.selectedTab)
-                previousTab = state.selectedTab
-                if (firstVisit && target.firstVisibleItemIndex == 0) {
-                    if (source.firstVisibleItemIndex > 0) target.scrollToItem(1)
-                    else if (target.firstVisibleItemScrollOffset == 0) {
-                        target.scrollToItem(0, source.firstVisibleItemScrollOffset)
-                    }
-                }
-            }
             Column(Modifier.fillMaxSize().then(if (state.overlay != ChannelOverlay.None) Modifier.clearAndSetSemantics {} else Modifier)) {
                 CollapsingAppBar(appBar) {
-                    ChannelTopBar(state, onBack, onAction)
-
+                    Column {
+                        ChannelTopBar(state, onBack, onAction)
+                        (state.content as? ChannelContent.Ready)?.let {
+                            ChannelHeader(it.page, width, onAction, state.subscribePending)
+                        }
+                    }
                 }
                 CompositionLocalProvider(LocalChannelTabBarState provides tabBarState) {
+                    ChannelTabBar(state.selectedTab, onAction, swipeTabs)
                     SwipeTabs(
-                        tabs = ChannelTab.entries.filterNot { hideShorts && it == ChannelTab.Shorts },
+                        tabs = tabs,
                         selected = state.selectedTab,
                         onSelect = { onAction(ChannelAction.SelectTab(it)) },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         enabled = state.overlay == ChannelOverlay.None && state.content is ChannelContent.Ready,
+                        swipeState = swipeTabs,
                     ) { tab, selectTab ->
                         val selected = state.selectedTab
                         val state = state.copy(selectedTab = tab)
@@ -189,7 +175,6 @@ fun ChannelScreen(
                             ChannelTab.Search -> state.searchResults is ChannelSection.Loading
                             else -> false
                         }
-                        CompositionLocalProvider(LocalChannelTabBarState provides rememberChannelTabBarState()) {
                         RefreshableContent(value = state,
                             refreshing = state.refreshing || state.content == ChannelContent.Loading || state.content is ChannelContent.Ready && sectionLoading,
                             onRefresh = {
@@ -217,7 +202,8 @@ fun ChannelScreen(
                                 is ChannelContent.Ready -> when (state.selectedTab) {
                                     ChannelTab.Search -> ChannelSearchTab(content.page, width, height, searchState, state.searchQuery, state.submittedQuery, pageAction,
                                         state.searchResults, serverPlaylists = state.searchPlaylists, musicResults = state.searchMusic,
-                                        canPage = state.searchNextKey != null, append = state.searchAppend, subscribePending = state.subscribePending)
+                                        canPage = state.searchNextKey != null, append = state.searchAppend, subscribePending = state.subscribePending,
+                                        active = tab == selected)
                                     ChannelTab.Home -> ChannelHomeTab(content.page, width, homeState, pageAction, state.subscribePending)
                                     ChannelTab.Playlists -> ChannelPlaylistsTab(content.page, width, height, playlistsState, state.playlistSort, state.playlists, pageAction,
                                         canPage = !state.refreshing && state.playlistsNextKey != null, append = state.playlistsAppend, subscribePending = state.subscribePending)
@@ -241,7 +227,6 @@ fun ChannelScreen(
                                     modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp)
                                         .testTag("channel-verification-banner"))
                             }
-                        }
                         }
                     }
                 }
@@ -274,8 +259,6 @@ private fun ChannelPlaylistsTab(page: ChannelPage, width: Float, height: Float, 
     }
     ObserveChannelPagination(state, canPage, append) { onAction(ChannelAction.LoadPlaylistsNext) }
     LazyColumn(Modifier.fillMaxSize().testTag("channel-playlists-list"), state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Playlists, onAction) }
         if (canSortByUpdate) item {
             val fieldHeight = maxOf(50.dp, with(LocalDensity.current) { 14.sp.toDp() } + 28.dp)
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp).horizontalScroll(rememberScrollState())) {
@@ -375,7 +358,7 @@ private fun rememberChannelTabBarState(): ChannelTabBarState {
 }
 
 @Composable
-internal fun ChannelTabBar(selected: ChannelTab, onAction: (ChannelAction) -> Unit) {
+internal fun ChannelTabBar(selected: ChannelTab, onAction: (ChannelAction) -> Unit, swipeTabs: SwipeTabsState<ChannelTab>? = null) {
     val strip = LocalChannelTabBarState.current ?: rememberChannelTabBarState()
     val scroll = strip.scroll
     val bounds = strip.bounds
@@ -404,17 +387,30 @@ internal fun ChannelTabBar(selected: ChannelTab, onAction: (ChannelAction) -> Un
         }
     }
     val ink = DesignTokens.Ink
+    val tabs = ChannelTab.entries.filterNot { LocalHideShorts.current && it == ChannelTab.Shorts }
     Column(Modifier.fillMaxWidth().background(DesignTokens.Background).testTag("channel-tabbar")) {
         Box(Modifier.fillMaxWidth().height(ChannelLayout.TAB_BAR_HEIGHT.dp)
             .onSizeChanged { strip.viewport = it.width }
             .horizontalScroll(scroll).testTag("channel-tabs-row")) {
             Canvas(Modifier.matchParentSize()) {
-                drawRect(ink, topLeft = Offset(strip.indicatorLeft.value, size.height - ChannelLayout.TAB_UNDERLINE_HEIGHT.dp.toPx()),
-                    size = Size(strip.indicatorWidth.value, ChannelLayout.TAB_UNDERLINE_HEIGHT.dp.toPx()))
+                var left = 0f
+                var width = 0f
+                var weight = 0f
+                if (swipeTabs != null) tabs.forEach { tab ->
+                    bounds[tab]?.let { (start, end) ->
+                        val fraction = swipeTabs.fraction(tab)
+                        left += start * fraction
+                        width += (end - start) * fraction
+                        weight += fraction
+                    }
+                }
+                drawRect(ink, topLeft = Offset(if (weight > 0f) left / weight else strip.indicatorLeft.value,
+                    size.height - ChannelLayout.TAB_UNDERLINE_HEIGHT.dp.toPx()),
+                    size = Size(if (weight > 0f) width / weight else strip.indicatorWidth.value, ChannelLayout.TAB_UNDERLINE_HEIGHT.dp.toPx()))
             }
             Row(Modifier.height(ChannelLayout.TAB_BAR_HEIGHT.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(ChannelLayout.TABS_START_INSET.dp))
-                ChannelTab.entries.filterNot { LocalHideShorts.current && it == ChannelTab.Shorts }.forEach { tab ->
+                tabs.forEach { tab ->
                     val isSelected = tab == selected
                     Box(Modifier.height(ChannelLayout.TAB_BAR_HEIGHT.dp)
                         .widthIn(min = ChannelLayout.TAB_MIN_WIDTH.dp)
@@ -425,7 +421,8 @@ internal fun ChannelTabBar(selected: ChannelTab, onAction: (ChannelAction) -> Un
                         .clickable(role = Role.Tab) { onAction(ChannelAction.SelectTab(tab)) },
                         contentAlignment = Alignment.Center) {
                         AppText(stringResource(tab.labelResource), size = 16, line = 22, weight = FontWeight.Medium, maxLines = 1,
-                            color = if (isSelected) DesignTokens.Ink else DesignTokens.Secondary)
+                            color = lerpColor(DesignTokens.Secondary, DesignTokens.Ink,
+                                swipeTabs?.fraction(tab) ?: if (isSelected) 1f else 0f))
                     }
                     Spacer(Modifier.width(ChannelLayout.TABS_GAP.dp))
                 }
@@ -455,9 +452,6 @@ private fun ChannelHomeTab(
         modifier = Modifier.fillMaxSize().testTag("channel-home-list"),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        // The sampled page scrolls the tab row with the channel header and pins it once the header is gone, so tabs stay reachable at every scroll depth.
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Home, onAction) }
         if (shelves.isEmpty()) {
             item { ChannelNoVideos() }
         } else shelves.forEachIndexed { index, shelf ->
@@ -504,8 +498,6 @@ private fun ChannelVideosTab(
         modifier = Modifier.fillMaxSize().testTag("channel-videos-list"),
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
-        item { ChannelHeader(page, viewport.value, onAction, subscribePending) }
-        stickyHeader("channel-tabbar") { ChannelTabBar(ChannelTab.Videos, onAction) }
         if (videosTab !is ChannelSection.Ready) {
             item { ChannelTabStatus(ChannelTab.Videos, videosTab, onAction) }
         } else if (page.videos.isEmpty()) {

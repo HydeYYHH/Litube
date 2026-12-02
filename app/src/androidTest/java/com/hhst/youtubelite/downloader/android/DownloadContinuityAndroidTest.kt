@@ -1,6 +1,10 @@
 package com.hhst.youtubelite.downloader.android
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.hhst.youtubelite.R
@@ -78,6 +82,37 @@ class DownloadContinuityAndroidTest {
         }
         compose.runOnIdle { assertEquals("The manager keeps its list subscription while details are open", 1, subscriptions) }
         compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun managerFiltersSwipeOnlyTheListAndKeepTheHeaderInPlace() {
+        val harness = DownloadAndroidHarness()
+        runBlocking { harness.seedTasks() }
+        compose.setContent {
+            AppTheme(darkTheme = true, dynamicColor = false) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    DownloadManagerScreen(harness.viewModel, initialBatchId = null, onClose = {})
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Running clip").fetchSemanticsNodes().isNotEmpty() }
+        val all = compose.activity.getString(R.string.download_filter_all)
+        val progress = compose.activity.getString(R.string.download_filter_in_progress)
+        val completed = compose.activity.getString(R.string.download_filter_completed)
+        val anchor = compose.onNodeWithText(all).fetchSemanticsNode().boundsInRoot
+        compose.onRoot().performTouchInput {
+            down(Offset(width * .8f, height * .6f))
+            moveTo(Offset(width * .15f, height * .6f), 200)
+        }
+        compose.waitForIdle()
+        assertEquals(anchor, compose.onNodeWithText(all).fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithText(all).assertIsSelected()
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        compose.onNodeWithText(progress).assertIsSelected()
+        compose.onNodeWithText(completed).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(completed).assertIsSelected()
+        assertEquals(anchor, compose.onNodeWithText(all).fetchSemanticsNode().boundsInRoot)
     }
 
     @Test fun aConfirmedMissingBatchReachesTheEmptyStateAfterItsFirstRead() {

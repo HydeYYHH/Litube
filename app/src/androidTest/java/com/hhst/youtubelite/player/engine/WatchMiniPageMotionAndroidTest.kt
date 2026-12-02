@@ -6,7 +6,13 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -102,7 +108,10 @@ class WatchMiniPageMotionAndroidTest {
                             }
                             Action.DirectDrag -> drag(fixture)
                         }
-                        fixture.await { fixture.model.uiState.value.mini && home.hasWindowFocus() }
+                        fixture.await { fixture.model.uiState.value.mini && home.hasWindowFocus() && fixture.activity.isDestroyed }
+                        runBlocking { withContext(Dispatchers.Main) {
+                            withTimeout(5_000) { assertTrue(awaitWindowFrame(home.window.decorView)) }
+                        } }
                         trace?.mark("miniFocused")
                         SystemClock.sleep(700)
                         video = recording.stop()
@@ -128,7 +137,7 @@ class WatchMiniPageMotionAndroidTest {
                         assertTrue("The live picture must survive the page handoff", minimum >= 128)
                     }
                     assertEquals(prepares, fixture.engine.mediaPrepareCount)
-                    assertTrue(fixture.engine.snapshot.value.isPlaying)
+                    fixture.await("Playback must continue after docking") { fixture.engine.snapshot.value.isPlaying }
                 } finally {
                     fixture.instrumentation.runOnMainSync { tab?.takeUnless { it.isDestroyed || it.isFinishing }?.finish() }
                 }
@@ -161,19 +170,26 @@ class WatchMiniPageMotionAndroidTest {
 
     private fun tapBack(fixture: OfflineWatchFixture) {
         val description = fixture.activity.getString(R.string.navigate_back)
-        fun find(node: AccessibilityNodeInfo): Rect? {
-            if (node.contentDescription?.toString() == description) {
-                return Rect().also(node::getBoundsInScreen).takeUnless { it.isEmpty }
+        fun find(view: View): Rect? {
+            if (view is RootForTest) {
+                view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true).firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true &&
+                        it.config.contains(SemanticsActions.OnClick) && !it.boundsInRoot.isEmpty
+                }?.let { node ->
+                    val location = IntArray(2).also(view::getLocationOnScreen)
+                    val bounds = node.boundsInRoot
+                    return Rect(bounds.left.toInt() + location[0], bounds.top.toInt() + location[1],
+                        bounds.right.toInt() + location[0], bounds.bottom.toInt() + location[1])
+                }
             }
-            for (index in 0 until node.childCount) node.getChild(index)?.let { child ->
-                find(child)?.let { return it }
-            }
+            if (view is ViewGroup) for (index in 0 until view.childCount)
+                find(view.getChildAt(index))?.let { return it }
             return null
         }
         var bounds: Rect? = null
         val deadline = SystemClock.uptimeMillis() + 3_000
         while (bounds == null && SystemClock.uptimeMillis() < deadline) {
-            bounds = fixture.instrumentation.uiAutomation.rootInActiveWindow?.let(::find)
+            fixture.instrumentation.runOnMainSync { bounds = find(fixture.activity.window.decorView) }
             if (bounds == null) SystemClock.sleep(50)
         }
         val target = requireNotNull(bounds) { "The visible player back button must be reachable" }

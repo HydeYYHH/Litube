@@ -4,14 +4,12 @@ import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.SurfaceView
@@ -21,7 +19,6 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,7 +32,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,11 +46,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -151,9 +144,7 @@ import com.hhst.youtubelite.watch.presentation.WatchScreen
 import com.hhst.youtubelite.watch.presentation.WatchVideoMenu
 import com.hhst.youtubelite.watch.presentation.WatchViewModel
 import com.hhst.youtubelite.watch.presentation.watchFullscreenPull
-import com.hhst.youtubelite.watch.presentation.watchPageReveal
 import com.hhst.youtubelite.watch.presentation.watchPageContent
-import com.hhst.youtubelite.watch.presentation.watchPageProgress
 import com.hhst.youtubelite.watch.presentation.withWatchPresentation
 import kotlin.math.abs
 import com.liskovsoft.youtubeapi.videoinfo.V2.ActionAttestationProvider
@@ -184,7 +175,6 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
     private var miniHandoffCapture: VideoHandoffTicket<WatchTransition.VideoFrame>? = null
     private var playerWindowBounds: Rect? = null
     private var playerSurface: SurfaceView? = null
-    private var entryBackdrop: Bitmap? = null
     private var waitForEntryDraw = true
     private var appliedWindowColor: Int? = null
     lateinit var watchViewModel: WatchViewModel
@@ -227,12 +217,11 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
         val dark = AppAppearance.dark ?:
             (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
                 Configuration.UI_MODE_NIGHT_YES)
-        applyWatchWindowBackground(if (dark) Color.BLACK else Color.WHITE)
+        applyWatchWindowBackground(Color.TRANSPARENT)
         val barStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
             else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(barStyle, barStyle)
         val hasOrigin = WatchTransition.origin(intent) != null
-        entryBackdrop = WatchTransition.backdrop(intent)
         waitForEntryDraw = savedInstanceState == null && hasOrigin
         NavigationTransitions.clearCloseOverride(this)
         val sources = KoinJavaComponent.getKoin().get<ContentRepositories>()
@@ -501,7 +490,7 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                 }
             }
         }
-        setAppContent {
+        setAppContent(drawBackground = false) {
             val pip by inPip.collectAsStateWithLifecycle()
             val playerViewModel: PlayerViewModel = koinInject()
             val livePlayerState by playerViewModel.uiState.collectAsStateWithLifecycle()
@@ -519,7 +508,7 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
             }
             val fullscreen = playerState.fullscreen || pip
             val windowBackground = if (fullscreen) ComposeColor.Black
-                else DesignTokens.Background
+                else ComposeColor.Transparent
             // Android can expose the window while a fullscreen/PiP resize is
             // between content draws. Keep that backing color in the same mode.
             LaunchedEffect(fullscreen, windowBackground) {
@@ -574,7 +563,6 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                 }
             }
             var revealingSource by remember { mutableStateOf(false) }
-            var miniDragProgress by remember { mutableFloatStateOf(0f) }
             val contentFullscreenSwipe = remember { FullscreenSwipeHandle() }
             var committingBack by remember { mutableStateOf(false) }
             LaunchedEffect(miniHandoffPending) {
@@ -634,49 +622,7 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
             }
             val miniPicturePaint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
             val miniBridgeHost = LocalView.current
-            val entering by remember(entryProgress, playerDrawn) {
-                derivedStateOf { !playerDrawn.value || entryProgress.floatValue < 1f }
-            }
-            val pageProgress = {
-                watchPageProgress(if (playerDrawn.value) entryProgress.floatValue else 0f,
-                    if (revealingSource) miniDragProgress else 0f)
-            }
-            val sourceImage = remember(transitionVersion) { entryBackdrop?.asImageBitmap() }
-            Box(Modifier.fillMaxSize().background(DesignTokens.Background)) {
-                if ((revealingSource || entering) && sourceImage != null) Image(
-                    sourceImage, contentDescription = null, modifier = Modifier.fillMaxSize().testTag("watch-mini-backdrop"),
-                    contentScale = ContentScale.FillBounds)
-                // First root draw can precede the player slot: bridge the backdrop gap at source
-                // geometry, local to the entrance so a reverse reveal can't restore an old mini.
-                if (!playerDrawn.value && miniRestoreFrame != null &&
-                    miniRestoreFrame.frame.videoId == playerState.videoId && !miniRestoreFrame.frame.image.isRecycled) Canvas(
-                    Modifier.fillMaxSize().testTag("watch-mini-entry-bridge"),
-                ) {
-                    val bounds = miniRestoreFrame.bounds.run { RectF(left, top, right, bottom) }
-                    val video = miniRestoreFrame.videoBounds.run { RectF(left, top, right, bottom) }
-                    val radius = MiniPlayerLayout.CORNER_DP * density
-                    val clip = Path().apply {
-                        addRoundRect(bounds, radius, radius, Path.Direction.CW)
-                    }
-                    val canvas = drawContext.canvas.nativeCanvas
-                    val saved = canvas.save()
-                    val position = IntArray(2).also(miniBridgeHost::getLocationInWindow)
-                    canvas.translate(-position[0].toFloat(), -position[1].toFloat())
-                    canvas.clipPath(clip)
-                    canvas.drawColor(Color.BLACK)
-                    canvas.drawBitmap(miniRestoreFrame.frame.image, null, video, miniPicturePaint)
-                    canvas.restoreToCount(saved)
-                }
-                // Only the picture morphs. During pull-down/back collapse, fade the page
-                // backdrop smoothly alongside the shrinking player so both happen together.
-                Box(Modifier.fillMaxSize().graphicsLayer {
-                    alpha = if (revealingSource && !entering) {
-                        val rem = (1f - miniDragProgress).coerceIn(0f, 1f)
-                        rem * rem * (1f - miniDragProgress * 0.2f).coerceAtLeast(0f)
-                    } else {
-                        pageProgress()
-                    }
-                }.background(DesignTokens.Background))
+            Box(Modifier.fillMaxSize()) {
                 // One stable overlay host interpolates between the page's slot and fullscreen so a
                 // mode switch keeps the composition, SurfaceView and prepared media.
                 val playerSlotBounds = remember { mutableStateOf<Rect?>(null) }
@@ -684,8 +630,9 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                     state.overlay is WatchOverlay.ItemMenu || state.overlay is WatchOverlay.Save ||
                     state.overlay is WatchOverlay.Feedback
                 BoxWithConstraints(Modifier.fillMaxSize()
-                    .watchPageContent(fullscreenProgress = { fullscreenProgress }) { pageProgress() }
-                    .then(if (revealingSource || fullscreenCoversPage) Modifier.clearAndSetSemantics {} else Modifier)
+                    .watchPageContent(fullscreenProgress = { fullscreenProgress }) { !revealingSource && !localMiniCollapse }
+                    .background(DesignTokens.Background)
+                    .then(if (revealingSource || localMiniCollapse || fullscreenCoversPage) Modifier.clearAndSetSemantics {} else Modifier)
                     .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
                     val hideWatchControls = state.searchOpen || state.overlay is WatchOverlay.ItemMenu ||
                         state.overlay is WatchOverlay.Save || state.overlay is WatchOverlay.Feedback ||
@@ -725,6 +672,27 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                         ?: (56 + WindowInsets.safeDrawing.getBottom(this).toDp().value.toInt())
                 }
                 val slot = playerSlotBounds.value
+                // First root draw can precede the player slot: bridge the backdrop gap at source
+                // geometry, local to the entrance so a reverse reveal can't restore an old mini.
+                if (!playerDrawn.value && miniRestoreFrame != null &&
+                    miniRestoreFrame.frame.videoId == playerState.videoId && !miniRestoreFrame.frame.image.isRecycled) Canvas(
+                    Modifier.fillMaxSize().testTag("watch-mini-entry-bridge"),
+                ) {
+                    val bounds = miniRestoreFrame.bounds.run { RectF(left, top, right, bottom) }
+                    val video = miniRestoreFrame.videoBounds.run { RectF(left, top, right, bottom) }
+                    val radius = MiniPlayerLayout.CORNER_DP * density
+                    val clip = Path().apply {
+                        addRoundRect(bounds, radius, radius, Path.Direction.CW)
+                    }
+                    val canvas = drawContext.canvas.nativeCanvas
+                    val saved = canvas.save()
+                    val position = IntArray(2).also(miniBridgeHost::getLocationInWindow)
+                    canvas.translate(-position[0].toFloat(), -position[1].toFloat())
+                    canvas.clipPath(clip)
+                    canvas.drawColor(Color.BLACK)
+                    canvas.drawBitmap(miniRestoreFrame.frame.image, null, video, miniPicturePaint)
+                    canvas.restoreToCount(saved)
+                }
                 MiniPlayerWindow(
                     screenWidthDp = LocalConfiguration.current.screenWidthDp,
                     bottomInsetDp = miniBottomInset,
@@ -759,7 +727,6 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                         sheetPlayerBottomPx = if (fullscreen || playerState.mini || pip) 0 else it.bottom.toInt()
                     },
                     onMiniDragChanged = { revealingSource = it },
-                    onMiniDragProgress = { miniDragProgress = it },
                     onMiniSettled = { bounds ->
                         afterMiniCollapse?.also { afterMiniCollapse = null }?.invoke(bounds)
                     },
@@ -769,12 +736,17 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                     onEntryProgress = { entryProgress.floatValue = it },
                     onFullscreenProgress = { fullscreenProgress = it },
                     // Entrances without a thumbnail reveal only after real player bounds draw.
-                    onReadyForDisplay = { playerDrawn.value = true },
+                    onReadyForDisplay = {
+                        playerDrawn.value = true
+                        lifecycleScope.launch {
+                            if (awaitWindowFrame(window.decorView)) WatchTransition.completeMiniRestore(intent)
+                        }
+                    },
                     onDismiss = playerViewModel::onMiniClose,
                     modifier = Modifier.then(if (panelsCover) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     WatchPlayer(Modifier.fillMaxSize(), { onBackPressedDispatcher.onBackPressed() }, pip, presentationState = miniHandoffState,
-                        chromeReveal = { watchPageReveal(pageProgress()) }, observeRotation = true,
+                        chromeReveal = { if (revealingSource || localMiniCollapse || entryProgress.floatValue < 1f) 0f else 1f }, observeRotation = true,
                         onSurfaceChanged = {
                             if (playerSurface !== it && miniHandoffCapture != null) cancelMiniHandoff()
                             playerSurface = it
@@ -843,7 +815,6 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
         NavigationTransitions.clearCloseOverride(this)
         val hasOrigin = WatchTransition.origin(intent) != null
         val prepared = WatchTransition.hasPreparedBackdrop(intent)
-        if (prepared) entryBackdrop = WatchTransition.backdrop(intent)
         // A recommendation reuses this host: keep its browse destination without replaying the entrance.
         waitForEntryDraw = hasOrigin && prepared
         transitionVersion++
@@ -961,13 +932,15 @@ class WatchActivity : PlaybackActivity(), WatchSheetHost {
                 }
                 if (settledBounds != null) WatchTransition.settleMiniAt(settledBounds)
                 else WatchTransition.beginMiniEntry(playerWindowBounds ?: bounds)
+                val miniDisplay = if (settledBounds != null) WatchTransition.prepareMiniDisplay() else null
                 // Publication lets STARTED browse hosts attach. Keep this in the
                 // same main-thread callback as navigation, after capturing the live source.
                 playerViewModel.enterMiniPlayer()
                 lifecycleScope.launch {
                     // Submit the retained picture before finishing exposes the replacement window.
-                    withTimeoutOrNull(350L) {
-                        awaitWindowFrame(window.decorView)
+                    withTimeoutOrNull(if (miniDisplay != null) 1_500L else 350L) {
+                        if (miniDisplay != null) WatchTransition.awaitMiniDisplay(miniDisplay)
+                        else awaitWindowFrame(window.decorView)
                     }
                     if (!isDestroyed && !isFinishing && handoffVersion == miniHandoffVersion)
                         navigate(true)

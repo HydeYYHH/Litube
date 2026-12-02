@@ -81,6 +81,49 @@ class MusicViewModelTest {
         assertEquals(MusicTab.Home.browseId, model.state.value.page?.title)
     }
 
+    @Test fun homeCategoriesKeepTheirNavigationAcrossLibraryAndFilterResponses() = runTest {
+        val categories = listOf(MusicCommand("Relax", "relax-v1", selectionId = "relax"),
+            MusicCommand("Feel good", "feel-v1", selectionId = "feel"))
+        val requestedFilters = mutableListOf<String>()
+        var homeReads = 0
+        val filtered = CompletableDeferred<MusicPage>()
+        val repository = object : MusicRepository by Pages() {
+            override suspend fun page(request: MusicRequest) = MusicPage(title = request.browseId,
+                filters = if (request.browseId == MusicTab.Home.browseId) {
+                    if (homeReads++ == 0) categories else categories.reversed().map { it.copy(title = "Server changed ${it.title}") }
+                } else emptyList())
+            override suspend fun filter(key: String): MusicPage {
+                requestedFilters += key
+                return filtered.await()
+            }
+        }
+        val model = MusicViewModel(repository, SavedStateHandle())
+        advanceUntilIdle()
+        model.tab(MusicTab.Library)
+        assertEquals(categories, model.state.value.navigationFilters)
+        advanceUntilIdle()
+        assertTrue(model.state.value.page!!.filters.isEmpty())
+        assertEquals(categories, model.state.value.navigationFilters)
+        model.filter("relax")
+        runCurrent()
+        assertEquals(listOf("relax-v1"), requestedFilters)
+        assertEquals(MusicTab.Home, model.state.value.tab)
+        assertEquals("relax", model.state.value.filterId)
+        assertEquals(categories, model.state.value.navigationFilters)
+        filtered.complete(MusicPage(filters = listOf(MusicCommand("Changed title", "relax-v2", selectionId = "relax"))))
+        advanceUntilIdle()
+        assertEquals(listOf("Relax", "Feel good"), model.state.value.navigationFilters.map { it.title })
+        assertEquals(listOf("relax", "feel"), model.state.value.navigationFilters.map { it.selectionId })
+        assertEquals("relax-v2", model.state.value.navigationFilters.first().key)
+        model.tab(MusicTab.Library)
+        model.clearFilter()
+        assertEquals(MusicTab.Home, model.state.value.tab)
+        assertNull(model.state.value.filterId)
+        assertEquals(listOf("Relax", "Feel good"), model.state.value.navigationFilters.map { it.title })
+        advanceUntilIdle()
+        assertEquals(listOf("Relax", "Feel good"), model.state.value.navigationFilters.map { it.title })
+    }
+
     @Test fun sessionChangeRetiresPrivatePagesAndSectionPagingKeepsOtherShelves() = runTest {
         val model = MusicViewModel(Pages(), SavedStateHandle())
         advanceUntilIdle()

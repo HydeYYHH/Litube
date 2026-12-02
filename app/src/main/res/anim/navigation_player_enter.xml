@@ -2,10 +2,7 @@
 <set xmlns:android="http://schemas.android.com/apk/res/android"
     android:duration="240"
     android:interpolator="@interpolator/navigation_spatial">
-    <translate
-        android:fromYDelta="100%p"
-        android:toYDelta="0" />
     <alpha
-        android:fromAlpha="0.88"
+        android:fromAlpha="0.0"
         android:toAlpha="1.0" />
 </set>

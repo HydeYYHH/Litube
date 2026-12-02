@@ -128,7 +128,6 @@ class TrafficVerificationActivity : ComponentActivity() {
         NavigationTransitions.finishPage(
             this,
             isTab = false,
-            tabBackwards = false,
             instant = false,
         ) {
             super.finish()

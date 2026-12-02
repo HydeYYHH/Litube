@@ -11,7 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -135,6 +134,7 @@ import com.hhst.youtubelite.player.surface.OptionDialog
 import com.hhst.youtubelite.player.surface.OptionRow
 import com.hhst.youtubelite.player.surface.PlayerModalSheet
 import com.hhst.youtubelite.player.surface.PlayerUi
+import com.hhst.youtubelite.player.surface.playerPictureSize
 import com.hhst.youtubelite.player.surface.QueueSheet
 import com.hhst.youtubelite.player.surface.SleepTimerDialog
 import com.hhst.youtubelite.player.surface.formatSleepTimerBadge
@@ -201,7 +201,6 @@ fun MusicPlayerScreen(
     onRestoreFramePositioned: (Int) -> Unit = {},
     initialMediaBounds: Rect? = null,
     initialMediaFrame: Bitmap? = null,
-    backdrop: Bitmap? = null,
     predictiveProgress: Float? = null,
     relatedEntryMenu: (@Composable (entry: MusicEntry, dismissMenu: () -> Unit, closePanel: () -> Unit) -> Unit)? = null,
     onMinimizeComplete: (Rect?) -> Unit = { onBack() },
@@ -257,8 +256,10 @@ fun MusicPlayerScreen(
     val ready by rememberUpdatedState(entryAnimationReady)
     val entry = remember(restoreKey, initialMediaBounds) { Animatable(if (initialMediaBounds == null) 1f else 0f) }
     val restoreVideoId = remember(restoreKey) { state.videoId }
-    val restoreBounds = initialMediaBounds?.takeIf { motionScale > 0f && entry.value < 1f }
-    val restoring = restoreBounds != null
+    val restoring by remember(entry, initialMediaBounds, motionScale) {
+        derivedStateOf { initialMediaBounds != null && motionScale > 0f && entry.value < 1f }
+    }
+    val restoreBounds = initialMediaBounds.takeIf { restoring }
     LaunchedEffect(restoreKey, initialMediaBounds, mediaBounds.isEmpty, motionScale) {
         if (initialMediaBounds == null || motionScale <= 0f) {
             entry.snapTo(1f)
@@ -292,8 +293,11 @@ fun MusicPlayerScreen(
     var draggingCollapse by remember(restoreKey) { mutableStateOf(false) }
     var closingPlayer by remember(restoreKey) { mutableStateOf(false) }
     var collapseJob by remember(restoreKey) { mutableStateOf<Job?>(null) }
-    val animatedCollapse = maxOf(dragCollapse, predictiveProgress?.coerceIn(0f, 1f) ?: 0f)
-    val collapsing = animatedCollapse > 0.001f || draggingCollapse || closingPlayer && motionScale > 0f
+    val currentPredictiveProgress by rememberUpdatedState(predictiveProgress)
+    val animatedCollapse = { maxOf(dragCollapse, currentPredictiveProgress?.coerceIn(0f, 1f) ?: 0f) }
+    val collapsing by remember(restoreKey, motionScale) {
+        derivedStateOf { animatedCollapse() > 0.001f || draggingCollapse || closingPlayer && motionScale > 0f }
+    }
 
     val isVideoMode = state.musicVideoView
     val fullscreenMotion = remember { Animatable(if (state.fullscreen && isVideoMode) 1f else 0f) }
@@ -382,22 +386,28 @@ fun MusicPlayerScreen(
             corner = MiniPlayerLayout.Corner.BOTTOM_RIGHT,
         )
     } else Rect.Zero
-    val (dockedCollapseBounds, chosenBottomCorner) = if (
-        !mediaBounds.isEmpty && bottomLeftMiniBounds != Rect.Zero && bottomRightMiniBounds != Rect.Zero
-    ) {
-        MiniPlayerLayout.pullDownBounds(
-            origin = pictureOrigin,
-            bottomLeft = bottomLeftMiniBounds,
-            bottomRight = bottomRightMiniBounds,
-            baseCorner = pullBaseCorner,
-            progress = animatedCollapse,
-            horizontalDx = dragDx,
-            parentWidthPx = parentWidthPx,
-        )
-    } else Rect.Zero to baseBottomCorner
+    val collapseGeometry = remember(pictureOrigin, bottomLeftMiniBounds, bottomRightMiniBounds,
+        pullBaseCorner, parentWidthPx, baseBottomCorner, restoreKey) {
+        derivedStateOf {
+            if (!pictureOrigin.isEmpty && bottomLeftMiniBounds != Rect.Zero && bottomRightMiniBounds != Rect.Zero) {
+                MiniPlayerLayout.pullDownBounds(
+                    origin = pictureOrigin,
+                    bottomLeft = bottomLeftMiniBounds,
+                    bottomRight = bottomRightMiniBounds,
+                    baseCorner = pullBaseCorner,
+                    progress = animatedCollapse(),
+                    horizontalDx = dragDx,
+                    parentWidthPx = parentWidthPx,
+                )
+            } else Rect.Zero to baseBottomCorner
+        }
+    }
+    val chosenBottomCorner by remember(collapseGeometry) { derivedStateOf { collapseGeometry.value.second } }
     // Layout can change while held; keep the grab point attached to the finger, not the re-measured picture or dock.
-    val liveCollapseOffset = if (draggingCollapse) dragCenter - dockedCollapseBounds.center else collapseOffset
-    val pullCollapseBounds = dockedCollapseBounds.translate(liveCollapseOffset)
+    val pullCollapseBounds = {
+        val docked = collapseGeometry.value.first
+        docked.translate(if (draggingCollapse) dragCenter - docked.center else collapseOffset)
+    }
     val targetMiniBounds = if (chosenBottomCorner == MiniPlayerLayout.Corner.BOTTOM_LEFT) {
         bottomLeftMiniBounds
     } else {
@@ -717,32 +727,6 @@ fun MusicPlayerScreen(
 
     Box(Modifier.fillMaxSize().onGloballyPositioned { contentOrigin = it.positionInWindow(); contentSize = it.size }
         .then(swipeMinimizeModifier).then(swipeTrackModifier)) {
-        if (backdrop != null && (restoring || collapsing)) {
-            Image(
-                bitmap = backdrop.asImageBitmap(),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.FillBounds,
-            )
-        }
-        val bgAlpha = if (restoring) {
-            ((entry.value - 0.08f) / 0.92f).coerceIn(0f, 1f)
-        } else {
-            val rem = (1f - animatedCollapse).coerceIn(0f, 1f)
-            rem * rem * (1f - animatedCollapse * 0.25f).coerceAtLeast(0f)
-        }
-        val fullContentAlpha = if (restoring) {
-            ((entry.value - 0.18f) / 0.82f).coerceIn(0f, 1f)
-        } else {
-            (1f - animatedCollapse / 0.36f).coerceIn(0f, 1f)
-        }
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = if (backdrop == null) 1f else bgAlpha }
-                .then(if (ambient) Modifier.background(Brush.verticalGradient(listOf(topBg, midBg, bottomBg))) else Modifier.background(background)),
-        )
 
         BoxWithConstraints(
             Modifier
@@ -789,11 +773,11 @@ fun MusicPlayerScreen(
                         .fillMaxSize()
                         .then(pageModifier)
                         .graphicsLayer {
-                            alpha = fullContentAlpha * (1f - fullscreenAmount)
+                            alpha = if (collapsing) 0f else 1f - fullscreenAmount
                         }
                         .then(if (ambient) Modifier.background(Brush.verticalGradient(listOf(topBg, midBg, bottomBg))) else Modifier.background(background))
                         .windowInsetsPadding(safeDrawing)
-                        .then(if (lyricsOpen || state.fullscreen) Modifier.clearAndSetSemantics {} else Modifier),
+                        .then(if (lyricsOpen || state.fullscreen || collapsing) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     Row(
                         Modifier
@@ -1379,11 +1363,6 @@ fun MusicPlayerScreen(
                         modifier = Modifier.weight(1f).testTag("music-open-queue"),
                     )
                     BottomSheetTriggerTab(
-                        label = stringResource(R.string.music_lyrics),
-                        onClick = { lyricsOpen = true },
-                        modifier = Modifier.weight(1f).testTag("music-open-lyrics"),
-                    )
-                    BottomSheetTriggerTab(
                         label = stringResource(R.string.music_related),
                         onClick = { sheetTab = 2; panelOpen = true },
                         modifier = Modifier.weight(1f).testTag("music-open-related"),
@@ -1403,100 +1382,104 @@ fun MusicPlayerScreen(
             renderTrackPage(null, false, Modifier.graphicsLayer { translationY = trackDragY })
 
         // Only the column owns safe-area padding; the picture uses the full host's constraints and the stage's window coordinates.
-        val originOffset = contentOrigin
-        if (isVideoMode && !mediaBounds.isEmpty) {
-            // One surface follows all three geometries; moving it out of the fading page avoids replacing live video with album artwork while frame capture is pending.
-            val normalBounds = if (restoreBounds != null) lerp(restoreBounds, mediaBounds, entry.value) else mediaBounds
-            val bounds = if (collapsing && pullCollapseBounds != Rect.Zero) pullCollapseBounds
-                else lerp(normalBounds, fullscreenBounds, fullscreenAmount)
-            val cornerDp = when {
-                restoring -> lerp(MiniPlayerLayout.CORNER_DP.toFloat(), 12f, entry.value)
-                collapsing -> lerp(lerp(12f, 0f, fullscreenAmount), MiniPlayerLayout.CORNER_DP.toFloat(), animatedCollapse)
-                else -> lerp(12f, 0f, fullscreenAmount)
-            }.dp
-            val collapseFrame = WatchTransition.videoFrame?.takeIf {
-                collapsing && it.videoId == state.videoId && !it.image.isRecycled
-            }?.image
-            Box(Modifier
-                .align(AbsoluteAlignment.TopLeft)
-                .absoluteOffset { IntOffset((bounds.left - originOffset.x).roundToInt(), (bounds.top - originOffset.y).roundToInt()) }
-                .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
-                .graphicsLayer { translationY = if (!collapsing && !restoring && fullscreenAmount <= 0.001f) trackDragY else 0f }
-                .testTag(if (collapsing) "music-floating-picture" else "music-video-picture")
-                .onGloballyPositioned {
-                    if (restoring && it.size.width > 0 && it.size.height > 0) onRestoreFramePositioned(restoreKey)
-                }
-                .clip(RoundedCornerShape(cornerDp))
-                .background(Color.Black)) {
-                WatchPlayer(Modifier.fillMaxSize(), onBack = {
-                    if (state.fullscreen) player.onFullscreenToggle() else triggerAnimatedMinimize()
-                }, embeddedInMusic = !state.fullscreen, inheritTheme = true,
-                    entryFrame = if (collapsing) null else fullscreenFrame ?: initialMediaFrame.takeIf { state.videoId == restoreVideoId },
-                    handoffInMotion = restoring || collapsing || fullscreenMotion.isRunning,
-                    onSwitchToCover = { haptic(); player.onMusicVideoView(false) },
-                    onSurfaceChanged = onVideoSurfaceChanged)
-                collapseFrame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-            }
-        }
-        if (!isVideoMode && restoreBounds != null) {
-            val dest = if (mediaBounds.isEmpty) restoreBounds else mediaBounds
-            val bounds = lerp(restoreBounds, dest, entry.value)
-            val cornerDp = lerp(MiniPlayerLayout.CORNER_DP.toFloat(), 12f, entry.value).dp
-            Box(
-                Modifier
+        val renderPicture: @Composable () -> Unit = {
+            val originOffset = contentOrigin
+            if (isVideoMode && !mediaBounds.isEmpty) {
+                val normalBounds = if (restoreBounds != null) lerp(restoreBounds, mediaBounds, entry.value) else mediaBounds
+                val bounds = if (collapsing && pullCollapseBounds() != Rect.Zero) pullCollapseBounds()
+                    else lerp(normalBounds, fullscreenBounds, fullscreenAmount)
+                val cornerDp = when {
+                    restoring -> lerp(MiniPlayerLayout.CORNER_DP.toFloat(), 12f, entry.value)
+                    collapsing -> lerp(lerp(12f, 0f, fullscreenAmount), MiniPlayerLayout.CORNER_DP.toFloat(), animatedCollapse())
+                    else -> lerp(12f, 0f, fullscreenAmount)
+                }.dp
+                val collapseFrame = WatchTransition.videoFrame?.takeIf {
+                    collapsing && it.videoId == state.videoId && !it.image.isRecycled
+                }?.image
+                Box(Modifier
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset { IntOffset((bounds.left - originOffset.x).roundToInt(), (bounds.top - originOffset.y).roundToInt()) }
                     .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
-                    .onGloballyPositioned { if (it.size.width > 0 && it.size.height > 0) onRestoreFramePositioned(restoreKey) }
+                    .graphicsLayer { translationY = if (!collapsing && !restoring && fullscreenAmount <= 0.001f) trackDragY else 0f }
+                    .testTag(if (collapsing) "music-floating-picture" else "music-video-picture")
+                    .onGloballyPositioned {
+                        if (restoring && it.size.width > 0 && it.size.height > 0) onRestoreFramePositioned(restoreKey)
+                    }
                     .clip(RoundedCornerShape(cornerDp))
-                    .background(Color(0xFF141418)),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    initialMediaFrame != null -> Image(
-                        initialMediaFrame.asImageBitmap(),
-                        null,
-                        Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit,
-                    )
-                    artworkUrl.isNotBlank() -> Artwork(
-                        artworkUrl,
-                        Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                    else -> AppIcon(AppIcon.Music, color = Color.White.copy(alpha = 0.85f))
+                    .background(Color.Black)) {
+                    Box(Modifier.playerPictureSize(bounds, mediaBounds, restoring || collapsing)) {
+                        WatchPlayer(Modifier.fillMaxSize(), onBack = {
+                            if (state.fullscreen) player.onFullscreenToggle() else triggerAnimatedMinimize()
+                        }, embeddedInMusic = !state.fullscreen, inheritTheme = true,
+                            entryFrame = if (collapsing) null else fullscreenFrame ?: initialMediaFrame.takeIf { state.videoId == restoreVideoId },
+                            handoffInMotion = restoring || collapsing || fullscreenMotion.isRunning,
+                            onSwitchToCover = { haptic(); player.onMusicVideoView(false) },
+                            onSurfaceChanged = onVideoSurfaceChanged)
+                        collapseFrame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                    }
                 }
             }
-        } else if (!isVideoMode && collapsing && !mediaBounds.isEmpty && pullCollapseBounds != Rect.Zero) {
-            val bounds = pullCollapseBounds
-            val cornerDp = lerp(12f, MiniPlayerLayout.CORNER_DP.toFloat(), animatedCollapse).dp
-            val collapseFrame = coverFrame?.takeUnless { it.isRecycled }
-            Box(
-                Modifier
-                    .align(AbsoluteAlignment.TopLeft)
-                    .absoluteOffset { IntOffset((bounds.left - originOffset.x).roundToInt(), (bounds.top - originOffset.y).roundToInt()) }
-                    .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
-                    .testTag("music-floating-picture")
-                    .clip(RoundedCornerShape(cornerDp))
-                    .background(if (isVideoMode) Color.Black else Color(0xFF141418)),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    collapseFrame != null -> Image(
-                        collapseFrame.asImageBitmap(),
-                        null,
-                        Modifier.fillMaxSize(),
-                        contentScale = if (isVideoMode) ContentScale.Fit else ContentScale.Crop,
-                    )
-                    artworkUrl.isNotBlank() -> Artwork(
-                        artworkUrl,
-                        Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                    )
-                    else -> AppIcon(AppIcon.Music, color = Color.White.copy(alpha = 0.85f))
+            if (!isVideoMode && restoreBounds != null) {
+                val dest = if (mediaBounds.isEmpty) restoreBounds else mediaBounds
+                val bounds = lerp(restoreBounds, dest, entry.value)
+                val cornerDp = lerp(MiniPlayerLayout.CORNER_DP.toFloat(), 12f, entry.value).dp
+                Box(
+                    Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .absoluteOffset { IntOffset((bounds.left - originOffset.x).roundToInt(), (bounds.top - originOffset.y).roundToInt()) }
+                        .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
+                        .onGloballyPositioned { if (it.size.width > 0 && it.size.height > 0) onRestoreFramePositioned(restoreKey) }
+                        .clip(RoundedCornerShape(cornerDp))
+                        .background(Color(0xFF141418)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        initialMediaFrame != null -> Image(
+                            initialMediaFrame.asImageBitmap(),
+                            null,
+                            Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                        )
+                        artworkUrl.isNotBlank() -> Artwork(
+                            artworkUrl,
+                            Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                        else -> AppIcon(AppIcon.Music, color = Color.White.copy(alpha = 0.85f))
+                    }
+                }
+            } else if (!isVideoMode && collapsing && !mediaBounds.isEmpty && pullCollapseBounds() != Rect.Zero) {
+                val bounds = pullCollapseBounds()
+                val cornerDp = lerp(12f, MiniPlayerLayout.CORNER_DP.toFloat(), animatedCollapse()).dp
+                val collapseFrame = coverFrame?.takeUnless { it.isRecycled }
+                Box(
+                    Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .absoluteOffset { IntOffset((bounds.left - originOffset.x).roundToInt(), (bounds.top - originOffset.y).roundToInt()) }
+                        .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
+                        .testTag("music-floating-picture")
+                        .clip(RoundedCornerShape(cornerDp))
+                        .background(if (isVideoMode) Color.Black else Color(0xFF141418)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        collapseFrame != null -> Image(
+                            collapseFrame.asImageBitmap(),
+                            null,
+                            Modifier.fillMaxSize(),
+                            contentScale = if (isVideoMode) ContentScale.Fit else ContentScale.Crop,
+                        )
+                        artworkUrl.isNotBlank() -> Artwork(
+                            artworkUrl,
+                            Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                        else -> AppIcon(AppIcon.Music, color = Color.White.copy(alpha = 0.85f))
+                    }
                 }
             }
         }
+        renderPicture()
 
         if (panelOpen) {
             var relatedMenu by remember(state.videoId) { mutableStateOf<MusicEntry?>(null) }
@@ -1516,6 +1499,7 @@ fun MusicPlayerScreen(
                     ) {
                         listOf(0 to R.string.music_up_next, 2 to R.string.music_related).forEach { (idx, label) ->
                             val selected = panelPager.currentPage == if (idx == 0) 0 else 1
+                            val fraction = (1f - abs(panelPager.currentPage + panelPager.currentPageOffsetFraction - if (idx == 0) 0 else 1)).coerceIn(0f, 1f)
                             val tabLabel = if (idx == 0 && state.queueItems.isNotEmpty()) {
                                 "${stringResource(label)} · ${state.queueItems.size}"
                             } else {
@@ -1525,6 +1509,7 @@ fun MusicPlayerScreen(
                                 Modifier
                                     .testTag("music-panel-tab-$idx")
                                     .clip(RoundedCornerShape(10.dp))
+                                    .background(DesignTokens.Surface.copy(alpha = fraction))
                                     .selectable(selected = selected, role = Role.Tab) {
                                         scope.launch {
                                             panelPager.animateScrollToPage(if (idx == 0) 0 else 1,
@@ -1538,7 +1523,7 @@ fun MusicPlayerScreen(
                                     tabLabel,
                                     size = 14,
                                     weight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) DesignTokens.Ink else DesignTokens.Secondary,
+                                    color = androidx.compose.ui.graphics.lerp(DesignTokens.Secondary, DesignTokens.Ink, fraction),
                                 )
                             }
                         }

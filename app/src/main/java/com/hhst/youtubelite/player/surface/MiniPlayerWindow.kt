@@ -94,6 +94,22 @@ internal val LocalMiniTransitionActive = compositionLocalOf { false }
 internal val LocalPlayerWindowInMotion = compositionLocalOf { false }
 internal val LocalMiniChromeReveal = compositionLocalOf<() -> Float> { { 1f } }
 
+@Composable
+internal fun Modifier.playerPictureSize(viewport: Rect, nativeBounds: Rect, scaling: Boolean): Modifier {
+    val density = LocalDensity.current
+    val sameAspect = !viewport.isEmpty && !nativeBounds.isEmpty &&
+        abs(viewport.width / viewport.height - nativeBounds.width / nativeBounds.height) < .01f
+    return if (scaling && sameAspect) {
+        wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
+            .requiredSize(with(density) { nativeBounds.width.toDp() }, with(density) { nativeBounds.height.toDp() })
+            .graphicsLayer {
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleX = viewport.width / nativeBounds.width
+                scaleY = viewport.height / nativeBounds.height
+            }
+    } else fillMaxSize()
+}
+
 private data class DrawnWindowFrame(val viewport: Rect, val boundsInWindow: Rect)
 
 private class WindowDrawRequest(val target: () -> Rect) {
@@ -949,10 +965,12 @@ fun MiniPlayerWindow(
         }
     }
 
+    val miniChromeProgress = rememberUpdatedState(if (revealingSource) reportedMiniDragProgress.coerceIn(0f, 1f) else 1f)
+    val miniChromeReveal = remember { { miniChromeProgress.value } }
     CompositionLocalProvider(LocalMiniPlayerHandle provides if (mini) handle else null,
         LocalMiniTransitionActive provides (revealingSource && !mini),
         LocalPlayerWindowInMotion provides (transitionRunning || entryPending || swiping),
-        LocalMiniChromeReveal provides { if (revealingSource) ((reportedMiniDragProgress - 0.8f) / 0.2f).coerceIn(0f, 1f) else 1f },
+        LocalMiniChromeReveal provides miniChromeReveal,
         LocalFullscreenSwipeHandle provides if (!mini && fullscreenSwipeEnabled) fullscreenSwipe else null) {
         Box(
             modifier = modifier
@@ -980,7 +998,6 @@ fun MiniPlayerWindow(
             }
             // Wait until the parent reports its size; with restX/restY still 0 the window would appear at the top-left before moving to its dock.
             if (parentSize.width > 0 && parentSize.height > 0 && viewport.width > 0 && viewport.height > 0 && !entryPending) {
-                // Card entry scales from the destination layout; other modes keep native aspect. SurfaceHolder fixes the video buffer independently.
                 val rounding = if (localMiniTransition && mini) {
                     1f - entryProgress * (1f - localMiniProgress)
                 } else if (!mini && initialBounds != null && entryProgress < 1f && !revealingSource) {
@@ -990,10 +1007,8 @@ fun MiniPlayerWindow(
                 } else 0f
                 val corners = RoundedCornerShape((MiniPlayerLayout.CORNER_DP * rounding).dp)
                 val clipModifier = if (rounding > 0.001f) Modifier.clip(corners) else Modifier
-                // Only card entry scales from a known destination layout; fullscreen/mini release must use current native bounds before the effect starts.
-                val contentSize = IntSize(embeddedBounds.width.roundToInt(), embeddedBounds.height.roundToInt())
-                val scaleCardEntry = !mini && initialBounds != null && entryProgress < 1f &&
-                    !fillsWindow && !revealingSource && contentSize.width > 0 && contentSize.height > 0
+                val scaleCardMotion = !fillsWindow && (revealingSource ||
+                    !mini && initialBounds != null && entryProgress < 1f)
                 val frameViewport = viewport
                 val frameDrawRequest = pendingDrawRequest
                 Box(
@@ -1043,16 +1058,7 @@ fun MiniPlayerWindow(
                         ),
                 ) {
                     Box(
-                        modifier = (if (scaleCardEntry) Modifier
-                            .wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
-                            .requiredSize(with(density) { contentSize.width.coerceAtLeast(1).toDp() }, with(density) { contentSize.height.coerceAtLeast(1).toDp() })
-                            .graphicsLayer {
-                                transformOrigin = TransformOrigin(0f, 0f)
-                                val scale = viewport.width / contentSize.width.coerceAtLeast(1)
-                                scaleX = scale
-                                scaleY = scale
-                            }
-                        else Modifier.fillMaxSize()),
+                        modifier = Modifier.playerPictureSize(frameViewport, embeddedBounds, scaleCardMotion),
                     ) {
                         content()
                     }

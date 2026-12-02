@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.downloader.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -154,6 +155,7 @@ fun DownloadFilterChip(
     label: String,
     compact: Boolean = false,
     capsule: Boolean = false,
+    selectionFraction: (() -> Float)? = null,
     onClick: () -> Unit,
 ) {
     val haptics: HapticsController = koinInject()
@@ -161,16 +163,17 @@ fun DownloadFilterChip(
     val interactions = rememberAppInteractions()
     val selectedBg = AppStyle.Action
     val selectedFg = AppStyle.OnAction
-    val bg by animateColorAsState(
+    val fraction = selectionFraction?.invoke()
+    val bg = if (fraction != null) lerpColor(DesignTokens.Surface, selectedBg, fraction) else animateColorAsState(
         targetValue = if (selected) selectedBg else DesignTokens.Surface,
         animationSpec = tween(motionDuration(140, motionScale)),
         label = "download-chip-bg",
-    )
-    val fg by animateColorAsState(
+    ).value
+    val fg = if (fraction != null) lerpColor(DesignTokens.Ink, selectedFg, fraction) else animateColorAsState(
         targetValue = if (selected) selectedFg else DesignTokens.Ink,
         animationSpec = tween(motionDuration(140, motionScale)),
         label = "download-chip-fg",
-    )
+    ).value
     val shape = if (capsule) CircleShape else RoundedCornerShape(8.dp)
     Box(
         Modifier
@@ -191,7 +194,8 @@ fun DownloadFilterChip(
                 .heightIn(min = if (compact) 32.dp else 34.dp)
                 .clip(shape)
                 .background(bg)
-                .border(0.5.dp, if (selected) Color.Transparent else DesignTokens.Border.copy(alpha = 0.45f), shape)
+                .border(0.5.dp, lerpColor(DesignTokens.Border.copy(alpha = 0.45f), Color.Transparent,
+                    fraction ?: if (selected) 1f else 0f), shape)
                 .appStateLayer(interactions, if (capsule) 18.dp else 8.dp)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

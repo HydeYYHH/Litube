@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
 import java.util.EnumMap
 import androidx.compose.ui.platform.LocalContext
@@ -113,12 +112,12 @@ fun AppTheme(content: @Composable () -> Unit) {
     }
 }
 
-fun ComponentActivity.setAppContent(content: @Composable () -> Unit) {
+fun ComponentActivity.setAppContent(drawBackground: Boolean = true, content: @Composable () -> Unit) {
     val verifiedAvatar = !ContentRepositories.fixtures(intent)
     setContent {
         AppTheme {
             VerifiedAccountAvatar(verifiedAvatar) {
-                Box(Modifier.fillMaxSize().background(DesignTokens.Background)) { content() }
+                Box(Modifier.fillMaxSize().then(if (drawBackground) Modifier.background(DesignTokens.Background) else Modifier)) { content() }
             }
         }
     }
