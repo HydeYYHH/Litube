@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Message
+import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -62,6 +65,7 @@ class SignInActivity : NativeActivity() {
     var currentUrl: String? = null
         private set
     private var browser: WebView? = null
+    private val popups = mutableSetOf<WebView>()
     private var browserCanGoBack by mutableStateOf(false)
     private var timers: WebViewTimerHandle? = null
     private lateinit var model: SignInViewModel
@@ -123,32 +127,11 @@ class SignInActivity : NativeActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createBrowser(savedInstanceState: Bundle?): WebView = WebView(this).also { view ->
         browser = view
-        view.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            userAgentString = Constants.userAgent().replace("; wv", "").replace("Version/4.0 ", "")
-        }
+        view.settings.configureSignIn(loginUserAgent())
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
-        view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                !allowed(request.url)
-            @Suppress("OVERRIDE_DEPRECATION")
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !allowed(Uri.parse(url))
-            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                browserCanGoBack = view.canGoBack()
-            }
-            override fun onPageFinished(view: WebView, url: String) {
-                currentUrl = url
-                browserCanGoBack = view.canGoBack()
-            }
-            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                browserCanGoBack = view.canGoBack()
-            }
-        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        view.webViewClient = signInClient()
+        view.webChromeClient = popupChromeClient()
         KoinJavaComponent.getKoin().get<WebViewTimerOccupancy>().let { occupancy ->
             occupancy.attach(view)
             timers = occupancy.acquire(WebViewTimerOwner.BROWSER)
@@ -157,26 +140,150 @@ class SignInActivity : NativeActivity() {
         if (state == null || view.restoreState(state) == null) view.loadUrl(SignInFlow.SIGN_IN_URL)
     }
 
+    /**
+     * Use the live WebView UA when the startup cache has not been populated yet. Keeping
+     * the Chrome-like form avoids YouTube's mobile Play Store redirect without sending a
+     * stale, hardcoded browser version to Google.
+     */
+    private fun loginUserAgent(): String =
+        Constants.genuineUserAgent.ifBlank { WebSettings.getDefaultUserAgent(this) }
+            .replace("; wv", "").replace("Version/4.0 ", "")
+
+    private fun WebSettings.configureSignIn(userAgent: String) {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        setSupportMultipleWindows(true)
+        javaScriptCanOpenWindowsAutomatically = true
+        userAgentString = userAgent
+    }
+
+    private fun signInClient() = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (!request.isForMainFrame) return false
+            return blockNavigation(request.url)
+        }
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+            blockNavigation(Uri.parse(url))
+
+        override fun onPageFinished(view: WebView, url: String) {
+            currentUrl = url
+            browserCanGoBack = view.canGoBack()
+            flushSessionCookies(url)
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            currentUrl = url
+            browserCanGoBack = view.canGoBack()
+            flushSessionCookies(url)
+        }
+    }
+
+    private fun popupChromeClient() = object : WebChromeClient() {
+        override fun onCreateWindow(
+            view: WebView,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: Message,
+        ): Boolean {
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            val popup = WebView(this@SignInActivity).apply {
+                settings.configureSignIn(loginUserAgent())
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                        if (!url.isNullOrBlank() && url != "about:blank") forwardPopup(view, url)
+                    }
+
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (!request.isForMainFrame) return false
+                        forwardPopup(view, request.url.toString())
+                        return true
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView) = disposePopup(window)
+                }
+            }
+            popups += popup
+            transport.webView = popup
+            resultMsg.sendToTarget()
+            return true
+        }
+
+        override fun onCloseWindow(window: WebView) = disposePopup(window)
+    }
+
+    private fun forwardPopup(popup: WebView, url: String) {
+        if (!SignInNavigationPolicy.isAllowedMainFrame(url)) {
+            Log.w(TAG, "Blocked popup sign-in navigation to ${hostOf(url) ?: "unknown"}")
+            disposePopup(popup)
+            return
+        }
+        browser?.loadUrl(url)
+        disposePopup(popup)
+    }
+
+    private fun disposePopup(popup: WebView) {
+        if (!popups.remove(popup)) return
+        popup.stopLoading()
+        popup.destroy()
+    }
+
+    private fun blockNavigation(uri: Uri): Boolean {
+        if (SignInNavigationPolicy.isAllowedMainFrame(uri.toString())) return false
+        Log.w(TAG, "Blocked sign-in navigation to ${uri.host ?: uri.scheme ?: "unknown"}")
+        return true
+    }
+
+    private fun flushSessionCookies(url: String?) {
+        if (!SignInNavigationPolicy.isYouTubePage(url)) return
+        runCatching { CookieManager.getInstance().flush() }
+            .onFailure { Log.w(TAG, "Unable to flush sign-in cookies", it) }
+    }
+
     private fun verifyBrowser() {
         if (fixture) return
         val view = browser ?: return
         val uri = runCatching { Uri.parse(view.url) }.getOrNull() ?: return
-        if (!youtube(uri)) {
-            model.onAction(SignInAction.Retry)
+        if (!SignInNavigationPolicy.isYouTubePage(uri.toString())) {
+            model.showMissingLogin()
             return
         }
-        view.evaluateJavascript("(function(){try{return String(ytcfg.get(\"SESSION_INDEX\"));}catch(e){return null;}})()") { result ->
-            if (isFinishing || isDestroyed || browser !== view) return@evaluateJavascript
-            val cookies = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
-            val index = result.trim('"').toIntOrNull()
-                ?: uri.getQueryParameter("authuser")?.toIntOrNull() ?: 0
+        val fallbackIndex = uri.getQueryParameter("authuser")?.toIntOrNull() ?: 0
+        var completed = false
+        fun complete(index: Int) {
+            if (completed) return
+            completed = true
+            if (isFinishing || isDestroyed || browser !== view) return
+            val cookies = CookieManager.getInstance().getCookie(COOKIE_ORIGIN).orEmpty()
             val session = runCatching { WebSession(cookies, index) }.getOrNull()
+            Log.i(TAG, "Verifying sign-in page host=${uri.host} signedIn=${session?.signedIn == true} index=$index")
             if (session == null || !session.signedIn) {
                 model.showMissingLogin()
-                return@evaluateJavascript
+                return
             }
-            CookieManager.getInstance().flush()
+            runCatching { CookieManager.getInstance().flush() }
             model.onAction(SignInAction.Complete(session))
+        }
+        // SESSION_INDEX only selects between multiple signed-in accounts. If the page is
+        // still settling, fall back to authuser/0 instead of leaving the user on a spinner.
+        val timeout = Runnable { complete(fallbackIndex) }
+        view.postDelayed(timeout, SESSION_INDEX_TIMEOUT_MS)
+        runCatching {
+            view.evaluateJavascript(
+                "(function(){try{return String(ytcfg.get(\"SESSION_INDEX\"));}catch(e){return null;}})()",
+            ) { result ->
+                view.removeCallbacks(timeout)
+                complete(result.trim('"').toIntOrNull() ?: fallbackIndex)
+            }
+        }.onFailure {
+            view.removeCallbacks(timeout)
+            complete(fallbackIndex)
         }
     }
 
@@ -186,6 +293,7 @@ class SignInActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        popups.toList().forEach(::disposePopup)
         timers?.release()
         timers = null
         browser?.apply { stopLoading(); destroy() }
@@ -193,9 +301,13 @@ class SignInActivity : NativeActivity() {
         super.onDestroy()
     }
 
-    private fun youtube(uri: Uri) = uri.scheme == "https" &&
-        (uri.host == "youtube.com" || uri.host?.endsWith(".youtube.com") == true)
-    private fun allowed(uri: Uri) = youtube(uri) || uri.scheme == "https" &&
-        (uri.host == "accounts.google.com" || uri.host == "consent.google.com" || uri.host == "myaccount.google.com")
-    private companion object { const val WEB_STATE = "web_sign_in_state" }
+    private fun hostOf(url: String): String? =
+        runCatching { Uri.parse(url).host }.getOrNull()
+
+    private companion object {
+        const val WEB_STATE = "web_sign_in_state"
+        const val COOKIE_ORIGIN = "https://www.youtube.com"
+        const val SESSION_INDEX_TIMEOUT_MS = 2_000L
+        const val TAG = "SignInActivity"
+    }
 }

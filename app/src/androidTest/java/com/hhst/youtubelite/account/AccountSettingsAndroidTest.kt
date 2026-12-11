@@ -13,7 +13,6 @@ import androidx.test.runner.lifecycle.Stage
 import com.hhst.youtubelite.R
 import com.hhst.youtubelite.account.SignInActivity
 import com.hhst.youtubelite.channel.ChannelActivity
-import com.hhst.youtubelite.core.UrlPolicy
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PreferenceKeys
 import com.hhst.youtubelite.library.YouActivity
@@ -133,7 +132,10 @@ class AccountSettingsAndroidTest {
                 .filterIsInstance<SignInActivity>().single().currentUrl
         }
         assertFalse("The WEB login must expose its browser URL", url.isNullOrBlank())
-        assertTrue("the verification URL must stay inside the allowlisted login boundary", UrlPolicy.isLoginUrl(url))
+        assertTrue(
+            "the verification URL must stay on an HTTPS sign-in page",
+            SignInNavigationPolicy.isAllowedMainFrame(url),
+        )
     }
 
     @Test fun settingsRowOpensTheNativeSettingsHost() {
