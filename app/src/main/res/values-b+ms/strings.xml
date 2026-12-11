@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Tetapan pemberitahuan Android untuk Litube</string>
     <string name="subscription_visit_channel">Lawati saluran</string>
     <string name="web_sign_in_continue">Teruskan dengan akaun ini</string>
+    <string name="web_sign_in_hint">Selepas selesai log masuk YouTube, ketik butang untuk menggunakan akaun semasa.</string>
     <string name="action_in_progress">Bekerja…</string>
     <string name="unsubscribe">Nyahlanggan</string>
     <string name="unsubscribe_title">Nyahlanggan saluran ini?</string>

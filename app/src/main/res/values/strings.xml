@@ -198,6 +198,7 @@
     <string name="copied">Copied</string>
     <string name="link_copied">Link copied</string>
     <string name="web_sign_in_continue">Continue with this account</string>
+    <string name="web_sign_in_hint">After completing YouTube sign-in, tap the button to use the current account.</string>
     <string name="playlist_too_large_to_download">This playlist is too large to download at once</string>
     <string name="copy_all">Copy all</string>
     <string name="queue_now_playing">Now playing</string>

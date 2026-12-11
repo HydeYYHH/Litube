@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Setări de notificare Android pentru Litube</string>
     <string name="subscription_visit_channel">Vizitați canalul</string>
     <string name="web_sign_in_continue">Continuați cu acest cont</string>
+    <string name="web_sign_in_hint">După ce finalizați conectarea la YouTube, atingeți butonul pentru a utiliza contul curent.</string>
     <string name="action_in_progress">Funcționează...</string>
     <string name="unsubscribe">Dezabonare</string>
     <string name="unsubscribe_title">Vă dezabonați de la acest canal?</string>

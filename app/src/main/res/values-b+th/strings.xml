@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">การตั้งค่าการแจ้งเตือน Android สำหรับ Litube</string>
     <string name="subscription_visit_channel">เยี่ยมชมช่อง</string>
     <string name="web_sign_in_continue">ดำเนินการต่อด้วยบัญชีนี้</string>
+    <string name="web_sign_in_hint">หลังจากลงชื่อเข้าใช้ YouTube เสร็จแล้ว ให้แตะปุ่มเพื่อใช้บัญชีปัจจุบัน</string>
     <string name="action_in_progress">ทำงาน...</string>
     <string name="unsubscribe">ยกเลิกการสมัคร</string>
     <string name="unsubscribe_title">ยกเลิกการติดตามช่องนี้?</string>

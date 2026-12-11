@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube ਲਈ Android ਸੂਚਨਾ ਸੈਟਿੰਗਾਂ</string>
     <string name="subscription_visit_channel">ਚੈਨਲ \'ਤੇ ਜਾਓ</string>
     <string name="web_sign_in_continue">ਇਸ ਖਾਤੇ ਨਾਲ ਜਾਰੀ ਰੱਖੋ</string>
+    <string name="web_sign_in_hint">YouTube ਵਿੱਚ ਸਾਈਨ ਇਨ ਪੂਰਾ ਕਰਨ ਤੋਂ ਬਾਅਦ, ਮੌਜੂਦਾ ਖਾਤਾ ਵਰਤਣ ਲਈ ਬਟਨ ਨੂੰ ਟੈਪ ਕਰੋ।</string>
     <string name="action_in_progress">ਕੰਮ ਕਰ ਰਿਹਾ ਹੈ...</string>
     <string name="unsubscribe">ਗਾਹਕੀ ਰੱਦ ਕਰੋ</string>
     <string name="unsubscribe_title">ਇਸ ਚੈਨਲ ਤੋਂ ਗਾਹਕੀ ਹਟਾਓ?</string>

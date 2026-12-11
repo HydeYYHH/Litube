@@ -443,6 +443,7 @@
     <string name="a11y_image_index">Image %1$d de %2$d</string>
     <string name="subscription_visit_channel">Visiter la chaîne</string>
     <string name="web_sign_in_continue">Continuer avec ce compte</string>
+    <string name="web_sign_in_hint">Une fois la connexion à YouTube terminée, appuyez sur le bouton pour utiliser le compte actuel.</string>
     <string name="action_in_progress">Travailler…</string>
     <string name="unsubscribe">Se désabonner</string>
     <string name="unsubscribe_title">Se désabonner de cette chaîne ?</string>

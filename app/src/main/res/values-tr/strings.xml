@@ -443,6 +443,7 @@
     <string name="settings_open_system_settings_summary">Litube için Android bildirim ayarları</string>
     <string name="subscription_visit_channel">Kanalı ziyaret edin</string>
     <string name="web_sign_in_continue">Bu hesapla devam et</string>
+    <string name="web_sign_in_hint">YouTube oturum açma işlemini tamamladıktan sonra geçerli hesabı kullanmak için düğmeye dokunun.</string>
     <string name="action_in_progress">Çalışıyor…</string>
     <string name="unsubscribe">Abonelikten çık</string>
     <string name="unsubscribe_title">Bu kanal aboneliği iptal edilsin mi?</string>

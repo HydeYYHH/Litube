@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube માટે Android સૂચના સેટિંગ્સ</string>
     <string name="subscription_visit_channel">ચેનલની મુલાકાત લો</string>
     <string name="web_sign_in_continue">આ એકાઉન્ટ સાથે ચાલુ રાખો</string>
+    <string name="web_sign_in_hint">YouTube પર સાઇન ઇન પૂર્ણ કર્યા પછી, વર્તમાન એકાઉન્ટ વાપરવા માટે બટનને ટેપ કરો.</string>
     <string name="action_in_progress">કાર્યરત...</string>
     <string name="unsubscribe">અનસબ્સ્ક્રાઇબ કરો</string>
     <string name="unsubscribe_title">આ ચેનલમાંથી અનસબ્સ્ક્રાઇબ કરીએ?</string>

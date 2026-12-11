@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Mga setting ng notification ng Android para sa Litube</string>
     <string name="subscription_visit_channel">Bisitahin ang channel</string>
     <string name="web_sign_in_continue">Magpatuloy sa account na ito</string>
+    <string name="web_sign_in_hint">Kapag nakumpleto mo na ang pag-sign in sa YouTube, i-tap ang button para gamitin ang kasalukuyang account.</string>
     <string name="action_in_progress">Gumagana…</string>
     <string name="unsubscribe">Mag-unsubscribe</string>
     <string name="unsubscribe_title">Mag-unsubscribe sa channel na ito?</string>

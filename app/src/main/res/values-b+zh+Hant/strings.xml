@@ -450,6 +450,7 @@
     <string name="all_subscriptions">所有訂閱</string>
     <string name="subscription_new_activity">%1$s，有新動態</string>
     <string name="web_sign_in_continue">使用此帐户继续</string>
+    <string name="web_sign_in_hint">完成 YouTube 登入後，點擊下方按鈕使用目前帳戶登入。</string>
     <string name="player_verification_required">YouTube需要對目前網路或會話進行驗證。請稍後重試。如果這種情況持續存在，請檢查您的網路或代理以及帳戶登入狀態。</string>
     <string name="action_expand_miniplayer">展开迷你播放器</string>
     <string name="ui_switch_account">切換賬號</string>

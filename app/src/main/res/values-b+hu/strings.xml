@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Android értesítési beállítások a Litube-hez</string>
     <string name="subscription_visit_channel">Csatorna felkeresése</string>
     <string name="web_sign_in_continue">Folytassa ezzel a fiókkal</string>
+    <string name="web_sign_in_hint">Miután befejezte a YouTube-be való bejelentkezést, koppintson a gombra az aktuális fiók használatához.</string>
     <string name="action_in_progress">Dolgozik…</string>
     <string name="unsubscribe">Leiratkozás</string>
     <string name="unsubscribe_title">Leiratkozik erről a csatornáról?</string>

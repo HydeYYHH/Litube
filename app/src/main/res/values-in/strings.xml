@@ -443,6 +443,7 @@
     <string name="settings_open_system_settings_summary">Pengaturan notifikasi Android untuk Litube</string>
     <string name="subscription_visit_channel">Kunjungi saluran</string>
     <string name="web_sign_in_continue">Lanjutkan dengan akun ini</string>
+    <string name="web_sign_in_hint">Setelah menyelesaikan login YouTube, ketuk tombol untuk menggunakan akun saat ini.</string>
     <string name="action_in_progress">Bekerja…</string>
     <string name="unsubscribe">Berhenti berlangganan</string>
     <string name="unsubscribe_title">Berhenti berlangganan saluran ini?</string>

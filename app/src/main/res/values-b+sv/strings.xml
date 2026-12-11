@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Android-aviseringsinställningar för Litube</string>
     <string name="subscription_visit_channel">Besök kanalen</string>
     <string name="web_sign_in_continue">Fortsätt med detta konto</string>
+    <string name="web_sign_in_hint">När du har slutfört inloggningen på YouTube trycker du på knappen för att använda det aktuella kontot.</string>
     <string name="action_in_progress">Arbetar...</string>
     <string name="unsubscribe">Avsluta prenumeration</string>
     <string name="unsubscribe_title">Vill du avsluta prenumerationen på den här kanalen?</string>

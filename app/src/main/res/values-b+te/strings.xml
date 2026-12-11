@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube కోసం Android నోటిఫికేషన్ సెట్టింగ్‌లు</string>
     <string name="subscription_visit_channel">ఛానెల్‌ని సందర్శించండి</string>
     <string name="web_sign_in_continue">ఈ ఖాతాతో కొనసాగండి</string>
+    <string name="web_sign_in_hint">YouTube లో సైన్ ఇన్ పూర్తి చేసిన తర్వాత, ప్రస్తుత ఖాతాను ఉపయోగించడానికి బటన్ను నొక్కండి.</string>
     <string name="action_in_progress">పని చేస్తోంది…</string>
     <string name="unsubscribe">చందాను తీసివేయండి</string>
     <string name="unsubscribe_title">ఈ ఛానెల్ నుండి చందాను తీసివేయాలా?</string>

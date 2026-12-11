@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Настройки за уведомяване на Android за Litube</string>
     <string name="subscription_visit_channel">Посетете канала</string>
     <string name="web_sign_in_continue">Продължете с този акаунт</string>
+    <string name="web_sign_in_hint">След като завършите влизането в YouTube, натиснете бутона, за да използвате текущия акаунт.</string>
     <string name="action_in_progress">Работи...</string>
     <string name="unsubscribe">Отписване</string>
     <string name="unsubscribe_title">Отменете абонамента си за този канал?</string>

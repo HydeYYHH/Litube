@@ -443,6 +443,7 @@
     <string name="a11y_image_index">صورة %1$d لـ %2$d</string>
     <string name="subscription_visit_channel">قم بزيارة القناة</string>
     <string name="web_sign_in_continue">تابع هذا الحساب</string>
+    <string name="web_sign_in_hint">بعد إتمام تسجيل الدخول إلى YouTube، اضغط على الزر لاستخدام الحساب الحالي.</string>
     <string name="action_in_progress">العمل…</string>
     <string name="unsubscribe">إلغاء الاشتراك</string>
     <string name="unsubscribe_title">إلغاء الاشتراك في هذه القناة؟</string>

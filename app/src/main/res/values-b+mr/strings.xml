@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube साठी Android सूचना सेटिंग्ज</string>
     <string name="subscription_visit_channel">चॅनेलला भेट द्या</string>
     <string name="web_sign_in_continue">या खात्यासह सुरू ठेवा</string>
+    <string name="web_sign_in_hint">YouTube वर साइन इन पूर्ण केल्यानंतर, सध्याचे खाते वापरण्यासाठी बटणावर टॅप करा.</string>
     <string name="action_in_progress">कार्यरत आहे...</string>
     <string name="unsubscribe">सदस्यत्व रद्द करा</string>
     <string name="unsubscribe_title">या चॅनेलची सदस्यता रद्द करायची?</string>

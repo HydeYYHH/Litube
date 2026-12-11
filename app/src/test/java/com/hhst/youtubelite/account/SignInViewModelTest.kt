@@ -8,10 +8,12 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.Account
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestError
 import com.liskovsoft.youtubeapi.videoinfo.V2.RequestFailure
 import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -85,5 +87,26 @@ class SignInViewModelTest {
         model.onAction(SignInAction.Complete(web))
         advanceUntilIdle()
         assertTrue((model.uiState.value as SignInUiState.Error).message.contains("connection"))
+    }
+
+    @Test fun sessionChangeCancellationDoesNotLeaveTheUiCompleting() = runTest {
+        val service = Service().apply { failure = CancellationException("Session changed") }
+        val model = SignInViewModel(service)
+        model.onAction(SignInAction.Complete(web))
+        advanceUntilIdle()
+        assertTrue(model.uiState.value is SignInUiState.Error)
+        assertTrue((model.uiState.value as SignInUiState.Error).message.contains("interrupted"))
+    }
+
+    @Test fun verificationTimeoutDoesNotLeaveTheUiCompleting() = runTest {
+        val service = Service().apply { block = true }
+        val model = SignInViewModel(service, verifyTimeoutMs = 1_000)
+        model.onAction(SignInAction.Complete(web))
+        runCurrent()
+        assertEquals(SignInUiState.Completing, model.uiState.value)
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertTrue(model.uiState.value is SignInUiState.Error)
+        assertTrue((model.uiState.value as SignInUiState.Error).message.contains("timed out"))
     }
 }

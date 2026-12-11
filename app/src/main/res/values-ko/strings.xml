@@ -443,6 +443,7 @@
     <string name="a11y_image_index">%2$d의 이미지 %1$d</string>
     <string name="subscription_visit_channel">채널 방문</string>
     <string name="web_sign_in_continue">이 계정으로 계속하기</string>
+    <string name="web_sign_in_hint">YouTube 로그인을 완료한 후 버튼을 탭하여 현재 계정을 사용하세요.</string>
     <string name="action_in_progress">작업…</string>
     <string name="unsubscribe">구독 취소</string>
     <string name="unsubscribe_title">이 채널을 구독 취소하시겠습니까?</string>

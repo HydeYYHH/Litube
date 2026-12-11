@@ -443,6 +443,7 @@
     <string name="a11y_image_index">%2$d की छवि %1$d</string>
     <string name="subscription_visit_channel">चैनल पर जाएँ</string>
     <string name="web_sign_in_continue">इस खाते को जारी रखें</string>
+    <string name="web_sign_in_hint">YouTube में साइन इन पूरा करने के बाद, वर्तमान खाते का उपयोग करने के लिए बटन पर टैप करें।</string>
     <string name="action_in_progress">काम कर रहा हूं...</string>
     <string name="unsubscribe">सदस्यता समाप्त करें</string>
     <string name="unsubscribe_title">इस चैनल से सदस्यता समाप्त करें?</string>

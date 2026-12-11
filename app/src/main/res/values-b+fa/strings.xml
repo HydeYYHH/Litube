@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">تنظیمات اعلان اندروید برای Litube</string>
     <string name="subscription_visit_channel">از کانال دیدن کنید</string>
     <string name="web_sign_in_continue">با این حساب ادامه دهید</string>
+    <string name="web_sign_in_hint">پس از تکمیل ورود به YouTube، برای استفاده از حساب فعلی روی دکمه ضربه بزنید.</string>
     <string name="action_in_progress">در حال کار…</string>
     <string name="unsubscribe">لغو اشتراک</string>
     <string name="unsubscribe_title">اشتراک این کانال را لغو کنید؟</string>

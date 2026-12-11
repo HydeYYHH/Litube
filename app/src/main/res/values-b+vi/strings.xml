@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Cài đặt thông báo Android cho Litube</string>
     <string name="subscription_visit_channel">Ghé thăm kênh</string>
     <string name="web_sign_in_continue">Tiếp tục với tài khoản này</string>
+    <string name="web_sign_in_hint">Sau khi hoàn tất đăng nhập YouTube, hãy nhấn nút để sử dụng tài khoản hiện tại.</string>
     <string name="action_in_progress">Đang làm việc…</string>
     <string name="unsubscribe">Hủy đăng ký</string>
     <string name="unsubscribe_title">Hủy đăng ký kênh này?</string>

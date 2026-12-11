@@ -443,6 +443,7 @@
     <string name="a11y_image_index">%2$dの画像%1$d</string>
     <string name="subscription_visit_channel">チャネルにアクセスする</string>
     <string name="web_sign_in_continue">このアカウントで続行してください</string>
+    <string name="web_sign_in_hint">YouTube へのログインが完了したら、ボタンをタップして現在のアカウントを使用してください。</string>
     <string name="action_in_progress">働く…</string>
     <string name="unsubscribe">購読を解除する</string>
     <string name="unsubscribe_title">このチャンネルの登録を解除しますか?</string>
