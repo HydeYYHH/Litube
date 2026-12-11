@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube کے لیے اینڈرائیڈ نوٹیفکیشن کی ترتیبات</string>
     <string name="subscription_visit_channel">چینل وزٹ کریں۔</string>
     <string name="web_sign_in_continue">اس اکاؤنٹ کے ساتھ جاری رکھیں</string>
+    <string name="web_sign_in_hint">YouTube میں سائن ان مکمل کرنے کے بعد، موجودہ اکاؤنٹ استعمال کرنے کے لیے بٹن پر ٹیپ کریں۔</string>
     <string name="action_in_progress">کام کر رہا ہے…</string>
     <string name="unsubscribe">رکنیت ختم کریں۔</string>
     <string name="unsubscribe_title">اس چینل سے ان سبسکرائب کریں؟</string>

@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Android-meldingsinstellingen voor Litube</string>
     <string name="subscription_visit_channel">Bezoek kanaal</string>
     <string name="web_sign_in_continue">Ga verder met dit account</string>
+    <string name="web_sign_in_hint">Nadat je bent ingelogd op YouTube, tik je op de knop om het huidige account te gebruiken.</string>
     <string name="action_in_progress">Werken...</string>
     <string name="unsubscribe">Afmelden</string>
     <string name="unsubscribe_title">Afmelden voor dit kanaal?</string>

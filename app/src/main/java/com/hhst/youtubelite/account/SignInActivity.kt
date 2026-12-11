@@ -13,21 +13,33 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -49,10 +61,10 @@ import com.hhst.youtubelite.core.WebViewTimerOccupancy
 import com.hhst.youtubelite.core.WebViewTimerOwner
 import com.hhst.youtubelite.data.media.ContentRepositories
 import com.hhst.youtubelite.ui.NativeActivity
-import com.hhst.youtubelite.ui.components.AppTextButton
 import com.hhst.youtubelite.ui.components.AppTopAppBar
 import com.hhst.youtubelite.ui.design.AppText
 import com.hhst.youtubelite.ui.design.DesignTokens
+import com.hhst.youtubelite.ui.design.rememberHapticAction
 import com.hhst.youtubelite.ui.design.setAppContent
 import com.liskovsoft.youtubeapi.videoinfo.V2.Account
 import com.liskovsoft.youtubeapi.videoinfo.V2.WebSession
@@ -105,14 +117,36 @@ class SignInActivity : NativeActivity() {
                     AppText((state as SignInUiState.Error).message, size = 14, line = 20,
                         modifier = Modifier.padding(16.dp).testTag("signin-error"))
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    AppTextButton(onClick = ::verifyBrowser, enabled = state != SignInUiState.Completing,
-                        modifier = Modifier.testTag("signin-continue")) {
-                        AppText(stringResource(R.string.web_sign_in_continue), size = 14, line = 20,
-                            weight = FontWeight.Medium)
-                    }
-                    if (state == SignInUiState.Completing) {
-                        CircularProgressIndicator(Modifier.testTag("signin-completing"))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    AppText(stringResource(R.string.web_sign_in_hint), size = 14, line = 20,
+                        color = DesignTokens.Secondary, modifier = Modifier.testTag("signin-hint"))
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val haptic = rememberHapticAction()
+                        Button(onClick = { haptic(); verifyBrowser() },
+                            enabled = state != SignInUiState.Completing,
+                            modifier = Modifier.testTag("signin-continue").heightIn(min = 42.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DesignTokens.Ghost,
+                                contentColor = DesignTokens.Ink,
+                                disabledContainerColor = DesignTokens.Surface,
+                                disabledContentColor = DesignTokens.Secondary,
+                            ),
+                            border = BorderStroke(1.5.dp, DesignTokens.Secondary.copy(
+                                alpha = if (state == SignInUiState.Completing) 0.4f else 1f)),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp,
+                                pressedElevation = 0.dp),
+                        ) {
+                            AppText(stringResource(R.string.web_sign_in_continue), size = 14, line = 20,
+                                weight = FontWeight.Medium, color = LocalContentColor.current)
+                        }
+                        if (state == SignInUiState.Completing) {
+                            CircularProgressIndicator(Modifier.size(20.dp).testTag("signin-completing"),
+                                strokeWidth = 2.dp)
+                        }
                     }
                 }
                 if (fixture) {

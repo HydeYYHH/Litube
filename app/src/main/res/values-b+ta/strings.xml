@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube க்கான Android அறிவிப்பு அமைப்புகள்</string>
     <string name="subscription_visit_channel">சேனலைப் பார்வையிடவும்</string>
     <string name="web_sign_in_continue">இந்தக் கணக்கைத் தொடரவும்</string>
+    <string name="web_sign_in_hint">YouTube இல் உள்நுழைவை முடித்த பிறகு, தற்போதைய கணக்கைப் பயன்படுத்த பொத்தானைத் தட்டவும்.</string>
     <string name="action_in_progress">வேலை செய்கிறது…</string>
     <string name="unsubscribe">குழுவிலகவும்</string>
     <string name="unsubscribe_title">இந்த சேனலில் இருந்து குழுவிலகவா?</string>

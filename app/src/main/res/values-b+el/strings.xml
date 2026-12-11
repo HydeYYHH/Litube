@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Ρυθμίσεις ειδοποιήσεων Android για Litube</string>
     <string name="subscription_visit_channel">Επισκεφτείτε το κανάλι</string>
     <string name="web_sign_in_continue">Συνεχίστε με αυτόν τον λογαριασμό</string>
+    <string name="web_sign_in_hint">Αφού ολοκληρώσετε τη σύνδεση στο YouTube, πατήστε το κουμπί για να χρησιμοποιήσετε τον τρέχοντα λογαριασμό.</string>
     <string name="action_in_progress">Λειτουργεί…</string>
     <string name="unsubscribe">Κατάργηση εγγραφής</string>
     <string name="unsubscribe_title">Κατάργηση εγγραφής από αυτό το κανάλι;</string>

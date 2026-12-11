@@ -453,6 +453,7 @@
     <string name="all_subscriptions">所有订阅</string>
     <string name="subscription_new_activity">%1$s，有新动态</string>
     <string name="web_sign_in_continue">使用此帐户继续</string>
+    <string name="web_sign_in_hint">完成 YouTube 登录后，点击下方按钮使用当前账号登录。</string>
     <string name="action_expand_miniplayer">展开迷你播放器</string>
     <string name="ui_switch_account">切换账号</string>
     <string name="ui_on_this_device">此设备上的账号</string>

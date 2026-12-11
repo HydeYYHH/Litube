@@ -443,6 +443,7 @@
     <string name="settings_open_system_settings_summary">הגדרות התראות אנדרואיד עבור Litube</string>
     <string name="subscription_visit_channel">בקר בערוץ</string>
     <string name="web_sign_in_continue">המשך עם חשבון זה</string>
+    <string name="web_sign_in_hint">לאחר השלמת ההתחברות ל-YouTube, הקש על הלחצן כדי להשתמש בחשבון הנוכחי.</string>
     <string name="action_in_progress">עובד...</string>
     <string name="unsubscribe">בטל את המנוי</string>
     <string name="unsubscribe_title">לבטל את המנוי לערוץ הזה?</string>

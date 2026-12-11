@@ -125,6 +125,7 @@ class AccountSettingsAndroidTest {
             assertEquals(LibraryNavigationRequest.SignIn, it.lastNavigationRequest)
         }
         compose.onNodeWithTag("signin-ready").assertIsDisplayed()
+        compose.onNodeWithTag("signin-hint").assertIsDisplayed()
         compose.onNodeWithTag("signin-continue").assertIsDisplayed()
         var url: String? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync {

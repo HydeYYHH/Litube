@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Android-ilmoitusasetukset Litube:lle</string>
     <string name="subscription_visit_channel">Vieraile kanavalla</string>
     <string name="web_sign_in_continue">Jatka tällä tilillä</string>
+    <string name="web_sign_in_hint">Kun olet kirjautunut YouTubeen, napauta painiketta käyttääksesi nykyistä tiliä.</string>
     <string name="action_in_progress">Työskentelee…</string>
     <string name="unsubscribe">Peruuta tilaus</string>
     <string name="unsubscribe_title">Lopeta tämän kanavan tilaus?</string>

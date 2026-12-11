@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Litube ಗಾಗಿ Android ಅಧಿಸೂಚನೆ ಸೆಟ್ಟಿಂಗ್‌ಗಳು</string>
     <string name="subscription_visit_channel">ಚಾನಲ್‌ಗೆ ಭೇಟಿ ನೀಡಿ</string>
     <string name="web_sign_in_continue">ಈ ಖಾತೆಯೊಂದಿಗೆ ಮುಂದುವರಿಯಿರಿ</string>
+    <string name="web_sign_in_hint">YouTube ಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿದ ನಂತರ, ಪ್ರಸ್ತುತ ಖಾತೆಯನ್ನು ಬಳಸಲು ಬಟನ್ ಟ್ಯಾಪ್ ಮಾಡಿ.</string>
     <string name="action_in_progress">ಕಾರ್ಯನಿರ್ವಹಿಸುತ್ತಿದೆ…</string>
     <string name="unsubscribe">ಅನ್‌ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಮಾಡಿ</string>
     <string name="unsubscribe_title">ಈ ಚಾನಲ್‌ನಿಂದ ಅನ್‌ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಮಾಡುವುದೇ?</string>

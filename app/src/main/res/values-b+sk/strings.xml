@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Nastavenia upozornení Android pre Litube</string>
     <string name="subscription_visit_channel">Navštívte kanál</string>
     <string name="web_sign_in_continue">Pokračujte v tomto účte</string>
+    <string name="web_sign_in_hint">Po dokončení prihlásenia do YouTube ťuknite na tlačidlo, aby ste použili aktuálny účet.</string>
     <string name="action_in_progress">Pracuje sa…</string>
     <string name="unsubscribe">Odhlásiť sa</string>
     <string name="unsubscribe_title">Odhlásiť odber tohto kanála?</string>

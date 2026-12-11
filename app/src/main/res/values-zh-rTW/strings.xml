@@ -446,6 +446,7 @@
     <string name="a11y_image_index">第 %1$d 張圖片，共 %2$d 張</string>
     <string name="subscription_visit_channel">訪問頻道</string>
     <string name="web_sign_in_continue">使用此帳戶繼續</string>
+    <string name="web_sign_in_hint">完成 YouTube 登入後，點擊下方按鈕使用目前帳戶登入。</string>
     <string name="action_in_progress">工作…</string>
     <string name="unsubscribe">退訂</string>
     <string name="unsubscribe_title">取消訂閱該頻道？</string>

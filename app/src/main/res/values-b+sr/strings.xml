@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Подешавања Андроид обавештења за Litube</string>
     <string name="subscription_visit_channel">Посети канал</string>
     <string name="web_sign_in_continue">Наставите са овим налогом</string>
+    <string name="web_sign_in_hint">Након завршетка пријаве на YouTube, додирните дугме да бисте користили тренутни налог.</string>
     <string name="action_in_progress">Радим…</string>
     <string name="unsubscribe">Откажи претплату</string>
     <string name="unsubscribe_title">Отказати претплату на овај канал?</string>

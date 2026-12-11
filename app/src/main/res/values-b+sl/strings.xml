@@ -427,6 +427,7 @@
     <string name="settings_open_system_settings_summary">Nastavitve obvestil za Android za Litube</string>
     <string name="subscription_visit_channel">Obiščite kanal</string>
     <string name="web_sign_in_continue">Nadaljujte s tem računom</string>
+    <string name="web_sign_in_hint">Ko dokončate prijavo v YouTube, se dotaknite gumba, da uporabite trenutni račun.</string>
     <string name="action_in_progress">Delo …</string>
     <string name="unsubscribe">Odjava</string>
     <string name="unsubscribe_title">Se želite odjaviti od tega kanala?</string>

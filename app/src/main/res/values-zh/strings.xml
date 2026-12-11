@@ -452,6 +452,7 @@
     <string name="a11y_post_image_index">帖子图片，第 %1$d 张，共 %2$d 张</string>
     <string name="a11y_image_index">第 %1$d 张图片，共 %2$d 张</string>
     <string name="web_sign_in_continue">使用此帐户继续</string>
+    <string name="web_sign_in_hint">完成 YouTube 登录后，点击下方按钮使用当前账号登录。</string>
     <string name="ui_switch_account">切换账号</string>
     <string name="ui_on_this_device">此设备上的账号</string>
     <string name="ui_browse_anonymously_the_account_stays_signed_in">匿名浏览，账号仍保持登录</string>
