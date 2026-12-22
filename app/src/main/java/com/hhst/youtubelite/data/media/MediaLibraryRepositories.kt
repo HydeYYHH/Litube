@@ -10,6 +10,7 @@ import com.hhst.youtubelite.shorts.data.ShortsRepository
 import com.hhst.youtubelite.shorts.domain.*
 import com.hhst.youtubelite.watch.domain.VideoRating
 import com.liskovsoft.youtubeapi.videoinfo.V2.*
+import com.liskovsoft.youtubeapi.videoinfo.V2.shortsPage as parseShortsPage
 import kotlinx.coroutines.async
 
 class MediaLibraryRepository(private val client: MediaClient, private val local: LocalLibraryStore? = null) : LibraryRepository {
@@ -304,7 +305,9 @@ class MediaShortsRepository(private val client: MediaClient, private val startId
         // playability; metadata failure must neither hold that surface nor replace the seed.
         val page = if (startId != null) ShortsPage(listOf(ShortItem(
             startId, "", "", "", "https://i.ytimg.com/vi/$startId/hqdefault.jpg", "", "", "",
-        )), INITIAL_CURSOR) else client.read { context, http -> shortsPage(context, http, null) }
+        )), INITIAL_CURSOR) else client.read { context, http ->
+            shortsPage(ensureAnonymousVisitorIdentity(context, http, force = true), http, null)
+        }
         com.hhst.youtubelite.diagnostics.AppLog.event(com.hhst.youtubelite.diagnostics.AppLog.Category.PLAYER,
             "shorts_seed_read", mapOf("ms" to (android.os.SystemClock.elapsedRealtime() - started),
                 "seeded" to (startId != null), "items" to page.items.size))
@@ -312,13 +315,14 @@ class MediaShortsRepository(private val client: MediaClient, private val startId
     }
 
     override suspend fun shortsNext(cursor: String): ShortsPage = client.read { context, http ->
-        shortsPage(context, http, cursor.takeUnless { it == INITIAL_CURSOR })
+        shortsPage(ensureAnonymousVisitorIdentity(context, http, force = true), http, cursor.takeUnless { it == INITIAL_CURSOR })
     }
 
     /** One watch read per item; the ViewModel bounds and cancels these. */
     override suspend fun hydrate(itemId: String): ShortDetail? = client.read { context, http ->
-        val page = loadWatch(itemId, context, http = http).value ?: return@read null
-        val details = loadPlayerDetails(itemId, context, http).value
+        val prepared = ensureAnonymousVisitorIdentity(context, http, force = true)
+        val page = loadWatch(itemId, prepared, http = http).value ?: return@read null
+        val details = loadPlayerDetails(itemId, prepared, http).value
         val title = page.title ?: details?.title ?: return@read null
         ShortDetail(
             ShortItem(itemId, title, page.author ?: details?.author.orEmpty(),
@@ -329,7 +333,7 @@ class MediaShortsRepository(private val client: MediaClient, private val startId
             page.description?.takeIf { it.isNotBlank() },
             page.subscribed,
             details?.tracking,
-            context.generation,
+            prepared.generation,
             when (page.rating) {
                 "LIKE" -> VideoRating.Like
                 "DISLIKE" -> VideoRating.Dislike
@@ -347,13 +351,45 @@ class MediaShortsRepository(private val client: MediaClient, private val startId
     }
 
     private fun pageFor(cursor: String?, context: RequestContext, http: HttpClient): BrowsePage {
-        if (channelId == null) return loadHome(HomeSection.SHORTS, context, cursor, http).requireValue()
+        if (channelId == null) return loadShortsSequence(context, cursor, http).requireValue()
         return if (cursor != null) loadChannel(channelId, context, continuation = cursor, http = http).requireValue().page
         else {
             val channel = loadChannel(channelId, context, http = http).requireValue()
             val tab = channel.page.tabs.firstOrNull { it.title.equals("Shorts", true) }
             if (tab == null) channel.page.copy(items = emptyList()) else loadChannel(channelId, context, tab.params, http = http).requireValue().page
         }
+    }
+
+    /**
+     * Loads the home Shorts feed through the Innertube reel sequence. MSC v1.0.0's HTML
+     * document shortcut sends no consent cookie and aborts on the resulting 302 without
+     * falling back; the sequence endpoint returns the same seed/continuation as JSON.
+     */
+    private fun loadShortsSequence(context: RequestContext, cursor: String?, http: HttpClient): ReadResult<BrowsePage> {
+        val query = homeQuery(HomeSection.SHORTS, context, cursor)
+        if (query.url.isBlank()) return ReadResult(error = RequestError(RequestFailure.INVALID, "invalid_shorts_request"))
+        val reply = try {
+            http.execute(HttpRequest("POST", query.url, query.headers, query.body))
+        } catch (error: Exception) {
+            return ReadResult(error = transportError(error))
+        }
+        if (reply.status !in 200..299) {
+            return ReadResult(error = RequestError(
+                if (reply.status == 401 || reply.status == 403) RequestFailure.AUTH else RequestFailure.HTTP,
+                "http_${reply.status}", reply.status))
+        }
+        if (Regex("^\\s*\\{\\s*\"error\"\\s*:").containsMatchIn(reply.body)) {
+            return ReadResult(error = RequestError(RequestFailure.HTTP, "shorts_api_error"))
+        }
+        val page = try {
+            parseShortsPage(reply.body)
+        } catch (_: Exception) {
+            return ReadResult(error = RequestError(RequestFailure.PARSE, "invalid_shorts_json"))
+        }
+        if (page.items.isEmpty() && page.nextKey == null && !reply.body.contains("\"entries\"")) {
+            return ReadResult(error = RequestError(RequestFailure.PARSE, "unknown_shorts_page"))
+        }
+        return ReadResult(page)
     }
 
     private companion object { const val INITIAL_CURSOR = "local:shorts-initial" }

@@ -19,7 +19,7 @@ class MediaWatchRepository(private val client: MediaClient,
     override suspend fun watchFresh(videoId: String): AppWatchPage = readWatch(videoId, fresh = true)
 
     private suspend fun readWatch(videoId: String, fresh: Boolean): AppWatchPage {
-        val (page, initialDetails) = client.readTogether(
+        suspend fun loadPair() = client.readTogether(
             { context, http ->
                 val core: CoreWatchPage = if (shared != null)
                     shared.read(videoId, context, http, fresh) { id, ctx, httpClient ->
@@ -30,6 +30,15 @@ class MediaWatchRepository(private val client: MediaClient,
             },
             { context, http -> loadPlayerDetails(videoId, context, http).value },
         )
+        // Cold deep links can reach WEB /next before the anonymous visitor cookie pair exists;
+        // YouTube answers with a "Sorry..." 403 HTML challenge. Create the pair and retry once.
+        val (page, initialDetails) = try {
+            loadPair()
+        } catch (error: MediaException) {
+            if (error.failure.status != 403 || MediaSession.snapshot().signedIn) throw error
+            client.read { context, http -> ensureAnonymousVisitorIdentity(context, http, force = true) }
+            loadPair()
+        }
         // TV music metadata omits publication dates, and its player response may be
         // partial. Supplement display fields from public WEB metadata, retaining the
         // signed-in tracking identity used by playback/reporting.

@@ -8,6 +8,25 @@ import com.liskovsoft.youtubeapi.videoinfo.V2.playerQuery
 
 private const val CONSENT_COOKIE = "SOCS=CAISEwgDEgk5NTA1MzE4OTQaAmVuIAEaBgiA7frSBg"
 
+/**
+ * Anonymous WEB reads (watch /next, Shorts) need the paired visitor identity obtained from
+ * the TV page; a bare or missing visitor is answered with YouTube's "Sorry..." 403/consent
+ * redirect. Home establishes it for feeds; direct deep links must do the same before reading.
+ */
+internal fun ensureAnonymousVisitorIdentity(context: RequestContext, http: HttpClient, force: Boolean = false): RequestContext {
+    if (context.signedIn) return context
+    if (!context.visitor.isNullOrBlank() && !context.visitorCookie.isNullOrBlank()) return context
+    if (!force && !context.visitor.isNullOrBlank()) return context
+    if (MediaSession.anonymousHomeIdentityVerified(context)) return context
+    val prepared = anonymousHomeContext(context, http)
+    val visitor = prepared.visitor
+    val cookie = prepared.visitorCookie
+    if (!visitor.isNullOrBlank() && !cookie.isNullOrBlank()) {
+        MediaSession.rememberVisitorIdentity(visitor, cookie, context.generation)
+    }
+    return prepared
+}
+
 internal fun anonymousHomeContext(context: RequestContext, http: HttpClient, verified: Boolean = false): RequestContext {
     if (context.signedIn || verified) return context
     val cookies = context.visitorCookie.orEmpty().split(';').map(String::trim)

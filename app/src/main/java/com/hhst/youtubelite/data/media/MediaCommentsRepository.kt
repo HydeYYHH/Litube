@@ -109,22 +109,24 @@ class MediaCommentsRepository @JvmOverloads constructor(private val client: Medi
         val ticket = beginRead(context.generation)
         var authorizationRequired: Boolean? = null
         val postContext = if (target is CommentTarget.Post) webContext(context) ?: context.anonymous() else context
+        var videoContext = context
         fun loadPage(key: String) = if (target is CommentTarget.Post) loadPostComments(key, postContext, http).requireValue()
-            else loadCommentReplies(key, context, http).requireValue()
+            else loadCommentReplies(key, videoContext, http).requireValue()
         var sortSelectedFromOpening = false
         var page = when {
             cursor != null -> loadPage(cursor)
             target is CommentTarget.Video -> {
-                val opened = (shared?.read(target.id, context, http, fresh = false) { id, ctx, transport ->
+                videoContext = ensureAnonymousVisitorIdentity(context, http, force = true)
+                val opened = (shared?.read(target.id, videoContext, http, fresh = false) { id, ctx, transport ->
                     loadWatch(id, ctx, http = transport)
-                } ?: loadWatch(target.id, context, http = http)).requireValue()
+                } ?: loadWatch(target.id, videoContext, http = http)).requireValue()
                 // Watch may already expose the requested lane. Do not fetch Top just
                 // to discover a Newest continuation that the opening response supplied.
                 val requested = if (sort == AppSort.Newest) opened.commentSortOptions.firstOrNull {
                     it.title?.contains("newest", true) == true
                 } else null
                 sortSelectedFromOpening = requested != null
-                loadComments(target.id, context, http = http,
+                loadComments(target.id, videoContext, http = http,
                     opened = if (requested == null) opened else opened.copy(commentsKey = requested.key)).requireValue()
             }
             target is CommentTarget.Post -> {
