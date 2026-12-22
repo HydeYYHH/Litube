@@ -40,6 +40,9 @@ class MscPlayback(
 ) {
     private class Task(var context: ExtractionContext, val videoId: String) {
         val attempts = mutableListOf<PlayerLoadAttempt>()
+        var webEmbedScript: String? = null
+        val webEmbedSignatures = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val webEmbedThrottles = java.util.concurrent.ConcurrentHashMap<String, String>()
         fun webContext(): ExtractionContext = context.withWebConfiguration().also { context = it }
     }
 
@@ -78,14 +81,18 @@ class MscPlayback(
                 audioId = demand?.audioTrack?.takeIf { it.isNotBlank() },
                 audioOnly = demand?.audioOnly == true,
                 videoCodecs = demand?.videoCodecPrefixes ?: emptySet(),
-                allowSabr = false,
+                // TV player responses can be SABR-only. Accept them as a valid answer so
+                // the ANDROID reel floor can supply direct muxed URLs for Media3.
+                allowSabr = true,
             )
             val request = requestContext(context)
             fun failure(error: RequestError) = PlaybackResolutionException(error, PlaybackResolutionDiagnostics(
                 if (request.signedIn) "AUTHENTICATED" else "ANONYMOUS",
                 task.context.session.configurationSource, task.context.session.networkGeneration, task.attempts.takeLast(12)))
             fun load() = session.load(videoId, request, preference, fresh = fresh,
-                includeMuxedFloor = context.catalog || fresh, deferred = deferred.map(::toPlayerClient).toSet(),
+                // Always request the direct-URL muxed floor: SABR-only TV answers need it
+                // because the local Media3 player cannot consume SABR.
+                includeMuxedFloor = true, deferred = deferred.map(::toPlayerClient).toSet(),
                 cacheNamespace = playbackCacheNamespace(context))
             var loaded = load()
             context.check()
@@ -136,7 +143,8 @@ class MscPlayback(
 
     fun chapters(videoId: String, context: ExtractionContext): List<Chapter> {
         withTask(Task(context, videoId)) {
-            val requestContext = requestContext(context)
+            val requestContext = com.hhst.youtubelite.data.media.ensureAnonymousVisitorIdentity(
+                requestContext(context), transport, force = true)
             val watched = sharedWatchReads?.read(videoId, requestContext, transport, fresh = false, load = { id, ctx, http -> loadWatch(id, ctx, http = http) })
                 ?: loadWatch(videoId, requestContext, http = transport)
             if (!watched.ok) return emptyList()
@@ -173,6 +181,63 @@ class MscPlayback(
         )
     }
 
+    private val webEmbedConfigs = java.util.concurrent.ConcurrentHashMap<String, WebEmbedConfig>()
+
+    /**
+     * The embedded player needs the visitor and encryptedHostFlags of its own embed page.
+     * Fetch and cache them per video; failure keeps the original request so the next client
+     * in the queue can still handle the video.
+     */
+    private fun webEmbedConfig(context: ExtractionContext, videoId: String, hl: String, gl: String): WebEmbedConfig? {
+        val key = "$videoId:$hl:$gl"
+        webEmbedConfigs[key]?.let { return it }
+        val config = try {
+            val response = context.get(
+                "https://www.youtube.com/embed/$videoId?html5=1&hl=$hl&gl=$gl",
+                mapOf(
+                    "User-Agent" to listOf(com.liskovsoft.youtubeapi.videoinfo.V2.playerUserAgent(PlayerClient.WEB_EMBED)),
+                    // The external embed referer selects the full embed host config; without it
+                    // YouTube returns a stripped encryptedHostFlags that /player rejects.
+                    "Referer" to listOf("https://www.reddit.com/"),
+                ),
+            )
+            if (response.responseCode !in 200..299) null
+            else parseWebEmbedConfig(response.responseBody)
+        } catch (_: IOException) {
+            null
+        } ?: return null
+        if (webEmbedConfigs.size > 64) webEmbedConfigs.clear()
+        webEmbedConfigs[key] = config
+        return config
+    }
+
+    private fun prepareWebEmbedSolutions(task: Task, responseBody: String) {
+        val challenges = playbackChallenges(responseBody)
+        if (challenges.signatures.isEmpty() && challenges.throttles.isEmpty()) return
+        val candidates = webEmbedScriptCandidates(task.webEmbedScript, task.context.session.playerUrl)
+        var lastError = "no_script"
+        for (script in candidates) {
+            try {
+                val solved = solver.solve(script, challenges.signatures, challenges.throttles, task.context)
+                if (solved.signatures.keys.containsAll(challenges.signatures) &&
+                    solved.throttles.keys.containsAll(challenges.throttles)) {
+                    task.webEmbedSignatures.putAll(solved.signatures)
+                    task.webEmbedThrottles.putAll(solved.throttles)
+                    AppLog.event(AppLog.Category.EXTRACTOR, "web_embed_solved",
+                        mapOf("signatures" to challenges.signatures.size, "throttles" to challenges.throttles.size,
+                            "script" to script.substringAfterLast("/s/player/").substringBefore("/")))
+                    return
+                }
+                lastError = "incomplete"
+            } catch (failure: IOException) {
+                lastError = (failure.message ?: failure.javaClass.simpleName).take(80)
+                android.util.Log.d("LitubeWebEmbed", "solve failed script=$script detail=${failure.message} cause=${failure.cause?.javaClass?.simpleName}")
+            }
+        }
+        AppLog.event(AppLog.Category.EXTRACTOR, "web_embed_solve_failed",
+            mapOf("error" to lastError, "signatures" to challenges.signatures.size, "throttles" to challenges.throttles.size))
+    }
+
     private inner class HttpClientBridge : HttpClient {
         override fun execute(request: HttpRequest): HttpReply {
             val task = active.get() ?: throw IOException("playback_bridge_idle")
@@ -183,11 +248,41 @@ class MscPlayback(
                 if (get("User-Agent") == com.liskovsoft.youtubeapi.videoinfo.V2.playerUserAgent(PlayerClient.WEB)) {
                     put("User-Agent", StreamClient.WEB.userAgent(context.session))
                 }
-            }.mapValues { listOf(it.value) }
+            }
+            var body = request.body
+            var requestHeaders: Map<String, String> = headers
+            var webEmbedRequest = false
+            if (request.method == "POST" && isWebEmbedPlayerRequest(request.url, body)) {
+                webEmbedRequest = true
+                val (hl, gl) = webEmbedLocale(body)
+                val config = webEmbedVideoId(body)?.let { webEmbedConfig(context, it, hl, gl) }
+                val browser = com.liskovsoft.youtubeapi.videoinfo.V2.playerUserAgent(PlayerClient.WEB_EMBED)
+                val signatureTimestamp = config?.let { embed ->
+                    webEmbedScriptCandidates(embed.scriptUrl, task.context.session.playerUrl).firstOrNull()?.let { script ->
+                        try {
+                            solver.signatureTimestamp(script, task.context)
+                        } catch (_: IOException) {
+                            0
+                        }
+                    } ?: 0
+                } ?: 0
+                config?.let { patchWebEmbedRequest(headers, body, it, browser, signatureTimestamp) }?.let { (patchedHeaders, patchedBody) ->
+                    requestHeaders = patchedHeaders
+                    body = patchedBody
+                }
+                config?.scriptUrl?.let { task.webEmbedScript = it }
+            }
+            val mappedHeaders = requestHeaders.mapValues { listOf(it.value) }
             val response = if (request.method == "POST")
-                context.post(request.url, headers, request.body.toByteArray())
-            else context.get(request.url, headers)
-            return HttpReply(response.responseCode, response.responseBody,
+                context.post(request.url, mappedHeaders, body.toByteArray())
+            else context.get(request.url, mappedHeaders)
+            var responseBody = response.responseBody
+            if (webEmbedRequest && response.responseCode in 200..299) {
+                responseBody = normalizeEmbeddedResponse(responseBody)
+                try { prepareWebEmbedSolutions(task, responseBody) }
+                catch (_: IOException) { }
+            }
+            return HttpReply(response.responseCode, responseBody,
                 response.responseHeaders.mapValues { it.value.joinToString(", ") })
         }
     }
@@ -195,8 +290,14 @@ class MscPlayback(
     internal inner class SolverAdapter : PlayerSolver {
         override fun solve(request: PlayerChallengeRequest): PlayerChallenge {
             val task = active.get() ?: throw IOException("playback_bridge_idle")
-            val solved = solver.solve(request.script.url, request.signatures, request.throttles, task.context)
-            return PlayerChallenge(solved.signatures, solved.throttles)
+            val signatures = task.webEmbedSignatures.filterKeys { it in request.signatures }
+            val throttles = task.webEmbedThrottles.filterKeys { it in request.throttles }
+            val missingSignatures = request.signatures - signatures.keys
+            val missingThrottles = request.throttles - throttles.keys
+            val solved = if (missingSignatures.isEmpty() && missingThrottles.isEmpty())
+                SignatureSolver.Solutions(emptyMap(), emptyMap())
+            else solver.solve(request.script.url, missingSignatures, missingThrottles, task.context)
+            return PlayerChallenge(signatures + solved.signatures, throttles + solved.throttles)
         }
     }
 

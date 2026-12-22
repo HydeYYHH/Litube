@@ -97,7 +97,7 @@ class YoutubeExtractionHost(
 
     override fun context(videoId: String, fresh: Boolean, catalog: Boolean, demand: PlaybackDemand?, taskCurrent: () -> Boolean, deadlineNanos: Long, playbackPriority: Boolean, diagnosticContext: DiagnosticContext): ExtractionContext {
         val scopedDiagnostics = diagnostics.scoped(diagnosticContext)
-        val deadline = minOf(deadlineNanos, System.nanoTime() + TimeUnit.SECONDS.toNanos(45))
+        val deadline = minOf(deadlineNanos, System.nanoTime() + TimeUnit.SECONDS.toNanos(90))
         if (deadline <= System.nanoTime() || !taskCurrent()) throw IOException("EXTRACTION_DEADLINE")
         val started = System.nanoTime()
         val cached = if (fresh) null else cachedSession(videoId, catalog, demand)

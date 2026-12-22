@@ -113,7 +113,7 @@ internal interface JavascriptRuntime : AutoCloseable {
                 var offset = 0
                 while (offset < length) {
                     context.check()
-                    val end = minOf(offset + 32 * 1024, length)
+                    val end = minOf(offset + RUNTIME_CHUNK_CHARS, length)
                     val chunk = evaluate("(function(){var end=$end,c=_prepared.charCodeAt(end-1);" +
                         "if(c>=0xD800&&c<=0xDBFF&&end<_prepared.length)end++;return _prepared.slice($offset,end);})()", timeoutMs, context)
                     if (chunk.isEmpty()) throw IOException("JS_PREPARE_STORAGE")
@@ -127,8 +127,10 @@ internal interface JavascriptRuntime : AutoCloseable {
     }
 }
 
+internal const val RUNTIME_CHUNK_CHARS = 128 * 1024
+
 internal fun sourceChunks(reader: Reader, context: ExtractionContext, consume: (String) -> Unit) {
-    val buffer = CharArray(32 * 1024 + 1)
+    val buffer = CharArray(RUNTIME_CHUNK_CHARS + 1)
     while (true) {
         context.check()
         var count = reader.read(buffer, 0, buffer.size - 1)
