@@ -26,6 +26,7 @@ object AppLocale {
         "ar" to "العربية",
         "es" to "Español",
         "pt" to "Português",
+        "be" to "Беларуская",
         "bg" to "Български",
         "bn" to "বাংলা",
         "bs" to "Bosanski",

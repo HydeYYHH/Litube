@@ -42,7 +42,7 @@ android {
     // Keep resource qualifiers aligned with AppLocale.OPTIONS and locales_config.xml.
     androidResources {
         localeFilters += setOf(
-            "en", "zh", "zh-rTW", "ar", "bg", "bn", "bs", "cs", "da", "de", "el", "es", "fa", "fi",
+            "en", "zh", "zh-rTW", "ar", "be", "bg", "bn", "bs", "cs", "da", "de", "el", "es", "fa", "fi",
             "fil", "fr", "gu", "hi", "hr", "hu", "in", "iw", "it", "ja", "kn", "ko", "ml", "mr",
             "ms", "nb", "nl", "pa", "pl", "pt", "ro", "ru", "sk", "sl", "sr", "sv", "ta", "te",
             "th", "tr", "uk", "ur", "vi",
