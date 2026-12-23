@@ -11,6 +11,7 @@
     <locale android:name="ar" />
     <locale android:name="es" />
     <locale android:name="pt" />
+    <locale android:name="be" />
     <locale android:name="bg" />
     <locale android:name="bn" />
     <locale android:name="bs" />
