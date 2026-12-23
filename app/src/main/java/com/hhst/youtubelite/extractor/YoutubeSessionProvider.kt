@@ -17,6 +17,7 @@ import android.content.IntentFilter
 import androidx.core.content.ContextCompat
 import android.webkit.CookieManager
 import com.hhst.youtubelite.core.Constants
+import com.hhst.youtubelite.core.HttpClients
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -49,12 +50,9 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
     private var route = ""
     private val routeLock = Any()
     private var configSource = "same-session-watch"
-    private var browserConfig: BrowserConfig? = null
     private data class IdentityHint(val cookies: String, val userAgent: String, val route: Long, val value: String)
     @Volatile private var identityHint: IdentityHint? = null
     private val mediaCookies = MediaCookieIdentity()
-    private data class BrowserConfig(val value: JsonObject, val scope: String, val generation: Long,
-                                     val document: () -> Long, val capturedAt: Long)
 
     init {
         routeChanged()
@@ -102,11 +100,8 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
         synchronized(lock) {
             // Reuse an already prepared web revision so catalog and startup share MSC results.
             val now = System.currentTimeMillis()
-            if (pageIdentity == hint && configAt != 0L && now - configAt < CONFIG_TTL_MS ||
-                browserConfig?.let { it.scope == hint && it.generation == it.document() &&
-                    now - it.capturedAt < 120_000 } == true) return null
-            if (browserConfig?.takeIf { it.scope == hint }?.value?.flag("LOGGED_IN", false) == true ||
-                pageIdentity == hint && config.flag("LOGGED_IN", false)) return null
+            if (pageIdentity == hint && configAt != 0L && now - configAt < CONFIG_TTL_MS) return null
+            if (pageIdentity == hint && config.flag("LOGGED_IN", false)) return null
         }
         val snapshot = YoutubeWebSession(digest("native:$hint:${nativeRecovery.get()}:${native.visitor}"), WebAccount.ANONYMOUS, 0, null, null, null,
             native.visitor, ua, capturedRoute, null, "native-session", JsonObject(emptyMap()),
@@ -117,9 +112,6 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
             } || !isCurrent(snapshot)) throw IOException("SESSION_CHANGED_OR_CANCELLED")
         return snapshot
     }
-
-    /** Invoked off the lock whenever a browser document supplies session configuration. */
-    @Volatile var onBrowserConfiguration: (() -> Unit)? = null
 
     /** The configured session when no page read is needed; never touches the network. */
     fun captureCached(): YoutubeWebSession? = try {
@@ -139,13 +131,7 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
         var targetAccount: JsonObject? = null
         synchronized(lock) {
             if (nextIdentity != identity) { identity = nextIdentity; generation++; configAt = 0 }
-            val browser = browserConfig?.takeIf { it.scope == identity && it.generation == it.document()
-                && System.currentTimeMillis() - it.capturedAt < 120_000 }
-            targetAccount = browser?.value ?: config.takeIf { pageIdentity == identity }
-            if (!fresh && browser != null && (configAt == 0L || browser.capturedAt > configAt)) {
-                config = browser.value; configAt = browser.capturedAt
-                pageIdentity = identity; configSource = "browser-document"
-            }
+            targetAccount = config.takeIf { pageIdentity == identity }
             if (fresh) { generation++; nativeRecovery.incrementAndGet(); configAt = 0 }
             // A cold process starts with no configuration; the persisted snapshot spares the
             // watch-page bootstrap within the same TTL window as the in-memory config.
@@ -246,8 +232,11 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
         // Bound a stalled TLS/header/body read without shortening healthy body
         // transfers or weakening a caller's stricter read timeout.
         val readTimeout = http.readTimeoutMillis.toLong().takeIf { it > 0 }?.coerceAtMost(PAGE_STALL_MS) ?: PAGE_STALL_MS
-        val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
-            .readTimeout(readTimeout, TimeUnit.MILLISECONDS).build()
+        val client = HttpClients.derive(http) {
+            followRedirects(false)
+            followSslRedirects(false)
+            readTimeout(readTimeout, TimeUnit.MILLISECONDS)
+        }
         repeat(4) {
             val requestDeadline = minOf(deadline, retryDeadline)
             val remaining = (requestDeadline - System.nanoTime()) / 1_000_000
@@ -338,50 +327,12 @@ class YoutubeSessionProvider(context: Context, private val http: OkHttpClient,
 
     /** Refreshes themselves advance generation; concurrent consumers still share one recovery. */
     fun recoveryScope(): String = synchronized(lock) {
-        val page = browserConfig?.takeIf { it.scope == scopeHint() && it.generation == it.document() && it.capturedAt > configAt }?.value ?: config
-        digest("${scopeHint()}:${configurationIdentity(page)}")
+        digest("${scopeHint()}:${configurationIdentity(config)}")
     }
 
     private fun currentKey(): String {
         val visitor = config.text("VISITOR_DATA") ?: config.obj("INNERTUBE_CONTEXT").obj("client").text("visitorData")
         return digest("$identity:$generation:$visitor:${config.text("DATASYNC_ID", "")}:${accountIndex(config)}")
-    }
-
-    /** Origin and document generation are checked by BrowserPlayerResponses before this call. */
-    fun acceptBrowserConfig(value: JsonObject, documentGeneration: Long, document: () -> Long) {
-        if (storeBrowserConfig(value, documentGeneration, document)) onBrowserConfiguration?.invoke()
-    }
-
-    private fun storeBrowserConfig(value: JsonObject, documentGeneration: Long, document: () -> Long): Boolean = synchronized(lock) {
-        val picked = LinkedHashMap<String, JsonElement>()
-        CONFIG_FIELDS.forEach { name -> value.get(name)?.let { picked[name] = it } }
-        if (JsonObject(picked).obj("INNERTUBE_CONTEXT").obj("client").isEmpty()) return@synchronized false
-        picked["PLAYER_JS_URL"]?.let { current ->
-            (current as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { js ->
-                picked["PLAYER_JS_URL"] = JsonPrimitive(when {
-                    js.startsWith("//") -> "https:$js"
-                    js.startsWith('/') -> ORIGIN + js
-                    else -> js
-                })
-            }
-        }
-        val filtered = JsonObject(picked)
-        val hint = scopeHint()
-        val old = browserConfig
-        val previous = old?.takeIf { it.scope == hint }?.value ?: config
-        if (hint != identity || configurationIdentity(filtered) != configurationIdentity(previous)) {
-            identity = hint
-            generation++
-            configAt = 0
-        }
-        val copied = filtered
-        val stored = BrowserConfig(copied, hint, documentGeneration, document, System.currentTimeMillis())
-        browserConfig = if (old?.generation != documentGeneration) {
-            stored.copy(capturedAt = System.currentTimeMillis())
-        } else {
-            stored
-        }
-        true
     }
 
     /** Metadata never crosses the captured identity boundary. */

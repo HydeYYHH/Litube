@@ -34,9 +34,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object YoutubeThumbnail {
-    private val http by lazy { DiagnosticNetwork.install(OkHttpClient.Builder()).followRedirects(false).followSslRedirects(false)
-        .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS).build() }
+    private val http by lazy {
+        HttpClients.create {
+            followRedirects(false)
+            followSslRedirects(false)
+            connectTimeout(5, TimeUnit.SECONDS)
+            readTimeout(5, TimeUnit.SECONDS)
+            callTimeout(10, TimeUnit.SECONDS)
+        }
+    }
     const val HOST = "i.ytimg.com"
     private const val CACHE_BYTES = 24 * 1024 * 1024
     private const val MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024

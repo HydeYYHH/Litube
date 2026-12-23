@@ -59,11 +59,11 @@ class AndroidChallengeSolver(
         val missingN = throttles.filter { !values.containsKey("$key:n:$it") }
         val cold = runtime == null || active != key
         val start = System.nanoTime()
-        val execution = context.withTimeLimit(if (cold) 10_000 else 1_000)
+        val execution = context.withTimeLimit(if (cold) 40_000 else 1_000)
         try {
             if (missingS.isNotEmpty() || missingN.isNotEmpty()) {
                 if (cold) heavy.run(execution) { compile(key, source, execution, allowFallback = true) }
-                val json = runtime!!.evaluate("JSON.stringify({s:Object.fromEntries(${JsonArray(missingS.map { JsonPrimitive(it) })}.map(x=>[x,_solver.sig(x)])),n:Object.fromEntries(${JsonArray(missingN.map { JsonPrimitive(it) })}.map(x=>[x,_solver.n(x)]))})", if (cold) 10_000 else 1_000, execution)
+                val json = runtime!!.evaluate("JSON.stringify({s:Object.fromEntries(${JsonArray(missingS.map { JsonPrimitive(it) })}.map(x=>[x,_solver.sig(x)])),n:Object.fromEntries(${JsonArray(missingN.map { JsonPrimitive(it) })}.map(x=>[x,_solver.n(x)]))})", if (cold) 20_000 else 1_000, execution)
                 val result = parseJson(json) as JsonObject
                 for ((kind, entries) in listOf("s" to missingS, "n" to missingN)) {
                     for (input in entries) {
@@ -144,15 +144,16 @@ class AndroidChallengeSolver(
                 }
             }
         }
-        val libraries = app.assets.open("ejs/yt.solver.lib.min.js").bufferedReader().use { it.readText() } +
+        val libraries = EJS_POLYFILLS + app.assets.open("ejs/yt.solver.lib.min.js").bufferedReader().use { it.readText() } +
             "\nObject.assign(globalThis,lib);\n" + app.assets.open("ejs/yt.solver.core.js").bufferedReader().use { it.readText() }
-        runtime!!.evaluate(libraries + "\n'loaded'", 10_000, execution)
+        val limit = execution.remainingMillis().coerceIn(1_000, 35_000)
+        runtime!!.evaluate(libraries + "\n'loaded'", limit, execution)
         val prepared = File(directory, "$key.prepared")
         if (prepared.isFile) {
             prepared.setLastModified(System.currentTimeMillis())
-            runtime!!.compilePlayer(prepared, true, 10_000, execution)
+            runtime!!.compilePlayer(prepared, true, limit, execution)
         } else {
-            runtime!!.compilePlayer(source.file, false, 10_000, execution, prepared)
+            runtime!!.compilePlayer(source.file, false, limit, execution, prepared)
             trimDisk()
         }
         active = key
@@ -202,6 +203,52 @@ class AndroidChallengeSolver(
     private companion object {
         const val SANDBOX_IDLE_MS = 10 * 60_000L
         const val FALLBACK_IDLE_MS = 2 * 60_000L
+
+        /** EJS 0.8 and the player bundle assume JS APIs newer than old WebView builds. */
+        val EJS_POLYFILLS = """
+            (function(){
+              function def(o,n,v){ if(!o[n]) Object.defineProperty(o,n,{value:v,writable:true,configurable:true}); }
+              def(Object,'hasOwn',function(o,k){ return Object.prototype.hasOwnProperty.call(o,k); });
+              def(String.prototype,'replaceAll',function(search,replacement){
+                var str=String(this);
+                if(search instanceof RegExp){
+                  if(!search.global) throw new TypeError('replaceAll called with a non-global RegExp argument');
+                  return str.replace(search,replacement);
+                }
+                var from=String(search);
+                if(from===''){
+                  var chars=Array.from(str),out='';
+                  for(var i=0;i<chars.length;i++){
+                    out+=(typeof replacement==='function'?String(replacement('',i,str)):String(replacement))+chars[i];
+                  }
+                  return out+(typeof replacement==='function'?String(replacement('',chars.length,str)):String(replacement));
+                }
+                if(typeof replacement!=='function') return str.split(from).join(String(replacement));
+                var out='',pos=0,idx;
+                while((idx=str.indexOf(from,pos))!==-1){
+                  out+=str.slice(pos,idx)+String(replacement(from,idx,str));
+                  pos=idx+from.length;
+                }
+                return out+str.slice(pos);
+              });
+              def(String.prototype,'at',function(n){
+                var i=Math.trunc(Number(n))||0; if(i<0) i+=this.length;
+                return i<0||i>=this.length?undefined:this.charAt(i);
+              });
+              def(Array.prototype,'at',function(n){
+                var i=Math.trunc(Number(n))||0; if(i<0) i+=this.length;
+                return i<0||i>=this.length?undefined:this[i];
+              });
+              def(Array.prototype,'findLast',function(fn,thisArg){
+                for(var i=this.length-1;i>=0;i--){ if(fn.call(thisArg,this[i],i,this)) return this[i]; }
+                return undefined;
+              });
+              def(Array.prototype,'findLastIndex',function(fn,thisArg){
+                for(var i=this.length-1;i>=0;i--){ if(fn.call(thisArg,this[i],i,this)) return i; }
+                return -1;
+              });
+            })();
+        """.trimIndent() + "\n"
     }
 }
 

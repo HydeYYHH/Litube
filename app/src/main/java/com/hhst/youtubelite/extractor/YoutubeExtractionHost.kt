@@ -3,6 +3,7 @@ package com.hhst.youtubelite.extractor
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.hhst.youtubelite.diagnostics.AppLog
+import com.hhst.youtubelite.core.HttpClients
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,7 +16,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
-import android.webkit.WebView
 import com.google.common.util.concurrent.SettableFuture
 
 class YoutubeExtractionHost(
@@ -25,7 +25,6 @@ class YoutubeExtractionHost(
     private val tokens: PoTokenMinter,
     val diagnostics: ExtractionDiagnostics,
     val plans: YoutubeMediaRequests,
-    private val browserResponses: BrowserPlayerResponses,
     private val clientOrder: AdaptiveClientOrder,
     private val playback: MscPlayback = MscPlayback(solver, tokens),
 ) : PlaybackHost {
@@ -63,7 +62,6 @@ class YoutubeExtractionHost(
     }
     override fun scopeHint(): String = sessions.captureStamp()
     override fun recoveryScope(): String = sessions.recoveryScope()
-    override fun installBrowserCapture(view: WebView, generation: () -> Long) = browserResponses.install(view, generation)
     override fun resolve(videoId: String, context: ExtractionContext, demand: PlaybackDemand?, fresh: Boolean): MscPlayback.Resolved =
         playback.resolve(videoId, context, demand, fresh, deferredClients(videoId))
     override fun chapters(videoId: String, context: ExtractionContext): List<Chapter> = playback.chapters(videoId, context)
@@ -97,7 +95,7 @@ class YoutubeExtractionHost(
 
     override fun context(videoId: String, fresh: Boolean, catalog: Boolean, demand: PlaybackDemand?, taskCurrent: () -> Boolean, deadlineNanos: Long, playbackPriority: Boolean, diagnosticContext: DiagnosticContext): ExtractionContext {
         val scopedDiagnostics = diagnostics.scoped(diagnosticContext)
-        val deadline = minOf(deadlineNanos, System.nanoTime() + TimeUnit.SECONDS.toNanos(45))
+        val deadline = minOf(deadlineNanos, System.nanoTime() + TimeUnit.SECONDS.toNanos(90))
         if (deadline <= System.nanoTime() || !taskCurrent()) throw IOException("EXTRACTION_DEADLINE")
         val started = System.nanoTime()
         val cached = if (fresh) null else cachedSession(videoId, catalog, demand)
@@ -140,19 +138,16 @@ class YoutubeExtractionHost(
 
         private fun exchange(context: ExtractionContext, method: String, url: String, headers: Map<String, List<String>>, body: ByteArray?): PageResponse {
             context.check()
-            if (method == "POST") {
-                browserResponses.get(url, method, body?.toString(Charsets.UTF_8), context.session)?.let {
-                    diagnostics.forContext(context).event("player", "WEB", "browser-response-cache", 0, 200)
-                    return PageResponse(200, emptyMap(), it, url)
-                }
-            }
             val builder = okhttp3.Request.Builder().url(url)
             headers.forEach { (name, values) -> values.forEach { builder.addHeader(name, it) } }
             if (body != null) {
                 val type = headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value?.firstOrNull()
                 builder.post(body.toRequestBody(type?.let { runCatching { it.toMediaType() }.getOrNull() }))
             } else builder.get()
-            val client = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            val client = HttpClients.derive(http) {
+                followRedirects(false)
+                followSslRedirects(false)
+            }
             val request = builder.build()
             val call = client.newCall(ExtractionDiagnostics.diagnosticContext(context)
                 ?.let { DiagnosticNetwork.tag(request, it) } ?: request)
@@ -187,21 +182,10 @@ class YoutubeExtractionHost(
     }
 
     private val initializer = Executors.newSingleThreadExecutor { Thread(it, "youtube-init").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
-    private val initQueued = AtomicBoolean()
     private val warmQueued = AtomicBoolean()
     @Volatile private var initialized = ""
     @Volatile private var initFailed = ""
     @Volatile private var initFailedAt = 0L
-
-    init { sessions.onBrowserConfiguration = ::scheduleInitialize }
-
-    /** Coalesces browser configuration bursts into one background initialization. */
-    fun scheduleInitialize() {
-        if (initQueued.compareAndSet(false, true)) initializer.execute {
-            initQueued.set(false)
-            runCatching { initialize() }
-        }
-    }
 
     override fun initialize(): Boolean {
         val session = sessions.captureCached() ?: return false
@@ -209,7 +193,7 @@ class YoutubeExtractionHost(
         val now = System.currentTimeMillis()
         val key = session.key + playerUrl
         if (initialized == key) return true
-        // A failed speculative compile must not repeat on every browser configuration message.
+        // A failed speculative compile must not repeat for every warm-up attempt.
         if (initFailed == key && now - initFailedAt < INIT_RETRY_MS) return false
         val context = context(videoId = "", fresh = false, catalog = true, demand = null,
             taskCurrent = { true }, deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(20),

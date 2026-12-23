@@ -7,8 +7,11 @@ import android.os.ParcelFileDescriptor
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import androidx.annotation.RequiresApi
 import androidx.javascriptengine.IsolateStartupParameters
 import androidx.javascriptengine.JavaScriptIsolate
@@ -113,7 +116,7 @@ internal interface JavascriptRuntime : AutoCloseable {
                 var offset = 0
                 while (offset < length) {
                     context.check()
-                    val end = minOf(offset + 32 * 1024, length)
+                    val end = minOf(offset + RUNTIME_CHUNK_CHARS, length)
                     val chunk = evaluate("(function(){var end=$end,c=_prepared.charCodeAt(end-1);" +
                         "if(c>=0xD800&&c<=0xDBFF&&end<_prepared.length)end++;return _prepared.slice($offset,end);})()", timeoutMs, context)
                     if (chunk.isEmpty()) throw IOException("JS_PREPARE_STORAGE")
@@ -127,8 +130,10 @@ internal interface JavascriptRuntime : AutoCloseable {
     }
 }
 
+internal const val RUNTIME_CHUNK_CHARS = 128 * 1024
+
 internal fun sourceChunks(reader: Reader, context: ExtractionContext, consume: (String) -> Unit) {
-    val buffer = CharArray(32 * 1024 + 1)
+    val buffer = CharArray(RUNTIME_CHUNK_CHARS + 1)
     while (true) {
         context.check()
         var count = reader.read(buffer, 0, buffer.size - 1)
@@ -221,7 +226,11 @@ internal class SandboxRuntime private constructor(
     }
 }
 
-/** Independent hidden renderer, no external navigation, file access or renderer network. */
+/**
+ * Script-only hidden renderer. The document keeps the YouTube origin for scripts that inspect
+ * `location`, but the renderer is strictly offline: WebSettings block network loads/images and
+ * the client intercepts every resource request with an empty 403 instead of touching the network.
+ */
 internal class HiddenJavascriptRuntime(
     private val app: Context,
     private val timers: WebViewTimerOccupancy,
@@ -241,15 +250,26 @@ internal class HiddenJavascriptRuntime(
         main.run {
             view = WebView(app).apply {
                 timers.attach(this)
-                settings.javaScriptEnabled = true
-                settings.blockNetworkLoads = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
-                settings.userAgentString = userAgent
+                settings.apply {
+                    javaScriptEnabled = true
+                    blockNetworkLoads = true
+                    blockNetworkImage = true
+                    loadsImagesAutomatically = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    domStorageEnabled = false
+                    setGeolocationEnabled(false)
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    userAgentString = userAgent
+                }
                 addJavascriptInterface(Callbacks(), "JsResult")
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                        offlineResponse()
                     override fun onPageFinished(view: WebView, url: String) { ready.set(Unit) }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                         pending.values.forEach { it.setException(IOException("JS_RENDERER_GONE")) }
@@ -262,6 +282,15 @@ internal class HiddenJavascriptRuntime(
         }
         await(ready, 5_000, context) { close() }
     }
+
+    private fun offlineResponse() = WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Offline",
+        mapOf("Cache-Control" to "no-store"),
+        ByteArrayInputStream(ByteArray(0)),
+    )
 
     private inner class Callbacks {
         @JavascriptInterface fun result(id: Long, value: String) { pending.remove(id)?.set(value) }

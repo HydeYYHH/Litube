@@ -201,7 +201,7 @@ class NativeBootstrapAndroidTest {
         val diagnostics = ExtractionDiagnostics()
         val forbiddenNetwork = OkHttpClient.Builder().addInterceptor { error("Catalog result should satisfy startup without another request") }.build()
         val host = YoutubeExtractionHost(sessions, forbiddenNetwork, fixture.solver, fixture.tokens, diagnostics,
-            YoutubeMediaRequests(sessions, diagnostics), BrowserPlayerResponses(sessions), AdaptiveClientOrder(), fixture.playback)
+            YoutubeMediaRequests(sessions, diagnostics), AdaptiveClientOrder(), fixture.playback)
         val startup = host.context("fixture0001", false, false, null, { true }, deadline(), true, DiagnosticContext(videoId = "fixture0001"))
         assertEquals(full.key, startup.session.key)
         val reused = host.resolve("fixture0001", startup, null, false)
@@ -213,7 +213,7 @@ class NativeBootstrapAndroidTest {
         val fixture = Fixture(); val calls = mutableListOf<String>(); val sessions = sessions(calls)
         val diagnostics = ExtractionDiagnostics()
         val host = YoutubeExtractionHost(sessions, OkHttpClient(), fixture.solver, fixture.tokens, diagnostics,
-            YoutubeMediaRequests(sessions, diagnostics), BrowserPlayerResponses(sessions), AdaptiveClientOrder(), fixture.playback)
+            YoutubeMediaRequests(sessions, diagnostics), AdaptiveClientOrder(), fixture.playback)
         fun context(fresh: Boolean = false) = host.context("fixture0001", fresh, false, null, { true }, deadline(), true, DiagnosticContext(videoId = "fixture0001"))
         val original = context(); assertTrue(original.session.nativeBootstrap); assertTrue(calls.isEmpty())
         val stream = fixture.resolve(); val cache = host.cache(MemCache()) { original }
