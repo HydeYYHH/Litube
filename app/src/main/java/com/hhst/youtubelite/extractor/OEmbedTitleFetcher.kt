@@ -2,6 +2,7 @@ package com.hhst.youtubelite.extractor
 
 import java.net.URLEncoder
 import com.hhst.youtubelite.core.Constants
+import com.hhst.youtubelite.core.HttpClients
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonNull
@@ -15,10 +16,10 @@ import okhttp3.Request
 class OEmbedTitleFetcher(
     client: OkHttpClient,
 ) {
-    private val http = client.newBuilder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val http = HttpClients.derive(client) {
+        connectTimeout(10, TimeUnit.SECONDS)
+        readTimeout(15, TimeUnit.SECONDS)
+    }
 
     private val titles = object : LinkedHashMap<String, String>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) =

@@ -7,8 +7,11 @@ import android.os.ParcelFileDescriptor
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import androidx.annotation.RequiresApi
 import androidx.javascriptengine.IsolateStartupParameters
 import androidx.javascriptengine.JavaScriptIsolate
@@ -223,7 +226,11 @@ internal class SandboxRuntime private constructor(
     }
 }
 
-/** Independent hidden renderer, no external navigation, file access or renderer network. */
+/**
+ * Script-only hidden renderer. The document keeps the YouTube origin for scripts that inspect
+ * `location`, but the renderer is strictly offline: WebSettings block network loads/images and
+ * the client intercepts every resource request with an empty 403 instead of touching the network.
+ */
 internal class HiddenJavascriptRuntime(
     private val app: Context,
     private val timers: WebViewTimerOccupancy,
@@ -243,15 +250,26 @@ internal class HiddenJavascriptRuntime(
         main.run {
             view = WebView(app).apply {
                 timers.attach(this)
-                settings.javaScriptEnabled = true
-                settings.blockNetworkLoads = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.domStorageEnabled = false
-                settings.userAgentString = userAgent
+                settings.apply {
+                    javaScriptEnabled = true
+                    blockNetworkLoads = true
+                    blockNetworkImage = true
+                    loadsImagesAutomatically = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    domStorageEnabled = false
+                    setGeolocationEnabled(false)
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    userAgentString = userAgent
+                }
                 addJavascriptInterface(Callbacks(), "JsResult")
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                        offlineResponse()
                     override fun onPageFinished(view: WebView, url: String) { ready.set(Unit) }
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                         pending.values.forEach { it.setException(IOException("JS_RENDERER_GONE")) }
@@ -264,6 +282,15 @@ internal class HiddenJavascriptRuntime(
         }
         await(ready, 5_000, context) { close() }
     }
+
+    private fun offlineResponse() = WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Offline",
+        mapOf("Cache-Control" to "no-store"),
+        ByteArrayInputStream(ByteArray(0)),
+    )
 
     private inner class Callbacks {
         @JavascriptInterface fun result(id: Long, value: String) { pending.remove(id)?.set(value) }

@@ -1,6 +1,7 @@
 package com.hhst.youtubelite.data.media
 
 import com.hhst.youtubelite.BuildConfig
+import com.hhst.youtubelite.core.HttpClients
 import com.liskovsoft.youtubeapi.videoinfo.V2.ActionReply
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpClient
 import com.liskovsoft.youtubeapi.videoinfo.V2.HttpReply
@@ -48,13 +49,16 @@ class MediaClient private constructor(
 ) {
     constructor(http: OkHttpClient, context: () -> RequestContext = { RequestContext() }) : this(http, context, false)
 
-    private val http = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    private val http = HttpClients.derive(http) {
+        followRedirects(false)
+        followSslRedirects(false)
+    }
     private val writer by lazy { forWrites() }
     internal val desiredStateWrites by lazy { DesiredStateWriteRecovery(this) }
 
     /** Each HTTP attempt is one-shot; an ambiguous sent mutation is never replayed here. */
     fun forWrites(): MediaClient = if (singleAttemptWrites) this else
-        MediaClient(http.newBuilder().retryOnConnectionFailure(false).build(), context, true)
+        MediaClient(HttpClients.derive(http) { retryOnConnectionFailure(false) }, context, true)
 
     /** Preparation, mutation and optional readback share one session and cancellation lifetime. */
     suspend fun <T> write(block: (RequestContext, HttpClient) -> T): T = writer.read(block)

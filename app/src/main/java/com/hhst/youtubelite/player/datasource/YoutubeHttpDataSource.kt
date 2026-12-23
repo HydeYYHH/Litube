@@ -19,6 +19,7 @@ import java.io.InterruptedIOException
 import java.util.zip.GZIPInputStream
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.hhst.youtubelite.core.HttpClients
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -500,13 +501,16 @@ class YoutubeHttpDataSource private constructor(
             synchronized(this) {
                 timedCallFactory?.let { return it }
                 val base = callFactory as? OkHttpClient ?: return callFactory
-                return base.newBuilder()
-                    .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                    .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                    .callTimeout(0L, TimeUnit.MILLISECONDS)
-                    .apply { mediaRequests?.let { followRedirects(false); followSslRedirects(false); addInterceptor(it.interceptor()) } }
-                    .build()
-                    .also { timedCallFactory = it }
+                return HttpClients.derive(base) {
+                    connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                    readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                    callTimeout(0L, TimeUnit.MILLISECONDS)
+                    mediaRequests?.let {
+                        followRedirects(false)
+                        followSslRedirects(false)
+                        addInterceptor(it.interceptor())
+                    }
+                }.also { timedCallFactory = it }
             }
         }
     }

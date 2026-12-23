@@ -7,14 +7,21 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
+import com.hhst.youtubelite.core.HttpClients
 import com.hhst.youtubelite.diagnostics.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 object GalleryImages {
-    private val http by lazy { DiagnosticNetwork.install(OkHttpClient.Builder()).followRedirects(false).followSslRedirects(false)
-        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build() }
+    private val http by lazy {
+        HttpClients.create {
+            followRedirects(false)
+            followSslRedirects(false)
+            connectTimeout(15, TimeUnit.SECONDS)
+            readTimeout(15, TimeUnit.SECONDS)
+        }
+    }
     data class Image(val file: File, val mime: String, val extension: String, val bitmap: Bitmap)
     fun allowed(url: String): Boolean = runCatching {
         val uri = URI(url)

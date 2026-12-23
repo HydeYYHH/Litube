@@ -1,6 +1,5 @@
 package com.hhst.youtubelite.extractor
 
-import android.webkit.WebView
 import com.hhst.youtubelite.diagnostics.AppLog
 import com.hhst.youtubelite.diagnostics.DiagnosticContext
 import com.hhst.youtubelite.diagnostics.DiagnosticOutcome
@@ -32,7 +31,6 @@ interface PlaybackHost {
     /** Captures this identity's configuration and compiles the solver before playback starts. */
     fun warm(videoId: String) {}
     fun extractionDiagnostics(): String = ""
-    fun installBrowserCapture(view: WebView, generation: () -> Long) {}
 }
 
 /** [extract] returns immediately; work runs on [scope]. */
@@ -48,7 +46,6 @@ class Extractor(
     private val selectionLock = Any()
     private var selectedPreparation: Inflight? = null
 
-    fun installBrowserCapture(view: WebView, generation: () -> Long) = host?.installBrowserCapture(view, generation)
     /** Blocking; compiles the solver and opens connections for an already configured session. */
     fun initialize(): Boolean = host?.initialize() ?: false
     /** Speculative warm-up for the card the user is most likely to open next. */

@@ -1,7 +1,7 @@
 package com.hhst.youtubelite.downloader.net
 
 import com.hhst.youtubelite.core.Constants
-import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
+import com.hhst.youtubelite.core.HttpClients
 import com.hhst.youtubelite.downloader.core.DownloadSettings
 import com.hhst.youtubelite.extractor.Format
 import com.hhst.youtubelite.extractor.MediaRange
@@ -94,12 +94,12 @@ object DownloadHttpClients {
             this.maxRequests = connections
             this.maxRequestsPerHost = maxRequestsPerHost.coerceAtLeast(1)
         }
-        return DiagnosticNetwork.install(OkHttpClient.Builder())
-            .dispatcher(dispatcher)
-            .cache(null)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
+        return HttpClients.create {
+            dispatcher(dispatcher)
+            cache(null)
+            connectTimeout(20, TimeUnit.SECONDS)
+            readTimeout(45, TimeUnit.SECONDS)
+            writeTimeout(30, TimeUnit.SECONDS)
+        }
     }
 }

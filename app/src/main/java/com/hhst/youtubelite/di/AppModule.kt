@@ -7,7 +7,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.room.Room
 import com.hhst.youtubelite.cast.CastController
 import com.hhst.youtubelite.cast.DlnaController
-import com.hhst.youtubelite.diagnostics.DiagnosticNetwork
+import com.hhst.youtubelite.core.HttpClients
 import com.hhst.youtubelite.core.HapticsController
 import com.hhst.youtubelite.core.PipSupport
 import com.hhst.youtubelite.core.JsonCache
@@ -55,7 +55,6 @@ import com.hhst.youtubelite.downloader.engine.WorkEnqueuePort
 import com.hhst.youtubelite.extension.ExtensionManager
 import com.hhst.youtubelite.extension.PrefStore
 import com.hhst.youtubelite.extractor.AndroidChallengeSolver
-import com.hhst.youtubelite.extractor.BrowserPlayerResponses
 import com.hhst.youtubelite.extractor.Cache
 import com.hhst.youtubelite.extractor.DiskCache
 import com.hhst.youtubelite.extractor.AdaptiveClientOrder
@@ -110,11 +109,11 @@ val appModule = module {
         }
     }
     single {
-        DiagnosticNetwork.install(OkHttpClient.Builder())
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
+        HttpClients.create {
+            connectTimeout(20, TimeUnit.SECONDS)
+            readTimeout(45, TimeUnit.SECONDS)
+            writeTimeout(30, TimeUnit.SECONDS)
+        }
     }
     single { PreferenceStore.app(androidContext()) }
     single<JsonCache> { PreferenceJsonCache(PreferenceStore.of(androidContext(), "media-cache")) }
@@ -135,12 +134,11 @@ val appModule = module {
     single { ExtractionDiagnostics() }
     single { YoutubeSessionProvider(androidContext(), get(), get()) }
     single { com.hhst.youtubelite.data.media.SharedWatchReads() }
-    single { BrowserPlayerResponses(get()) }
     single { YoutubeMediaRequests(get<YoutubeSessionProvider>(), get()) }
     single { AndroidChallengeSolver(androidContext(), get(), get()) } bind SignatureSolver::class
     single { PoTokenProvider(androidContext(), get(), get()) } bind PoTokenMinter::class
     single { AdaptiveClientOrder() }
-    single { YoutubeExtractionHost(get(), get(), get(), get(), get(), get(), get(), get(),
+    single { YoutubeExtractionHost(get(), get(), get(), get(), get(), get(), get(),
         playback = com.hhst.youtubelite.extractor.MscPlayback(get(), get(),
             com.hhst.youtubelite.data.media.MediaSession::freshContext,
             com.hhst.youtubelite.data.media.MediaSession::rememberVisitor,
@@ -162,9 +160,11 @@ val appModule = module {
     single {
         val prefs = get<DownloadPrefs>()
         DownloadTransportImpl(
-            client = get<OkHttpClient>(named("downloadHttp")).newBuilder()
-                .followRedirects(false).followSslRedirects(false)
-                .addInterceptor(get<YoutubeMediaRequests>().interceptor()).build(),
+            client = HttpClients.derive(get<OkHttpClient>(named("downloadHttp"))) {
+                followRedirects(false)
+                followSslRedirects(false)
+                addInterceptor(get<YoutubeMediaRequests>().interceptor())
+            },
             cookies = WebViewCookies,
             network = get(),
             wifiOnlyProvider = { prefs.wifiOnly() },
